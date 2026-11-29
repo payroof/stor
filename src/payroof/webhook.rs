@@ -159,7 +159,22 @@ pub async fn receive(
                 received = crate::commerce::amount::add(received, n)?;
             }
             if confirmed >= expected {
-                let taken = crate::commerce::inventory::take(&mut tx, &store, &id).await?;
+                // Paid: the order takes its stock and grants its access, or neither and
+                // is left for the merchant (a late payment once the stock is gone).
+                let now = crate::time::now();
+                let plan = crate::commerce::access::plan(&mut tx, &store, &id, now).await?;
+                let taken = match &plan {
+                    Some(_) => crate::commerce::inventory::take(&mut tx, &store, &id).await?,
+                    None => false,
+                };
+                match plan {
+                    Some(plan) if taken => {
+                        crate::commerce::access::record(&mut tx, &store, &id, &plan).await?
+                    }
+                    _ => {
+                        crate::commerce::inventory::transition(&mut tx, &store, &id, false).await?
+                    }
+                }
                 sqlx::query(
                     "UPDATE orders SET status=?,transaction_id=? WHERE store_id=? AND id=?",
                 )

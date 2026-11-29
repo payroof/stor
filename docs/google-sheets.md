@@ -5,10 +5,11 @@ name, and adds the ones a sheet lacks when the store is created.
 
 | Tab | Who edits it | Content |
 |---|---|---|
-| Catalog | Merchant | Header `SKU · Title · Description · Price · Stock · Images · Delivery`, one product per row |
+| Catalog | Merchant | Header `SKU · Title · Description · Price · Stock · Access · Images · Delivery`, one product per row |
 | Tokens | Merchant | Header `Token · Network · Asset · CoinGecko · USD rate · Rate time`, one row per token and network |
 | Branding | Merchant | Header `Setting · Value`, rows `Title`, `Description`, `Website`, `Style`. A third column is free notes |
 | Payments | Wallet, then merchant | Header `Setting · Value`, rows `URL`, `KEY`, and `STATUS`, which Stor writes |
+| Access | Stor, then merchant | Header `Key · SKU · Product · From · Until · Revoked · Order`: who holds access. See [Access](access.md) |
 | History | Stor | One row per product line of each paid order |
 | Stats | Formulas | Sales per day, by token, by network, top products (each with a chart), and the stock left per product |
 
@@ -50,7 +51,12 @@ listed under Store theme and CSS in [http-api.md](http-api.md).
 - **Stock**: how many can be sold in total. Stor never changes this cell: paid and
   reserved units count against it, so the number stays as you typed it after a sale.
   Add to it to restock. The storefront shows what is left, and so does the Stats tab's
-  *Stock left* table (Stock − units delivered, per SKU).
+  *Stock left* table (Stock − units delivered, or − keys holding it for a product with a
+  period, per SKU).
+- **Access**: what buying it grants the buyer's key: empty (nothing), `lifetime`, or a
+  period like `1 month`, `30 days`, `1 year`. With a period, Stock is how many keys may
+  hold it at once (`1` for an ad slot), and the quantity counts periods. See
+  [Access](access.md).
 - **Images**: up to five HTTPS links, separated by spaces, commas or new lines.
 - **Delivery**: shown to the buyer once the payment confirms (a code, a link,
   instructions). Stor keeps it encrypted.
@@ -95,6 +101,14 @@ the project, and cannot move funds. A new URL or KEY takes effect at the next sy
 to fix (`Error: Catalog row 7: Stock must be a whole number`). While something is
 wrong, the last good catalog stays live.
 
+## Access
+
+One row per grant: Stor appends one for each paid product line that grants access, and
+you tick **Revoked**, change **From**/**Until**, delete rows or add your own. Stor reads
+the whole tab every sync (up to 50,000 rows) and answers access checks from it. A
+deleted Access tab is written again with every grant Stor knew. Dates are UTC. The
+full model is in [Access](access.md).
+
 ## History and Stats
 
 Stor appends a row when an order is paid: `Date · Order · SKU · Product · Quantity ·
@@ -104,7 +118,8 @@ formulas.
 
 The Stats tab is formulas over History (`QUERY`) with a chart beside each table, so it
 follows every new sale without Stor touching it. Its *Stock left* table lists each
-Catalog SKU with its Stock, the units History shows as delivered, and what is left. It is a separate tab so History
+Catalog SKU with its Stock, what is taken (the units History shows as delivered, or for a
+product with a period the keys in Access whose access hasn't ended), and what is left. It is a separate tab so History
 stays a plain table to sort, filter and export. Edit or delete Stats freely.
 
 ## Access

@@ -1,17 +1,28 @@
 //! What Stor expects in a source's tabs, whatever the tabs are named: their roles are
 //! told by their content. Also the starting content Stor writes into a new source.
-use crate::commerce::catalog::{self, Metadata, Price};
+use crate::commerce::{
+    access::{self, Access},
+    catalog::{self, Metadata, Price},
+};
 use zeroize::Zeroizing;
 
-pub const CATALOG: [&str; 7] = [
+pub const CATALOG: [&str; 8] = [
     "SKU",
     "Title",
     "Description",
     "Price",
     "Stock",
+    "Access",
     "Images",
     "Delivery",
 ];
+/// Who holds access: one row per grant. Stor appends what paid orders grant; the
+/// merchant ticks Revoked, changes dates, deletes rows or adds them by hand.
+pub const ACCESS: [&str; 7] = ["Key", "SKU", "Product", "From", "Until", "Revoked", "Order"];
+/// Most rows Stor reads from the Access tab, header included: it grows with every sale,
+/// so past [`ROWS`] it is read on in pages of [`PAGE`].
+pub const ACCESS_ROWS: usize = 50_001;
+pub const PAGE: usize = 5_000;
 pub const HISTORY: [&str; 10] = [
     "Date",
     "Order",
@@ -93,6 +104,8 @@ pub enum Cell {
     /// Unix seconds, shown as a date and time.
     Date(i64),
     Formula(String),
+    /// A checkbox, ticked or not.
+    Check(bool),
 }
 pub fn text(s: impl Into<String>) -> Cell {
     Cell::Text(s.into())
@@ -109,6 +122,7 @@ pub struct Layout {
     pub branding: Option<usize>,
     pub payments: Option<usize>,
     pub history: Option<usize>,
+    pub access: Option<usize>,
     pub empty: Vec<usize>,
 }
 pub fn classify(tabs: &[Tab]) -> anyhow::Result<Layout> {
@@ -127,6 +141,8 @@ pub fn classify(tabs: &[Tab]) -> anyhow::Result<Layout> {
             take(&mut layout.tokens, index, "Tokens")?;
         } else if tab.header_is(&HISTORY) {
             take(&mut layout.history, index, "the History")?;
+        } else if tab.header_is(&ACCESS) {
+            take(&mut layout.access, index, "Access")?;
         } else if tab.header_is(&SETTING) {
             let keys = tab.keys();
             if keys.iter().any(|k| k == "url" || k == "key") {
@@ -213,6 +229,7 @@ pub struct Row {
     pub description: String,
     pub prices: Vec<Price>,
     pub quantity: i64,
+    pub access: Option<Access>,
     pub images: Vec<String>,
     pub delivery: Zeroizing<String>,
 }
@@ -240,8 +257,9 @@ pub fn catalog(tab: &Tab) -> anyhow::Result<Vec<Row>> {
                     .filter(|q| q.fract() == 0.0 && (0.0..=1e6).contains(q))
                     .map(|q| q as i64)
                     .ok_or_else(|| anyhow::anyhow!("Stock must be a whole number"))?,
-                images: catalog::images(tab.cell(r, 5))?,
-                delivery: Zeroizing::new(tab.cell(r, 6).into()),
+                access: Access::parse(tab.cell(r, 5))?,
+                images: catalog::images(tab.cell(r, 6))?,
+                delivery: Zeroizing::new(tab.cell(r, 7).into()),
                 sku,
             })
         })()
@@ -299,14 +317,122 @@ pub fn payments(tab: &Tab) -> anyhow::Result<Payments> {
     })
 }
 
-/// A sample product: SKU, title, description, price, stock, photos (picsum seeds) and
-/// delivery.
+/// An Access row that grants: `key` holds `sku` from `starts_at` until `ends_at` (None:
+/// for good). Times are Unix seconds.
+#[derive(Debug, PartialEq)]
+pub struct Grant {
+    pub key: Zeroizing<String>,
+    pub sku: String,
+    pub starts_at: i64,
+    pub ends_at: Option<i64>,
+    pub order: String,
+}
+/// The Access tab's grants. A revoked row grants nothing. An empty From is the start of
+/// time, an empty Until is for good. An error names the row to fix.
+pub fn access(tab: &Tab) -> anyhow::Result<Vec<Grant>> {
+    anyhow::ensure!(
+        tab.rows.len() <= ACCESS_ROWS,
+        "Access has more than {} rows. Delete rows whose access has ended",
+        ACCESS_ROWS - 1
+    );
+    let mut grants = Vec::new();
+    for r in 1..tab.rows.len() {
+        if (0..ACCESS.len()).all(|c| tab.cell(r, c).is_empty()) {
+            continue;
+        }
+        let row = (|| {
+            let key = tab.cell(r, 0);
+            anyhow::ensure!(
+                access::valid_key(key),
+                "Key must be 16 to 128 letters, digits, - . _ or ~"
+            );
+            let sku = tab.cell(r, 1);
+            anyhow::ensure!(
+                catalog::valid_sku(sku),
+                "SKU must be letters, digits, - . _ or ~"
+            );
+            let starts_at = date(tab.cell(r, 3))
+                .map_err(|_| anyhow::anyhow!("From must be a date"))?
+                .unwrap_or(0);
+            let ends_at =
+                date(tab.cell(r, 4)).map_err(|_| anyhow::anyhow!("Until must be a date"))?;
+            anyhow::ensure!(
+                ends_at.is_none_or(|end| end > starts_at),
+                "Until must be after From"
+            );
+            let revoked = match tab.cell(r, 5).to_ascii_lowercase().as_str() {
+                "" | "false" => false,
+                "true" => true,
+                _ => anyhow::bail!("Revoked must be ticked or not"),
+            };
+            Ok((!revoked).then(|| Grant {
+                key: Zeroizing::new(key.into()),
+                sku: sku.into(),
+                starts_at,
+                ends_at,
+                order: tab.cell(r, 6).into(),
+            }))
+        })()
+        .map_err(|e: anyhow::Error| anyhow::anyhow!("Access row {}: {e}", r + 1))?;
+        grants.extend(row);
+    }
+    Ok(grants)
+}
+/// A date cell as Unix seconds, read as UTC. Google gives a date as its serial number
+/// (days since 1899-12-30). Text in ISO 8601 (`2026-12-31`, `2026-12-31 18:00`,
+/// `2026-12-31T18:00:00Z`) is read too. Empty is None.
+pub fn date(cell: &str) -> anyhow::Result<Option<i64>> {
+    if cell.is_empty() {
+        return Ok(None);
+    }
+    if let Ok(days) = cell.parse::<f64>() {
+        // Years 1900 to 9999.
+        anyhow::ensure!((1.0..=2_958_465.0).contains(&days), "not a date");
+        return Ok(Some(((days - 25569.0) * 86400.0).round() as i64));
+    }
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(cell) {
+        return Ok(Some(t.timestamp()));
+    }
+    for format in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"] {
+        if let Ok(t) = chrono::NaiveDateTime::parse_from_str(cell, format) {
+            return Ok(Some(t.and_utc().timestamp()));
+        }
+    }
+    let day = chrono::NaiveDate::parse_from_str(cell, "%Y-%m-%d")?;
+    Ok(Some(
+        day.and_hms_opt(0, 0, 0)
+            .ok_or_else(|| anyhow::anyhow!("not a date"))?
+            .and_utc()
+            .timestamp(),
+    ))
+}
+/// An Access row as Stor writes it: Revoked is an unticked checkbox, an access for good
+/// has no Until, and a grant from the start of time no From.
+pub fn access_row(grant: &Grant, product: &str) -> Vec<Cell> {
+    let when = |t: Option<i64>| t.map_or_else(|| text(""), Cell::Date);
+    vec![
+        text(grant.key.as_str()),
+        text(&grant.sku),
+        text(product),
+        when(Some(grant.starts_at).filter(|t| *t > 0)),
+        when(grant.ends_at),
+        Cell::Check(false),
+        text(&grant.order),
+    ]
+}
+pub fn access_template() -> Vec<Vec<Cell>> {
+    vec![header(&ACCESS)]
+}
+
+/// A sample product: SKU, title, description, price, stock, access, photos (picsum
+/// seeds) and delivery.
 type Sample = (
     &'static str,
     &'static str,
     &'static str,
     &'static str,
     f64,
+    &'static str,
     &'static [&'static str],
     &'static str,
 );
@@ -315,13 +441,14 @@ type Sample = (
 /// one (a store made before its payment server is known), those are priced in dollars
 /// only, which every token with a USD rate can pay.
 pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
-    let products: [Sample; 32] = [
+    let products: [Sample; 33] = [
         (
             "starter-guide",
             "Crypto payments starter guide",
             "A 60-page guide to wallets, networks, fees and confirmations.\nPDF and EPUB, updated twice a year.",
             "12 USD",
             500.0,
+            "",
             &["guide-1", "guide-2", "guide-3"],
             "Download: https://example.com/d/starter-guide (sample)",
         ),
@@ -331,6 +458,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "120 components for Figma and Sketch: buttons, forms, cards, navigation.\nLight and dark themes included.",
             "49 USD",
             200.0,
+            "",
             &["uikit-1", "uikit-2"],
             "Figma link: https://example.com/d/ui-kit (sample)",
         ),
@@ -340,6 +468,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "1,400 icons in SVG, PNG and an icon font. 24 px grid, 1.5 px stroke.",
             "19 USD",
             1000.0,
+            "",
             &["icons-1"],
             "Download: https://example.com/d/icons (sample)",
         ),
@@ -349,6 +478,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "18 Lightroom presets inspired by classic film stock.\nWorks on desktop and mobile.",
             "15 USD",
             800.0,
+            "",
             &["presets-1", "presets-2", "presets-3"],
             "Download: https://example.com/d/presets (sample)",
         ),
@@ -358,6 +488,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "Eight weights with italics, variable font included. Desktop and web license.",
             "39 USD",
             300.0,
+            "",
             &["font-1", "font-2"],
             "Download: https://example.com/d/grotesk (sample)",
         ),
@@ -367,6 +498,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "Goals, habits, reading list and weekly reviews in one Notion workspace.",
             "9 USD",
             1000.0,
+            "",
             &["planner-1"],
             "Template link: https://example.com/d/planner (sample)",
         ),
@@ -376,6 +508,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "Six resume layouts for Word, Pages and Google Docs, with cover letters.",
             "14 USD",
             600.0,
+            "",
             &["resume-1", "resume-2"],
             "Download: https://example.com/d/resume (sample)",
         ),
@@ -385,6 +518,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "Video course, 9 hours across 42 lessons, with exercises and a final project.\nLifetime access.",
             "79 USD",
             150.0,
+            "lifetime",
             &["solidity-1", "solidity-2", "solidity-3"],
             "Course access code: SAMPLE-SOL-0001",
         ),
@@ -394,6 +528,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "Shoot and edit better photos with your phone: 3 hours, 20 lessons.",
             "29 USD",
             300.0,
+            "lifetime",
             &["mobilephoto-1"],
             "Course access code: SAMPLE-PHO-0001",
         ),
@@ -403,6 +538,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "An introduction to order books, liquidity and price discovery. 140 pages.",
             "18 USD",
             400.0,
+            "",
             &["handbook-1", "handbook-2"],
             "Download: https://example.com/d/handbook (sample)",
         ),
@@ -412,6 +548,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "250 royalty-free loops: drums, keys, bass and textures at 70–90 BPM.",
             "24 USD",
             500.0,
+            "",
             &["loops-1", "loops-2"],
             "Download: https://example.com/d/loops (sample)",
         ),
@@ -421,6 +558,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "120 short sounds for apps and games, WAV and OGG.",
             "11 USD",
             700.0,
+            "",
             &["sfx-1"],
             "Download: https://example.com/d/sfx (sample)",
         ),
@@ -430,6 +568,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "40 high-resolution photos, 6000 × 4000 px, commercial license.",
             "35 USD",
             250.0,
+            "",
             &["city-1", "city-2", "city-3"],
             "Download: https://example.com/d/city (sample)",
         ),
@@ -439,6 +578,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "30 wallpapers for desktop and phone, up to 6K.",
             "5 USD",
             2000.0,
+            "",
             &["wallpaper-1", "wallpaper-2"],
             "Download: https://example.com/d/wallpapers (sample)",
         ),
@@ -448,6 +588,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "Photoreal phone, laptop and tablet mockups as layered PSD files.",
             "22 USD",
             400.0,
+            "",
             &["mockup-1"],
             "Download: https://example.com/d/mockups (sample)",
         ),
@@ -457,6 +598,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "One-year license for one site, with updates and email support.",
             "59 USD",
             100.0,
+            "1 year",
             &["plugin-1"],
             "License key: SAMPLE-PLG-0000-0000",
         ),
@@ -466,6 +608,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "Lifetime license for two computers. Works offline.",
             "45 USD",
             300.0,
+            "lifetime",
             &["app-1", "app-2"],
             "License key: SAMPLE-APP-0000-0000",
         ),
@@ -475,6 +618,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "Prepaid credits for the sample API. They never expire.",
             "30 USD",
             1000.0,
+            "",
             &["api-1"],
             "Credit code: SAMPLE-API-100K",
         ),
@@ -484,6 +628,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "Access to the private forum, monthly live sessions and the archive.",
             "10 USD",
             500.0,
+            "1 month",
             &["community-1"],
             "Invite link: https://example.com/join (sample)",
         ),
@@ -493,6 +638,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "Twelve months for the price of ten.",
             "100 USD",
             200.0,
+            "1 year",
             &["community-2"],
             "Invite link: https://example.com/join-year (sample)",
         ),
@@ -502,6 +648,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "A video call about payments, wallets or your product.\nBook a time after paying.",
             "150 USD",
             10.0,
+            "",
             &["call-1"],
             "Booking link: https://example.com/book (sample)",
         ),
@@ -511,6 +658,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "A written review of one contract up to 500 lines, delivered within 5 days.",
             "400 USD",
             3.0,
+            "",
             &["review-1", "review-2"],
             "Send your contract to review@example.com with this code: SAMPLE-REV-01",
         ),
@@ -520,6 +668,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "A store gift card worth $25. Code by email after payment.",
             "25 USD",
             100.0,
+            "",
             &["gift-1"],
             "Gift card code: SAMPLE-GIFT-0025",
         ),
@@ -529,6 +678,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "A store gift card worth $100.",
             "100 USD",
             50.0,
+            "",
             &["gift-2"],
             "Gift card code: SAMPLE-GIFT-0100",
         ),
@@ -538,6 +688,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "Entry to the monthly meetup, drinks included. Show the code at the door.",
             "20 USD",
             80.0,
+            "",
             &["meetup-1", "meetup-2"],
             "Ticket: SAMPLE-MEET-0001",
         ),
@@ -547,6 +698,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "A full-day hands-on workshop, lunch included.",
             "120 USD",
             25.0,
+            "",
             &["workshop-1"],
             "Ticket: SAMPLE-WORK-0001",
         ),
@@ -556,6 +708,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "85 recipes with photos and shopping lists. PDF.",
             "16 USD",
             600.0,
+            "",
             &["recipes-1", "recipes-2", "recipes-3"],
             "Download: https://example.com/d/recipes (sample)",
         ),
@@ -565,6 +718,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "A progressive home plan with video demos for every exercise.",
             "27 USD",
             500.0,
+            "",
             &["workout-1"],
             "Plan link: https://example.com/d/workout (sample)",
         ),
@@ -574,6 +728,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "1,000 phrases with audio by native speakers, for Anki and Quizlet.",
             "13 USD",
             700.0,
+            "",
             &["spanish-1"],
             "Download: https://example.com/d/spanish (sample)",
         ),
@@ -583,6 +738,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "Five character skins and an emote for the sample game.",
             "8 USD",
             0.0,
+            "",
             &["skins-1", "skins-2"],
             "Redeem code: SAMPLE-SKIN-0001",
         ),
@@ -592,6 +748,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "Twelve digital stickers, priced in a token instead of dollars.",
             "3 TOKEN",
             1000.0,
+            "",
             &["stickers-1"],
             "Download: https://example.com/d/stickers (sample)",
         ),
@@ -601,12 +758,23 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             "Pay what you like, as several fixed amounts in a token or in dollars.",
             "5 USD\n10 TOKEN",
             10000.0,
+            "",
             &["support-1"],
             "Thank you for your support!",
         ),
+        (
+            "sponsor-slot",
+            "Sponsor slot, top of the README",
+            "Your logo and link at the top of the project's README and website for a month.\nOne sponsor at a time: renew before it ends to keep the slot.",
+            "50 USD",
+            1.0,
+            "1 month",
+            &["sponsor-1"],
+            "Send your logo and link to sponsors@example.com with your access key (sample)",
+        ),
     ];
     let mut rows = vec![header(&CATALOG)];
-    for (sku, title, description, price, stock, photos, delivery) in products {
+    for (sku, title, description, price, stock, access, photos, delivery) in products {
         let images: Vec<String> = photos
             .iter()
             .map(|seed| format!("https://picsum.photos/seed/payroof-{seed}/800/600"))
@@ -617,6 +785,7 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             text(description),
             text(sample_price(price, symbol)),
             Cell::Number(stock),
+            text(access),
             text(images.join("\n")),
             text(delivery),
         ]);
@@ -760,13 +929,16 @@ pub fn history_template() -> Vec<Vec<Cell>> {
 /// The tabs a merchant may make by hand instead, as Stor would fill them: named by
 /// file, since an imported CSV becomes a tab of that name. Tokens has its header only.
 /// Stor lists the payment server's tokens in it. Payments' URL and KEY are left empty.
-pub const SAMPLE_TABLES: [&str; 5] = ["Catalog", "Tokens", "Branding", "Payments", "History"];
+pub const SAMPLE_TABLES: [&str; 6] = [
+    "Catalog", "Tokens", "Branding", "Payments", "Access", "History",
+];
 pub fn sample_table(name: &str) -> Option<Vec<Vec<Cell>>> {
     Some(match name {
         "Catalog" => catalog_template(None),
         "Tokens" => vec![header(&TOKENS)],
         "Branding" => branding_template("My store"),
         "Payments" => payments_template("", ""),
+        "Access" => access_template(),
         "History" => history_template(),
         _ => return None,
     })
@@ -779,6 +951,7 @@ pub fn csv(rows: &[Vec<Cell>]) -> anyhow::Result<String> {
             Cell::Header(s) | Cell::Text(s) | Cell::Formula(s) => s.clone(),
             Cell::Number(n) => n.to_string(),
             Cell::Date(t) => t.to_string(),
+            Cell::Check(b) => b.to_string().to_uppercase(),
         }))?;
     }
     Ok(String::from_utf8(out.into_inner()?)?)
@@ -828,6 +1001,7 @@ mod tests {
                     "Description",
                     "Price",
                     "Stock",
+                    "access",
                     "Images",
                     "Delivery",
                 ]],
@@ -869,22 +1043,36 @@ mod tests {
                     "",
                     "5 USDC, 0.01 ETH",
                     "3",
+                    "1 month",
                     "https://x.example/a.png",
                     "code",
                 ],
-                &["", "", "", "", "", "", ""],
+                &["", "", "", "", "", "", "", ""],
             ],
         );
         let rows = catalog(&good).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].quantity, rows[0].prices.len()), (3, 2));
-        let bad = tab(1, "C", &[&CATALOG, &["a", "A", "", "5", "1", "", ""]]);
+        assert_eq!(
+            rows[0].access.map(|a| a.to_string()).as_deref(),
+            Some("1 month")
+        );
+        assert_eq!(rows[0].images, ["https://x.example/a.png"]);
+        assert_eq!(rows[0].delivery.as_str(), "code");
+        let access = tab(
+            1,
+            "C",
+            &[&CATALOG, &["a", "A", "", "5 USDC", "1", "forever", "", ""]],
+        );
+        let error = catalog(&access).err().unwrap().to_string();
+        assert!(error.starts_with("Catalog row 2: write Access"), "{error}");
+        let bad = tab(1, "C", &[&CATALOG, &["a", "A", "", "5", "1", "", "", ""]]);
         let error = catalog(&bad).err().unwrap().to_string();
         assert!(error.starts_with("Catalog row 2:"), "{error}");
         let stock = tab(
             1,
             "C",
-            &[&CATALOG, &["a", "A", "", "5 USDC", "1.5", "", ""]],
+            &[&CATALOG, &["a", "A", "", "5 USDC", "1.5", "", "", ""]],
         );
         assert!(catalog(&stock).is_err());
     }
@@ -947,6 +1135,62 @@ mod tests {
                 .to_string()
                 .starts_with("Tokens row 3:")
         );
+    }
+    #[test]
+    fn access_rows_grant_until_revoked_with_their_row_named_in_errors() {
+        let key = "6f1c2b0e-8d4a-4f7e-9a3b-2c5d7e9f1a2b";
+        let t = tab(
+            1,
+            "A",
+            &[
+                &ACCESS,
+                // As Stor appends it: serial dates and an unticked box.
+                &[key, "slot", "Slot", "46023", "46054.5", "false", "ord_1"],
+                // Typed by hand: ISO text, no From, no Until (for good).
+                &[key, "app", "", "", "", "", ""],
+                &[key, "pro", "", "2026-01-01", "2026-02-01 12:30", "", ""],
+                // Revoked grants nothing.
+                &[key, "old", "", "", "", "true", ""],
+                &["", "", "", "", "", "", ""],
+            ],
+        );
+        let grants = access(&t).unwrap();
+        assert_eq!(grants.len(), 3);
+        assert_eq!(
+            (grants[0].starts_at, grants[0].ends_at),
+            (1_767_225_600, Some(1_769_947_200))
+        );
+        assert_eq!(grants[0].order, "ord_1");
+        assert_eq!((grants[1].starts_at, grants[1].ends_at), (0, None));
+        assert_eq!(
+            (grants[2].starts_at, grants[2].ends_at),
+            (1_767_225_600, Some(1_769_949_000))
+        );
+        for (row, error) in [
+            (["short", "app", "", "", "", "", ""], "Access row 2: Key"),
+            ([key, "a b", "", "", "", "", ""], "Access row 2: SKU"),
+            ([key, "app", "", "soon", "", "", ""], "Access row 2: From"),
+            (
+                [key, "app", "", "", "31/12/2026", "", ""],
+                "Access row 2: Until must be a date",
+            ),
+            (
+                [key, "app", "", "2026-02-01", "2026-01-01", "", ""],
+                "Access row 2: Until must be after",
+            ),
+            ([key, "app", "", "", "", "yes", ""], "Access row 2: Revoked"),
+        ] {
+            let message = access(&tab(1, "A", &[&ACCESS, &row]))
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(message.starts_with(error), "{message}");
+        }
+        // What Stor writes reads back as the same grant.
+        let written = access_row(&grants[0], "Slot");
+        assert_eq!(written[5], Cell::Check(false));
+        assert_eq!(written[3], Cell::Date(1_767_225_600));
+        assert_eq!(access_row(&grants[1], "")[3], text(""));
     }
     #[test]
     fn settings_tabs_read_their_keys() {
@@ -1016,6 +1260,7 @@ mod tests {
                             Cell::Header(s) | Cell::Text(s) | Cell::Formula(s) => s,
                             Cell::Number(n) => n.to_string(),
                             Cell::Date(d) => d.to_string(),
+                            Cell::Check(b) => b.to_string(),
                         })
                         .collect()
                 })
@@ -1043,6 +1288,11 @@ mod tests {
                 rows: render(history_template()),
             },
             Tab {
+                id: 6,
+                title: "Access".into(),
+                rows: render(access_template()),
+            },
+            Tab {
                 id: 5,
                 title: "Tokens".into(),
                 rows: render(tokens_template(&[
@@ -1059,24 +1309,38 @@ mod tests {
                 layout.branding,
                 layout.payments,
                 layout.history,
+                layout.access,
                 layout.tokens
             ),
-            (Some(0), Some(1), Some(2), Some(3), Some(4))
+            (Some(0), Some(1), Some(2), Some(3), Some(4), Some(5))
         );
+        assert!(access(&tabs[4]).unwrap().is_empty());
         let products = catalog(&tabs[0]).unwrap();
         assert!(products.len() >= 30);
+        // Some samples sell access for good, some for a period, one a single slot.
+        assert!(products.iter().any(|p| p.access == Some(Access::Lifetime)));
+        assert!(
+            products
+                .iter()
+                .any(|p| p.access.is_some_and(|a| a.is_period()))
+        );
+        assert!(
+            products
+                .iter()
+                .any(|p| p.access.is_some() && p.quantity == 1)
+        );
         assert!(products.iter().any(|p| p.images.len() == 3));
         assert!(products.iter().any(|p| p.quantity == 0));
         // Stablecoins start at 1, ETH reads CoinGecko, an unknown token waits for a rate.
-        let tokens = tokens(&tabs[4]).unwrap();
+        let tokens = tokens(&tabs[5]).unwrap();
         assert_eq!(
             tokens.iter().map(|t| t.rate).collect::<Vec<_>>(),
             [Some(1.0), None, None]
         );
-        assert_eq!(tabs[4].rows[2][3], "ethereum");
-        assert!(tabs[4].rows[2][4].contains("D3"));
-        assert!(tabs[4].rows[2][5].contains("last_updated_at"));
-        assert_eq!(tabs[4].rows[1][5], "");
+        assert_eq!(tabs[5].rows[2][3], "ethereum");
+        assert!(tabs[5].rows[2][4].contains("D3"));
+        assert!(tabs[5].rows[2][5].contains("last_updated_at"));
+        assert_eq!(tabs[5].rows[1][5], "");
         assert!(
             render(vec![rates_source().1[0].clone()])[0][0]
                 .contains("include_last_updated_at=true")

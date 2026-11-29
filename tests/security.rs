@@ -955,11 +955,13 @@ async fn sample_tables_download_as_csv_that_stor_recognises_as_its_tabs() {
             layout.tokens,
             layout.branding,
             layout.payments,
+            layout.access,
             layout.history
         ],
-        [Some(0), Some(1), Some(2), Some(3), Some(4)]
+        [Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)]
     );
-    assert_eq!(sheet::catalog(&tabs[0]).unwrap().len(), 32);
+    assert_eq!(sheet::catalog(&tabs[0]).unwrap().len(), 33);
+    assert!(sheet::access(&tabs[4]).unwrap().is_empty());
     // Only what exists, and only on Stor's own host.
     for (host, uri) in [
         ("stor:8081", "/v1/templates/Stats.csv"),
@@ -973,4 +975,56 @@ async fn sample_tables_download_as_csv_that_stor_recognises_as_its_tabs() {
             "{host}{uri}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_renewal_paid_after_its_slot_was_taken_is_left_for_the_merchant() {
+    let app = fixture().await;
+    let now = stortop::time::now();
+    sqlx::query("INSERT INTO products(store_id,sku,title,description,payments_json,capacity,delivery_ciphertext,source_revision,access) VALUES('a','slot','Slot','','[]',1,'unused',1,'1 month')")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    // The buyer's month ended, and another key holds the one slot now.
+    for (row, key, ends) in [
+        (0, "renewing-key-000000", now - 60),
+        (1, "taking-key-00000000", now + 86400),
+    ] {
+        sqlx::query("INSERT INTO access_grants(store_id,row,key_hash,key_ciphertext,sku,starts_at,ends_at) VALUES('a',?,?,'unused','slot',?,?)")
+            .bind(row)
+            .bind(stortop::commerce::access::hash(key))
+            .bind(ends - 30 * 86400)
+            .bind(ends)
+            .execute(&app.db)
+            .await
+            .unwrap();
+    }
+    // The renewal set no unit aside: its key held the slot at checkout.
+    sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,address,items_json,delivery_ciphertext,created_at,expires_at,access_hash,access_ciphertext) VALUES('a','renewal',?,'conn','ref-renewal','awaiting_payment','eip155:1','eip155:1/slip44:60','10','0xabc',?,'unused',0,?,?,'unused')")
+        .bind(stortop::crypto::hash("customer"))
+        .bind(r#"[{"sku":"slot","title":"Slot","quantity":1,"access":"1 month","unit_amount":"10"}]"#)
+        .bind(now + 600)
+        .bind(stortop::commerce::access::hash("renewing-key-000000"))
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let mut paid = payment("renewal-paid", "confirmed", "t1", "10");
+    paid["reference"] = json!("ref-renewal");
+    deliver(&app, paid).await;
+    let status: String = sqlx::query_scalar("SELECT status FROM orders WHERE id='renewal'")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(status, "late_payment");
+    let granted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM access_outbox")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(granted, 0);
+    let (reserved, sold): (i64, i64) =
+        sqlx::query_as("SELECT reserved,sold FROM products WHERE store_id='a' AND sku='slot'")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+    assert_eq!((reserved, sold), (0, 0));
 }

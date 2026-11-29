@@ -1,6 +1,7 @@
 //! A store's source: where its merchant keeps the catalog, branding and payment
 //! settings, and where Stor writes the store's status and its sales. Google Sheets is
 //! the one kind today. Another kind implements [`Source`] and nothing else changes.
+pub mod access;
 pub mod google;
 pub mod history;
 pub mod sheet;
@@ -34,11 +35,12 @@ pub enum Change {
     /// Rows added after the last one.
     Append { tab: i64, rows: Vec<Vec<Cell>> },
     /// A tab of statistics over the History tab (`history` is its title) and, when the
-    /// Catalog tab is known (`catalog` is its title), what is left of each product.
+    /// Catalog and Access tabs are known (their titles), what is left of each product.
     Stats {
         tab: i64,
         history: String,
         catalog: Option<String>,
+        access: Option<String>,
     },
     /// Marks the source as this store's.
     Mark { store: String },
@@ -79,6 +81,15 @@ pub trait Source: Send + Sync {
     /// Every tab with its first [`sheet::ROWS`] rows and [`sheet::COLUMNS`] columns.
     /// Errors are [`Failure`]s.
     fn read<'a>(&'a self, id: &'a str) -> Fut<'a, Vec<Tab>>;
+    /// Rows `start..start + count` of one tab ([`sheet::COLUMNS`] columns), for a tab
+    /// longer than what [`Source::read`] returns. Errors are [`Failure`]s.
+    fn rows<'a>(
+        &'a self,
+        id: &'a str,
+        tab: i64,
+        start: usize,
+        count: usize,
+    ) -> Fut<'a, Vec<Vec<String>>>;
     /// Applies the changes in one step. Errors are [`Failure`]s.
     fn apply<'a>(&'a self, id: &'a str, changes: &'a [Change]) -> Fut<'a, ()>;
 }
@@ -150,8 +161,15 @@ pub async fn setup(
             sheet::payments_template("", ""),
         );
     }
+    let access = match layout.access {
+        Some(i) => tabs[i].title.clone(),
+        None => {
+            let tab = plan.access(Vec::new());
+            plan.named(tab).unwrap_or_default()
+        }
+    };
     if layout.history.is_none() {
-        plan.history(catalog);
+        plan.history(catalog, Some(access));
     }
     plan.changes.push(Change::Mark {
         store: store.into(),
@@ -257,8 +275,9 @@ impl<'a> Plan<'a> {
             rows,
         });
     }
-    /// A History tab, and a Stats tab charting it (and the stock left in `catalog`).
-    fn history(&mut self, catalog: Option<String>) {
+    /// A History tab, and a Stats tab charting it (and the stock left in `catalog`, with
+    /// `access` holding the keys of products with a period). Returns History's ID.
+    fn history(&mut self, catalog: Option<String>, access: Option<String>) -> i64 {
         let history = self.title("History");
         let tab = self.id();
         self.changes.push(Change::Add {
@@ -277,7 +296,23 @@ impl<'a> Plan<'a> {
             tab: stats,
             history,
             catalog,
+            access,
         });
+        tab
+    }
+    /// An Access tab holding `rows` under its header. Returns its ID.
+    fn access(&mut self, rows: Vec<Vec<Cell>>) -> i64 {
+        let (tab, title) = (self.id(), self.title("Access"));
+        self.changes.push(Change::Add { tab, title });
+        let mut all = sheet::access_template();
+        all.extend(rows);
+        self.changes.push(Change::Write {
+            tab,
+            row: 0,
+            column: 0,
+            rows: all,
+        });
+        tab
     }
 }
 
@@ -293,13 +328,34 @@ fn preferred_symbol(view: &serde_json::Value) -> Option<String> {
         .or_else(|| symbols.into_iter().next())
 }
 
-/// Reads a store's source and takes in what changed: Branding, Payments and the Catalog.
+/// Every tab, the Access tab read whole: it grows with every sale, so it is read on in
+/// pages past what [`Source::read`] returns, up to [`sheet::ACCESS_ROWS`] rows.
+async fn read(source: &dyn Source, id: &str) -> anyhow::Result<Vec<Tab>> {
+    let mut tabs = source.read(id).await?;
+    let found = sheet::classify(&tabs).ok().and_then(|layout| layout.access);
+    if let Some(i) = found {
+        while tabs[i].rows.len() >= sheet::ROWS && tabs[i].rows.len() <= sheet::ACCESS_ROWS {
+            let start = tabs[i].rows.len();
+            let page = source.rows(id, tabs[i].id, start, sheet::PAGE).await?;
+            let last = page.len() < sheet::PAGE;
+            tabs[i].rows.extend(page);
+            if last {
+                break;
+            }
+        }
+    }
+    Ok(tabs)
+}
+
+/// Reads a store's source and takes in what changed: Access, Branding, Payments and the
+/// Catalog.
 /// What it finds wrong is written to the Payments tab's STATUS line, and the last good
 /// catalog stays live. A source that can't be read for `deactivate_after_days` ends the
 /// store for good.
 pub async fn sync(app: &App, store: &StoreId) -> anyhow::Result<()> {
     let r = sqlx::query(
-        "SELECT source_kind,source_id,metadata_json,status_text,failing_since FROM stores
+        "SELECT source_kind,source_id,metadata_json,status_text,failing_since,
+                status_tab,status_row,history_tab,access_tab FROM stores
          WHERE id=? AND status='active'",
     )
     .bind(&store.0)
@@ -309,8 +365,9 @@ pub async fn sync(app: &App, store: &StoreId) -> anyhow::Result<()> {
         .source(r.get("source_kind"))
         .ok_or_else(|| anyhow::anyhow!("source kind unavailable"))?;
     let id: String = r.get("source_id");
+    // When the read began: grants appended before it are in what it reads.
     let now = crate::time::now();
-    let tabs = match source.read(&id).await {
+    let tabs = match read(source, &id).await {
         Ok(tabs) => tabs,
         Err(error) => {
             let since: i64 = r.get::<Option<i64>, _>("failing_since").unwrap_or(now);
@@ -332,36 +389,33 @@ pub async fn sync(app: &App, store: &StoreId) -> anyhow::Result<()> {
         }
     };
     let metadata: Metadata = serde_json::from_str(r.get("metadata_json"))?;
-    let layout = sheet::classify(&tabs);
-    let status = match &layout {
-        Ok(layout) => refresh(app, store, (source, &id), &tabs, layout, metadata)
-            .await
-            .unwrap_or_else(|e| format!("Error: {e}")),
-        Err(e) => format!("Error: {e}"),
-    };
-    let layout = layout.unwrap_or_default();
-    let payments = layout.payments.map(|i| &tabs[i]);
-    let status_row = payments.and_then(|t| sheet::payments(t).ok()?.status_row);
-    // Stor's own History tab comes back when it is deleted.
-    let history = match layout.history {
-        Some(i) => Some(tabs[i].id),
-        None => {
-            let mut plan = Plan::new(&tabs, &layout);
-            plan.history(layout.catalog.map(|i| tabs[i].title.clone()));
-            source.apply(&id, &plan.changes).await.ok().and_then(|_| {
-                plan.changes.iter().find_map(|c| match c {
-                    Change::Add { tab, title } if title.starts_with("History") => Some(*tab),
-                    _ => None,
-                })
-            })
+    let (status, places) = match sheet::classify(&tabs) {
+        Ok(layout) => {
+            let status = refresh(app, store, (source, &id), &tabs, &layout, metadata, now)
+                .await
+                .unwrap_or_else(|e| format!("Error: {e}"));
+            (
+                status,
+                Some(restore(app, store, (source, &id), &tabs, &layout).await?),
+            )
         }
+        // Tabs that can't be told apart get no new ones: Stor keeps writing where it did.
+        Err(e) => (format!("Error: {e}"), None),
     };
+    let places = places.unwrap_or_else(|| Places {
+        status: r
+            .get::<Option<i64>, _>("status_tab")
+            .zip(r.get::<Option<i64>, _>("status_row"))
+            .map(|(tab, row)| (tab, row as usize)),
+        history: r.get("history_tab"),
+        access: r.get("access_tab"),
+    });
     let mut written = r.get::<Option<String>, _>("status_text");
-    if let (Some(tab), Some(row)) = (payments, status_row)
+    if let Some((tab, row)) = places.status
         && written.as_deref() != Some(status.as_str())
     {
         let change = Change::Write {
-            tab: tab.id,
+            tab,
             row,
             column: 1,
             rows: vec![vec![sheet::text(&status)]],
@@ -375,12 +429,14 @@ pub async fn sync(app: &App, store: &StoreId) -> anyhow::Result<()> {
         }
     }
     sqlx::query(
-        "UPDATE stores SET failing_since=NULL,status_tab=?,status_row=?,history_tab=?,status_text=?
+        "UPDATE stores SET failing_since=NULL,status_tab=?,status_row=?,history_tab=?,access_tab=?,
+                status_text=?
          WHERE id=?",
     )
-    .bind(payments.map(|t| t.id))
-    .bind(status_row.map(|r| r as i64))
-    .bind(history)
+    .bind(places.status.map(|(tab, _)| tab))
+    .bind(places.status.map(|(_, row)| row as i64))
+    .bind(places.history)
+    .bind(places.access)
     .bind(written)
     .bind(&store.0)
     .execute(&app.db)
@@ -388,8 +444,78 @@ pub async fn sync(app: &App, store: &StoreId) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Takes in the source's settings and catalog. Returns the status to show.
+/// Where Stor writes in a source: the Payments tab's STATUS cell (tab and row), and
+/// the History and Access tabs.
+struct Places {
+    status: Option<(i64, usize)>,
+    history: Option<i64>,
+    access: Option<i64>,
+}
+
+/// Brings Stor's own tabs back when they were deleted (History empty, Access with the
+/// grants Stor knows to be in it, so deleting the tab revokes nothing), and finds where
+/// Stor writes.
+async fn restore(
+    app: &App,
+    store: &StoreId,
+    (source, id): (&dyn Source, &str),
+    tabs: &[Tab],
+    layout: &sheet::Layout,
+) -> anyhow::Result<Places> {
+    let status = layout.payments.and_then(|i| {
+        let row = sheet::payments(&tabs[i]).ok()?.status_row?;
+        Some((tabs[i].id, row))
+    });
+    let mut plan = Plan::new(tabs, layout);
+    let access = match layout.access {
+        Some(i) => tabs[i].id,
+        None => plan.access(access::known(app, store).await?),
+    };
+    let history = match layout.history {
+        Some(i) => tabs[i].id,
+        None => plan.history(
+            layout.catalog.map(|i| tabs[i].title.clone()),
+            plan.named(access),
+        ),
+    };
+    if !plan.changes.is_empty() && source.apply(id, &plan.changes).await.is_err() {
+        return Ok(Places {
+            status,
+            history: layout.history.map(|i| tabs[i].id),
+            access: layout.access.map(|i| tabs[i].id),
+        });
+    }
+    Ok(Places {
+        status,
+        history: Some(history),
+        access: Some(access),
+    })
+}
+
+/// Takes in the Access tab, then the settings and catalog. Returns the status to show.
 async fn refresh(
+    app: &App,
+    store: &StoreId,
+    (source, id): (&dyn Source, &str),
+    tabs: &[Tab],
+    layout: &sheet::Layout,
+    metadata: Metadata,
+    read_at: i64,
+) -> anyhow::Result<String> {
+    // Access first: revoking it must not wait for the rest of the sheet to be right.
+    let granted = match layout.access {
+        Some(i) => match sheet::access(&tabs[i]) {
+            Ok(grants) => access::publish(app, store, &grants, read_at).await,
+            Err(error) => Err(error),
+        },
+        None => Ok(()),
+    };
+    let status = settings(app, store, (source, id), tabs, layout, metadata).await;
+    granted.and(status)
+}
+
+/// Takes in the source's settings and catalog. Returns the status to show.
+async fn settings(
     app: &App,
     store: &StoreId,
     (source, id): (&dyn Source, &str),
@@ -500,6 +626,7 @@ async fn refresh(
             description: row.description,
             payments,
             quantity: row.quantity,
+            access: row.access,
             images: row.images,
             delivery: row.delivery,
         });
@@ -564,11 +691,12 @@ pub async fn publish(app: &App, store: &StoreId, products: &[Product]) -> anyhow
         sqlx::query(
             "INSERT INTO products
              (store_id,sku,title,description,price,payments_json,images_json,capacity,
-              delivery_ciphertext,source_revision)
-             VALUES(?,?,?,?,?,?,?,?,?,?)
+              delivery_ciphertext,source_revision,access)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(store_id,sku) DO UPDATE SET title=excluded.title,price=excluded.price,
                  description=excluded.description,payments_json=excluded.payments_json,
                  images_json=excluded.images_json,capacity=excluded.capacity,
+                 access=excluded.access,
                  delivery_ciphertext=excluded.delivery_ciphertext,
                  source_revision=excluded.source_revision,active=1",
         )
@@ -582,6 +710,7 @@ pub async fn publish(app: &App, store: &StoreId, products: &[Product]) -> anyhow
         .bind(p.quantity)
         .bind(sealed)
         .bind(revision)
+        .bind(p.access.map(|a| a.to_string()))
         .execute(&mut *tx)
         .await?;
     }

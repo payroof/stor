@@ -19,6 +19,13 @@ import {
   countdown,
   progressPercent,
   resolveTheme,
+  parseAccessFragment,
+  parsePeriod,
+  isPeriodic,
+  formatDuration,
+  accessLabel,
+  accessLimit,
+  keyTail,
 } from "../web/ui.js";
 
 test("prices retain all digits and known decimal precision", () => {
@@ -80,6 +87,12 @@ test("delivery is grouped by purchased item, unit by unit", () => {
       { item: course, units: ["c1"] },
     ],
   );
+  // Three months of a slot are one purchase: delivered once.
+  const slot = { title: "Slot", quantity: 3, access: "1 month" };
+  assert.deepEqual(deliveryGroups({ items: [slot, course], delivery: ["s1", "c1"] }), [
+    { item: slot, units: ["s1"] },
+    { item: course, units: ["c1"] },
+  ]);
   assert.deepEqual(deliveryGroups({ delivery: ["unlabelled"] }), [
     { item: null, units: ["unlabelled"] },
   ]);
@@ -232,4 +245,46 @@ test("a merchant's light or dark wins, else the visitor's choice, else the syste
   assert.equal(resolveTheme({ system: false }).chosen, false);
   assert.equal(resolveTheme({ lock: "sepia", saved: "x" }).mode, "light");
   assert.equal(resolveTheme().mode, "light");
+});
+
+test("access fragments carry only well-formed keys", () => {
+  const key = "key_0123456789abcdef";
+  assert.equal(parseAccessFragment(`#access=${key}`), key);
+  assert.equal(parseAccessFragment("#access=short"), null);
+  assert.equal(parseAccessFragment(`#access=${"a".repeat(129)}`), null);
+  assert.equal(parseAccessFragment(`#access=${key}&x=1`), null);
+  assert.equal(parseAccessFragment("#order/ord_1"), null);
+  assert.equal(parseAccessFragment(""), null);
+  assert.equal(parseAccessFragment(undefined), null);
+});
+test("access periods are parsed and totalled", () => {
+  assert.deepEqual(parsePeriod("2 weeks"), { count: 2, unit: "week" });
+  assert.equal(parsePeriod("lifetime"), null);
+  assert.equal(parsePeriod(null), null);
+  assert.equal(isPeriodic("1 month"), true);
+  assert.equal(isPeriodic("lifetime"), false);
+  assert.equal(formatDuration("1 month", 3), "3 months");
+  assert.equal(formatDuration("2 weeks", 2), "4 weeks");
+  assert.equal(formatDuration("1 year", 1), "1 year");
+  assert.equal(formatDuration("12 hours", 2), "24 hours");
+  assert.equal(formatDuration("lifetime", 2), "");
+  assert.equal(accessLabel("lifetime"), "Lifetime access");
+  assert.equal(accessLabel("1 month"), "Access for 1 month");
+  assert.equal(accessLabel(null), "");
+});
+test("access decides buyability and the quantity limit", () => {
+  assert.deepEqual(accessLimit({ access: null, available: 5 }, 2), {
+    periodic: false, buyable: true, renewal: false, max: 3,
+  });
+  assert.equal(accessLimit({ access: "lifetime", available: 0 }).buyable, false);
+  assert.equal(accessLimit({ access: null, available: 500 }).max, 500);
+  const slot = { access: "1 month", available: 0, renewal: false };
+  assert.equal(accessLimit(slot).buyable, false);
+  assert.equal(accessLimit(slot).max, 0);
+  const renew = accessLimit({ ...slot, renewal: true }, 10);
+  assert.deepEqual(renew, { periodic: true, buyable: true, renewal: true, max: 90 });
+  const free = accessLimit({ access: "30 days", available: 1, renewal: false }, 0);
+  assert.equal(free.max, 100);
+  assert.equal(free.renewal, false);
+  assert.equal(keyTail("key_0123456789abcdef"), "abcdef");
 });

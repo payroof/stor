@@ -7,7 +7,7 @@ pub async fn transition(
     sold: bool,
 ) -> anyhow::Result<()> {
     let rows = sqlx::query(
-        "SELECT a.sku,a.quantity FROM allocations a
+        "SELECT a.sku,a.quantity,a.seat FROM allocations a
          JOIN products p ON p.store_id=a.store_id AND p.sku=a.sku
          WHERE a.store_id=? AND a.order_id=? AND a.state='reserved'",
     )
@@ -16,11 +16,17 @@ pub async fn transition(
     .fetch_all(&mut **tx)
     .await?;
     for r in rows {
+        // A sold seat is held by the key's access from now on, not counted as sold.
+        let counted = sold && !r.get::<bool, _>("seat");
         sqlx::query(
             "UPDATE products SET reserved=reserved-?,sold=sold+? WHERE store_id=? AND sku=?",
         )
         .bind(r.get::<i64, _>("quantity"))
-        .bind(if sold { r.get::<i64, _>("quantity") } else { 0 })
+        .bind(if counted {
+            r.get::<i64, _>("quantity")
+        } else {
+            0
+        })
         .bind(&store.0)
         .bind(r.get::<String, _>("sku"))
         .execute(&mut **tx)
@@ -60,8 +66,9 @@ pub async fn take(
     let short: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM allocations a
          LEFT JOIN products p ON p.store_id=a.store_id AND p.sku=a.sku
+         LEFT JOIN stock s ON s.store_id=a.store_id AND s.sku=a.sku
          WHERE a.store_id=? AND a.order_id=? AND a.state='released'
-           AND (p.sku IS NULL OR p.active=0 OR p.capacity-p.reserved-p.sold<a.quantity))",
+           AND (p.sku IS NULL OR p.active=0 OR s.available<a.quantity))",
     )
     .bind(&store.0)
     .bind(order)
@@ -71,7 +78,7 @@ pub async fn take(
         return Ok(false);
     }
     let rows = sqlx::query(
-        "SELECT a.sku,a.quantity FROM allocations a
+        "SELECT a.sku,a.quantity,a.seat FROM allocations a
          JOIN products p ON p.store_id=a.store_id AND p.sku=a.sku
          WHERE a.store_id=? AND a.order_id=? AND a.state='released'",
     )
@@ -80,8 +87,13 @@ pub async fn take(
     .fetch_all(&mut **tx)
     .await?;
     for r in &rows {
+        let counted = if r.get::<bool, _>("seat") {
+            0
+        } else {
+            r.get::<i64, _>("quantity")
+        };
         sqlx::query("UPDATE products SET sold=sold+? WHERE store_id=? AND sku=?")
-            .bind(r.get::<i64, _>("quantity"))
+            .bind(counted)
             .bind(&store.0)
             .bind(r.get::<String, _>("sku"))
             .execute(&mut **tx)

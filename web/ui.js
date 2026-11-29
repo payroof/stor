@@ -684,12 +684,57 @@ export function deliveryGroups(order) {
   const units = [...(order.delivery || [])];
   const groups = [];
   for (const item of order.items || []) {
-    const taken = units.splice(0, Math.max(0, item.quantity || 0));
+    // The periods of a product with a period are one purchase, delivered once.
+    const count = isPeriodic(item.access) ? 1 : Math.max(0, item.quantity || 0);
+    const taken = units.splice(0, count);
     if (taken.length) groups.push({ item, units: taken });
   }
   if (units.length) groups.push({ item: null, units });
   return groups;
 }
+// Access keys: products may grant "lifetime" access or a period like "1 month".
+export const ACCESS_LIMIT = 100;
+export const ACCESS_KEY = /^[A-Za-z0-9._~-]{16,128}$/;
+// The key in a `#access=<key>` fragment, or null. Anything else is not a key link.
+export function parseAccessFragment(hash) {
+  const match = /^#access=([A-Za-z0-9._~-]{16,128})$/.exec(String(hash || ""));
+  return match ? match[1] : null;
+}
+// "1 month" -> { count: 1, unit: "month" }; null for lifetime, none or malformed.
+export function parsePeriod(access) {
+  const match = /^([1-9][0-9]*) (hour|day|week|month|year)s?$/.exec(String(access ?? ""));
+  return match ? { count: Number(match[1]), unit: match[2] } : null;
+}
+export const isPeriodic = (access) => parsePeriod(access) !== null;
+// The total duration of `quantity` periods: ("1 month", 3) -> "3 months".
+export function formatDuration(access, quantity = 1) {
+  const period = parsePeriod(access);
+  if (!period) return "";
+  const total = period.count * Math.max(1, Math.floor(Number(quantity) || 1));
+  return `${total} ${period.unit}${total === 1 ? "" : "s"}`;
+}
+// Short label of what a product grants: "Lifetime access", "Access for 1 month", or "".
+export function accessLabel(access) {
+  if (access === "lifetime") return "Lifetime access";
+  const period = parsePeriod(access);
+  return period ? `Access for ${formatDuration(access, 1)}` : "";
+}
+// Whether a product can be bought and how many more of it fit in the bag.
+// Periodic: bought while a holder slot is free or the bag's key already holds it
+// (renewal); quantity counts periods, capped at 100. Otherwise stock caps it.
+export function accessLimit({ access = null, available = 0, renewal = false } = {}, inBag = 0) {
+  const periodic = isPeriodic(access);
+  const buyable = periodic ? available >= 1 || renewal === true : available >= 1;
+  const cap = periodic ? ACCESS_LIMIT : Math.max(0, Number(available) || 0);
+  return {
+    periodic,
+    buyable,
+    renewal: periodic && renewal === true,
+    max: buyable ? Math.max(0, cap - Math.max(0, inBag)) : 0,
+  };
+}
+// The last characters of a key, for showing which key a bag uses.
+export const keyTail = (key, length = 6) => String(key || "").slice(-length);
 export function safeURL(raw) {
   try {
     const url = new URL(raw);
@@ -728,6 +773,8 @@ export async function request(
       unsupported_asset: "Asset not supported",
       checkout_in_progress: "Previous checkout still preparing",
       body_too_large: "Too large",
+      access_held: "You already have lifetime access to this",
+      invalid_access_key: "That access key is not valid",
     };
     const error = new Error(
       response.status === 429

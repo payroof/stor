@@ -12,6 +12,12 @@ CREATE TABLE stores (
   status_tab INTEGER,
   status_row INTEGER,
   history_tab INTEGER,
+  -- The Access tab, when Stor last read it whole and what it granted then (a digest).
+  -- Access paid orders grant stays in effect from Stor's own records until a read that
+  -- began after it was appended to the tab: from then on the tab decides.
+  access_tab INTEGER,
+  access_read_at INTEGER NOT NULL DEFAULT 0,
+  access_digest BLOB,
   -- The last status written to the source, so an unchanged one is not written again.
   status_text TEXT,
   -- Since when the source can't be read; the store is deactivated after a while.
@@ -31,6 +37,10 @@ CREATE TABLE products (
   description TEXT NOT NULL,
   -- The first price as the merchant wrote it, for display: `$25`, `25 USDC`.
   price TEXT NOT NULL DEFAULT '',
+  -- What buying it grants the order's access key: NULL (nothing), `lifetime`, or a
+  -- period such as `1 month`. With a period, `capacity` is how many keys may hold it
+  -- at once, and the keys holding it count against it instead of `sold`.
+  access TEXT,
   payments_json TEXT NOT NULL,
   images_json TEXT NOT NULL DEFAULT '[]',
   capacity INTEGER NOT NULL CHECK(capacity>=0),
@@ -47,7 +57,12 @@ CREATE TABLE customers (
   store_id TEXT NOT NULL REFERENCES stores(id),
   id_hash BLOB NOT NULL,
   created_at INTEGER NOT NULL,
-  PRIMARY KEY(store_id,id_hash)
+  -- The access key the customer's bag buys for (from a seller's link, or the last one
+  -- Stor issued them): its hash, and the key sealed to this customer.
+  access_hash BLOB,
+  access_ciphertext TEXT,
+  PRIMARY KEY(store_id,id_hash),
+  CHECK((access_hash IS NULL)=(access_ciphertext IS NULL))
 );
 
 CREATE TABLE carts (
@@ -95,12 +110,16 @@ CREATE TABLE orders (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   transaction_id TEXT,
+  -- The key the order grants access to, when one of its lines grants access.
+  access_hash BLOB,
+  access_ciphertext TEXT,
   PRIMARY KEY(store_id,id),
+  CHECK((access_hash IS NULL)=(access_ciphertext IS NULL)),
   UNIQUE(store_id,connection_id,reference),
   FOREIGN KEY(store_id,customer_hash) REFERENCES customers(store_id,id_hash),
   FOREIGN KEY(store_id,connection_id) REFERENCES connections(store_id,id)
 );
-CREATE TRIGGER immutable_order BEFORE UPDATE OF store_id,id,customer_hash,connection_id,reference,chain,asset,expected_amount,items_json,delivery_ciphertext ON orders
+CREATE TRIGGER immutable_order BEFORE UPDATE OF store_id,id,customer_hash,connection_id,reference,chain,asset,expected_amount,items_json,delivery_ciphertext,access_hash,access_ciphertext ON orders
 BEGIN SELECT RAISE(ABORT,'immutable_order'); END;
 CREATE TRIGGER immutable_address BEFORE UPDATE OF address ON orders
 WHEN OLD.address IS NOT NULL AND NEW.address IS NOT OLD.address
@@ -122,6 +141,8 @@ CREATE TABLE allocations (
   sku TEXT NOT NULL,
   quantity INTEGER NOT NULL CHECK(quantity>0),
   state TEXT NOT NULL CHECK(state IN ('reserved','sold','released')),
+  -- A unit of a product with a period: once sold, the key's access holds it, not `sold`.
+  seat INTEGER NOT NULL DEFAULT 0 CHECK(seat IN (0,1)),
   PRIMARY KEY(store_id,order_id,sku),
   FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id),
   FOREIGN KEY(store_id,sku) REFERENCES products(store_id,sku)
@@ -150,6 +171,59 @@ WHEN NEW.status IN ('delivered','late_payment') AND OLD.status NOT IN ('delivere
 BEGIN
   INSERT INTO history_outbox(store_id,order_id) VALUES(NEW.store_id,NEW.id) ON CONFLICT DO NOTHING;
 END;
+
+-- What the source's Access tab grants, as last read: one row per granting row (revoked
+-- rows grant nothing). Replaced whole when the tab changes. Keys are found by hash and
+-- kept sealed, so a deleted tab can be written again.
+CREATE TABLE access_grants (
+  store_id TEXT NOT NULL REFERENCES stores(id),
+  row INTEGER NOT NULL,
+  key_hash BLOB NOT NULL,
+  key_ciphertext TEXT NOT NULL,
+  sku TEXT NOT NULL,
+  starts_at INTEGER NOT NULL,
+  ends_at INTEGER,
+  order_id TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(store_id,row),
+  CHECK(ends_at IS NULL OR ends_at>starts_at)
+);
+CREATE INDEX access_grant_key ON access_grants(store_id,key_hash,sku);
+CREATE INDEX access_grant_sku ON access_grants(store_id,sku);
+
+-- Access granted by paid orders: appended to the Access tab, then kept in effect until
+-- a read that began after the append (see stores.access_read_at) has taken it in.
+CREATE TABLE access_outbox (
+  store_id TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  sku TEXT NOT NULL,
+  key_hash BLOB NOT NULL,
+  starts_at INTEGER NOT NULL,
+  ends_at INTEGER,
+  next_attempt INTEGER NOT NULL DEFAULT 0,
+  appended_at INTEGER,
+  PRIMARY KEY(store_id,order_id,sku),
+  FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id),
+  CHECK(ends_at IS NULL OR ends_at>starts_at)
+);
+CREATE INDEX access_outbox_key ON access_outbox(store_id,key_hash,sku);
+
+-- Every grant in effect: the tab as last read, and what paid orders granted since.
+CREATE VIEW access_effective AS
+SELECT store_id,key_hash,sku,starts_at,ends_at FROM access_grants
+UNION ALL
+SELECT o.store_id,o.key_hash,o.sku,o.starts_at,o.ends_at FROM access_outbox o
+JOIN stores s ON s.id=o.store_id
+WHERE o.appended_at IS NULL OR o.appended_at>=s.access_read_at;
+
+-- What can be bought of each product now. A product with a period counts the keys
+-- holding it (until their access ends) instead of the units sold.
+CREATE VIEW stock AS
+SELECT p.store_id,p.sku,MAX(0,p.capacity-p.reserved-CASE
+  WHEN p.access IS NULL OR p.access='lifetime' THEN p.sold
+  ELSE (SELECT COUNT(DISTINCT e.key_hash) FROM access_effective e
+        WHERE e.store_id=p.store_id AND e.sku=p.sku AND (e.ends_at IS NULL OR e.ends_at>unixepoch()))
+END) AS available
+FROM products p;
 
 CREATE TABLE altcha_replay (fingerprint BLOB PRIMARY KEY, purpose TEXT NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE rate_limits (identity BLOB NOT NULL, bucket TEXT NOT NULL, window INTEGER NOT NULL, count INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(identity,bucket,window));

@@ -1,3 +1,4 @@
+use super::access;
 use crate::{
     App,
     http::error::{Error, Result},
@@ -66,6 +67,38 @@ pub async fn checkout(
         .ok()
         .and_then(|totals| totals.get(asset).cloned())
         .ok_or_else(|| Error::conflict("incompatible_payment_options"))?;
+    let now = crate::time::now();
+    // The key the order grants access to: the bag's, or a new one when a line grants
+    // access and the bag names none. A new key becomes the bag's, for what it buys next.
+    let key = if lines.iter().any(|line| line.access.is_some()) {
+        let sealed: Option<String> = sqlx::query_scalar(
+            "SELECT access_ciphertext FROM customers WHERE store_id=? AND id_hash=?",
+        )
+        .bind(&store.0)
+        .bind(customer)
+        .fetch_one(&mut *tx)
+        .await?;
+        Some(match sealed {
+            Some(sealed) => access::open(app, store, &access::customer_purpose(customer), &sealed)?,
+            None => {
+                let key = access::issue()?;
+                super::cart::name_key(&mut tx, app, store, customer, Some(&key)).await?;
+                key
+            }
+        })
+    } else {
+        None
+    };
+    if let Some(key) = &key {
+        let hash = access::hash(key);
+        for line in lines.iter().filter(|line| line.access.is_some()) {
+            let grants = access::grants(&mut tx, store, &hash, &line.sku).await?;
+            // Access for good can't be bought again.
+            if access::coverage(&grants, now).is_some_and(|c| c.until.is_none()) {
+                return Err(Error::conflict("access_held"));
+            }
+        }
+    }
     let id = crate::crypto::id("ord_")?;
     let reference = id.clone();
     let mut deliveries = Zeroizing::new(Vec::<String>::new());
@@ -83,15 +116,22 @@ pub async fn checkout(
         let secret = Zeroizing::new(
             String::from_utf8(secret.to_vec()).map_err(|_| Error::bad("invalid_delivery"))?,
         );
-        if deliveries.iter().map(String::len).sum::<usize>() + secret.len() * line.quantity as usize
+        // A unit is delivered once per unit bought. The periods of a product with a
+        // period are one purchase, delivered once.
+        let copies = if line.access.is_some_and(|a| a.is_period()) {
+            1
+        } else {
+            line.quantity as usize
+        };
+        if deliveries.iter().map(String::len).sum::<usize>() + secret.len() * copies
             > 2 * 1024 * 1024
         {
             return Err(Error::conflict("fulfillment_size_limit"));
         }
-        for _ in 0..line.quantity {
+        for _ in 0..copies {
             deliveries.push(secret.to_string());
         }
-        items.push(json!({"sku":line.sku,"title":line.title,"quantity":line.quantity,"unit_amount":line.payments.iter().find(|p|p.asset==asset).map(|p|&p.amount)}));
+        items.push(json!({"sku":line.sku,"title":line.title,"quantity":line.quantity,"access":line.access,"unit_amount":line.payments.iter().find(|p|p.asset==asset).map(|p|&p.amount)}));
     }
     let plaintext = Zeroizing::new(serde_json::to_string(&*deliveries)?);
     let sealed = crate::crypto::seal(
@@ -99,12 +139,15 @@ pub async fn checkout(
         aad(store, &id).as_bytes(),
         plaintext.as_bytes(),
     )?;
-    let now = crate::time::now();
+    let sealed_key = key
+        .as_deref()
+        .map(|key| access::seal(app, store, &access::order_purpose(&id), key))
+        .transpose()?;
     sqlx::query(
         "INSERT INTO orders
          (store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,
-          items_json,delivery_ciphertext,created_at,expires_at)
-         VALUES(?,?,?,?,?,'creating',?,?,?,?,?,?,?)",
+          items_json,delivery_ciphertext,created_at,expires_at,access_hash,access_ciphertext)
+         VALUES(?,?,?,?,?,'creating',?,?,?,?,?,?,?,?,?)",
     )
     .bind(&store.0)
     .bind(&id)
@@ -118,24 +161,39 @@ pub async fn checkout(
     .bind(sealed)
     .bind(now)
     .bind(now + 1800)
+    .bind(key.as_deref().map(|key| access::hash(key)))
+    .bind(sealed_key)
     .execute(&mut *tx)
     .await?;
     for line in &lines {
+        // A renewal takes no stock: the key holds the product already.
+        let units = line.units();
+        if units == 0 {
+            continue;
+        }
         let n = sqlx::query(
             "UPDATE products SET reserved=reserved+?
-             WHERE store_id=? AND sku=? AND active=1 AND capacity-reserved-sold>=?",
+             WHERE store_id=? AND sku=? AND active=1
+               AND (SELECT available FROM stock s WHERE s.store_id=products.store_id AND s.sku=products.sku)>=?",
         )
-        .bind(line.quantity)
+        .bind(units)
         .bind(&store.0)
         .bind(&line.sku)
-        .bind(line.quantity)
+        .bind(units)
         .execute(&mut *tx)
         .await?
         .rows_affected();
         if n != 1 {
             return Err(Error::conflict("inventory_unavailable"));
         }
-        sqlx::query("INSERT INTO allocations(store_id,order_id,sku,quantity,state) VALUES(?,?,?,?,'reserved')").bind(&store.0).bind(&id).bind(&line.sku).bind(line.quantity).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO allocations(store_id,order_id,sku,quantity,state,seat) VALUES(?,?,?,?,'reserved',?)")
+            .bind(&store.0)
+            .bind(&id)
+            .bind(&line.sku)
+            .bind(units)
+            .bind(line.access.is_some_and(|a| a.is_period()))
+            .execute(&mut *tx)
+            .await?;
     }
     tx.commit().await?;
     // Idempotent PUT happens outside the writer. A crash leaves a durable creating order for the worker.
@@ -294,6 +352,11 @@ pub async fn view(app: &App, store: &StoreId, customer: &[u8], id: &str) -> Resu
             r.get("delivery_ciphertext"),
         )?;
         value["delivery"] = serde_json::from_slice(&plain)?;
+        // The key the order granted access to: what an app or site checks.
+        if let Some(sealed) = r.get::<Option<String>, _>("access_ciphertext") {
+            let key = access::open(app, store, &access::order_purpose(id), &sealed)?;
+            value["access"] = Value::String(key.to_string());
+        }
     }
     Ok(value)
 }

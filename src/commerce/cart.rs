@@ -12,15 +12,28 @@ use std::collections::BTreeMap;
 pub struct Line {
     pub sku: String,
     pub title: String,
+    /// Units, or periods of a product with a period.
     pub quantity: u32,
     pub payments: Vec<super::catalog::Payment>,
     /// Units that can be bought now: none once the product is sold out or delisted.
     pub available: i64,
+    /// What buying it grants the bag's access key.
+    pub access: Option<super::access::Access>,
+    /// The bag's key holds this product already: buying it again renews its period.
+    pub renewal: bool,
 }
 impl Line {
-    /// Whether the whole quantity can be bought now.
+    /// The units of stock the line takes: its quantity, or for a product with a period
+    /// one unit (its quantity counts periods), and none to renew it.
+    pub fn units(&self) -> i64 {
+        match self.access {
+            Some(access) if access.is_period() => i64::from(!self.renewal),
+            _ => i64::from(self.quantity),
+        }
+    }
+    /// Whether the whole line can be bought now.
     pub fn in_stock(&self) -> bool {
-        i64::from(self.quantity) <= self.available
+        self.units() <= self.available
     }
 }
 /// The assets every line accepts, each with the total for all lines in it.
@@ -91,14 +104,19 @@ pub async fn lines(
     customer: &[u8],
 ) -> Result<Vec<Line>> {
     let rows = sqlx::query(
-        "SELECT c.sku,c.quantity,p.title,p.payments_json,p.active,p.capacity,p.reserved,p.sold
+        "SELECT c.sku,c.quantity,p.title,p.payments_json,p.active,p.access,s.available
          FROM carts c JOIN products p ON p.store_id=c.store_id AND p.sku=c.sku
+         JOIN stock s ON s.store_id=p.store_id AND s.sku=p.sku
          WHERE c.store_id=? AND c.customer_hash=? ORDER BY c.sku",
     )
     .bind(&store.0)
     .bind(customer)
     .fetch_all(&mut **tx)
     .await?;
+    let held = match key(tx, store, customer).await? {
+        Some(key) => super::access::held(tx, store, &key, crate::time::now()).await?,
+        None => Default::default(),
+    };
     let view: Option<String> = sqlx::query_scalar(
         "SELECT view_json FROM connections WHERE store_id=? AND status='active'",
     )
@@ -124,25 +142,102 @@ pub async fn lines(
         // A line another customer's order sold out stays in the bag, marked, so the
         // rest of the bag can still be seen and bought.
         let available = if r.get::<bool, _>("active") {
-            (r.get::<i64, _>("capacity") - r.get::<i64, _>("reserved") - r.get::<i64, _>("sold"))
-                .max(0)
+            r.get::<i64, _>("available")
         } else {
             0
         };
+        let access = r
+            .get::<Option<String>, _>("access")
+            .map(super::access::Access::try_from)
+            .transpose()
+            .map_err(|_| Error::internal())?;
+        let sku: String = r.get("sku");
         lines.push(Line {
-            sku: r.get("sku"),
+            renewal: access.is_some() && held.contains(&sku),
+            sku,
             title: r.get("title"),
             quantity: q as u32,
             payments,
             available,
+            access,
         });
     }
     Ok(lines)
 }
+/// The hash of the access key the customer's bag buys for, if it names one.
+pub async fn key(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    store: &StoreId,
+    customer: &[u8],
+) -> Result<Option<Vec<u8>>> {
+    Ok(
+        sqlx::query_scalar("SELECT access_hash FROM customers WHERE store_id=? AND id_hash=?")
+            .bind(&store.0)
+            .bind(customer)
+            .fetch_optional(&mut **tx)
+            .await?
+            .flatten(),
+    )
+}
+/// Makes `key` the one the customer's bag buys for (None: Stor issues one at checkout).
+pub async fn name_key(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    app: &App,
+    store: &StoreId,
+    customer: &[u8],
+    key: Option<&str>,
+) -> Result<()> {
+    let sealed = key
+        .map(|key| super::access::seal(app, store, &super::access::customer_purpose(customer), key))
+        .transpose()?;
+    sqlx::query(
+        "UPDATE customers SET access_hash=?,access_ciphertext=? WHERE store_id=? AND id_hash=?",
+    )
+    .bind(key.map(super::access::hash))
+    .bind(sealed)
+    .bind(&store.0)
+    .bind(customer)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+/// Sets or forgets the bag's access key, then shows the bag.
+pub async fn set_key(
+    app: &App,
+    store: &StoreId,
+    customer: &[u8],
+    key: Option<&str>,
+) -> Result<Value> {
+    if key.is_some_and(|key| !super::access::valid_key(key)) {
+        return Err(Error::bad("invalid_access_key"));
+    }
+    let mut tx = crate::db::write(&app.db).await?;
+    name_key(&mut tx, app, store, customer, key).await?;
+    tx.commit().await?;
+    view(app, store, customer).await
+}
 pub async fn view(app: &App, store: &StoreId, customer: &[u8]) -> Result<Value> {
     let mut tx = app.db.begin().await?;
     let lines = lines(&mut tx, store, customer).await?;
+    let sealed: Option<String> = sqlx::query_scalar(
+        "SELECT access_ciphertext FROM customers WHERE store_id=? AND id_hash=?",
+    )
+    .bind(&store.0)
+    .bind(customer)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
     tx.commit().await?;
+    let key = sealed
+        .map(|sealed| {
+            super::access::open(
+                app,
+                store,
+                &super::access::customer_purpose(customer),
+                &sealed,
+            )
+        })
+        .transpose()?;
     let mut items = Vec::new();
     for line in &lines {
         let mut payments = Vec::new();
@@ -156,6 +251,7 @@ pub async fn view(app: &App, store: &StoreId, customer: &[u8]) -> Result<Value> 
         items.push(json!({
             "id": line.sku, "sku": line.sku, "title": line.title,
             "quantity": line.quantity, "available": line.available,
+            "access": line.access, "renewal": line.renewal,
             "payment_options": payments
         }));
     }
@@ -173,7 +269,7 @@ pub async fn view(app: &App, store: &StoreId, customer: &[u8]) -> Result<Value> 
             })
         })
         .collect();
-    Ok(json!({"items": items, "groups": groups}))
+    Ok(json!({"items": items, "groups": groups, "access": key.as_deref().map(String::as_str)}))
 }
 pub async fn set(
     app: &App,
@@ -252,6 +348,8 @@ mod tests {
                 })
                 .collect(),
             available: 100,
+            access: None,
+            renewal: false,
         }
     }
     #[test]

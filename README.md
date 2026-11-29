@@ -19,6 +19,9 @@ Run an online store from a Google Sheet and get paid in crypto.
 - **You keep the money.** Customers pay your own address. Stor never holds a blockchain key.
 - **Exact prices.** Price in `25 USDC` or `0.01 ETH`, with a QR code and a payment window.
 - **Instant delivery.** Codes, links or instructions are shown only after payment confirms.
+- **Sell access, not just files.** App licenses, subscriptions, ad slots: your app or
+  site asks `GET /v1/access` whether a buyer's key holds a product, and you revoke or
+  extend it in the sheet.
 - **Simple to run.** One small binary with SQLite. No build step for the web pages.
 
 ## Install
@@ -27,7 +30,7 @@ The command is called `stortop`.
 
 - **Homebrew:** `brew install payroof/tap/stor`
 - **Cargo:** `cargo install stortop`
-- **Docker:** `docker pull ghcr.io/payroof/stor:0.1.0` (see [`compose.yaml`](compose.yaml))
+- **Docker:** `docker pull ghcr.io/payroof/stor:0.2.0` (see [`compose.yaml`](compose.yaml))
 - **Prebuilt binaries:** download from [GitHub Releases](https://github.com/payroof/stor/releases).
 
 ## Quick start
@@ -53,7 +56,8 @@ One TOML file, passed as the only argument. Every key is explained in
 ## Documentation
 
 - [Configuration](docs/configuration.md): config keys, environment, Docker, running from source
-- [Google Sheets](docs/google-sheets.md): the tabs, prices, History and Stats
+- [Google Sheets](docs/google-sheets.md): the tabs, prices, Access, History and Stats
+- [Access](docs/access.md): licenses, subscriptions and ad slots, checked with one request
 - [HTTP reference](docs/http-api.md): routes, store creation, store CSS, errors
 - [How it works](docs/architecture.md): features, security and operations
 - [Development](docs/development.md): checks and releases

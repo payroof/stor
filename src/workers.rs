@@ -48,7 +48,7 @@ pub fn start(app: App) -> tokio::task::JoinHandle<()> {
 }
 
 /// Stores due for a sync, a few at a time and never one store twice at once. Then the
-/// History rows waiting to be appended.
+/// History and Access rows waiting to be appended.
 async fn sync_tick(app: &App) -> anyhow::Result<()> {
     let due: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM stores WHERE status='active' AND next_sync<=? ORDER BY next_sync LIMIT 32",
@@ -74,7 +74,8 @@ async fn sync_tick(app: &App) -> anyhow::Result<()> {
         }
     }
     tasks.join_all().await;
-    crate::source::history::tick(app).await
+    crate::source::history::tick(app).await?;
+    crate::source::access::tick(app).await
 }
 pub fn start_sync(app: App) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {

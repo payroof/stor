@@ -4,7 +4,7 @@ Customers pay the merchant's own address directly. Stor never holds a blockchain
 only a Payroof key that creates payment addresses.
 
 ```text
-POST /v1/stores {subdomain, source} --> sheet prepared (Catalog, Branding, Payments, History, Stats)
+POST /v1/stores {subdomain, source} --> sheet prepared (Catalog, Branding, Payments, Access, History, Stats)
                                                         |
 Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payment address
                                                         |
@@ -28,6 +28,10 @@ Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payme
 - **Delivery on confirmation**: each product's encrypted delivery text (a code, a
   link, instructions) is revealed to the buyer only after the payment confirms.
 - **Inventory**: stock is reserved at checkout and released when a window expires.
+- **Access**: a product can grant a key access for good or for a period, so an app, a
+  site or a script can ask `GET /v1/access` whether its buyer paid. The sheet's Access
+  tab is the record: Stor appends what payments grant, the merchant revokes, extends or
+  adds there, and Stor answers from what it last read. See [Access](access.md).
 - **No build step on the web side**: dependency-free HTML, CSS and JavaScript,
   embedded into one static binary with SQLite.
 
@@ -46,6 +50,13 @@ Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payme
 - Webhooks verify HMAC over the exact raw body with timestamp/replay checks,
   integration/Project/order matching and idempotent event storage. Exact integer
   payment totals determine fulfillment, not display values or token symbols.
+- Access keys are bearer secrets: checks take them in a header, never a URL, and the
+  storefront takes a seller's key from the URL fragment, which no server sees. Stor
+  stores keys hashed for lookup and sealed for writing back. The check endpoint sets
+  no cookie, needs no Origin and changes nothing, so its CORS is open.
+- A grant from a payment stays in effect from Stor's own record until a sheet read that
+  began after its append, so neither a slow sheet nor a revocation race loses a sale or
+  keeps revoked access longer than one sync.
 - Inventory reservation, expiration and delivery transitions are transactional.
   Remote calls run outside SQLite write transactions. Pending payment addresses and
   History rows persist across restarts and retry without exposing secrets.

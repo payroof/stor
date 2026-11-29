@@ -152,17 +152,7 @@ impl Google {
                 }})
             })
             .collect();
-        let values = self
-            .call(
-                self.http
-                    .post(format!("{SHEETS}/{id}/values:batchGetByDataFilter"))
-                    .json(&json!({
-                        "dataFilters": filters, "valueRenderOption": "UNFORMATTED_VALUE",
-                        "dateTimeRenderOption": "FORMATTED_STRING"
-                    })),
-                false,
-            )
-            .await?;
+        let values = self.values(id, filters).await?;
         for matched in values["valueRanges"].as_array().into_iter().flatten() {
             let tab = matched["dataFilters"][0]["gridRange"]["sheetId"]
                 .as_i64()
@@ -172,6 +162,20 @@ impl Google {
             }
         }
         Ok(tabs)
+    }
+    /// The values of `filters`' ranges. Dates are their serial numbers (days since
+    /// 1899-12-30), whatever the sheet's locale shows.
+    async fn values(&self, id: &str, filters: Vec<Value>) -> anyhow::Result<Value> {
+        self.call(
+            self.http
+                .post(format!("{SHEETS}/{id}/values:batchGetByDataFilter"))
+                .json(&json!({
+                    "dataFilters": filters, "valueRenderOption": "UNFORMATTED_VALUE",
+                    "dateTimeRenderOption": "SERIAL_NUMBER"
+                })),
+            false,
+        )
+        .await
     }
 }
 impl Source for Google {
@@ -203,6 +207,22 @@ impl Source for Google {
     }
     fn read<'a>(&'a self, id: &'a str) -> Fut<'a, Vec<Tab>> {
         Box::pin(self.tabs(id))
+    }
+    fn rows<'a>(
+        &'a self,
+        id: &'a str,
+        tab: i64,
+        start: usize,
+        count: usize,
+    ) -> Fut<'a, Vec<Vec<String>>> {
+        Box::pin(async move {
+            let filter = json!({"gridRange": {
+                "sheetId": tab, "startRowIndex": start, "endRowIndex": start + count,
+                "startColumnIndex": 0, "endColumnIndex": sheet::COLUMNS
+            }});
+            let values = self.values(id, vec![filter]).await?;
+            Ok(grid(&values["valueRanges"][0]["valueRange"]["values"]))
+        })
     }
     fn apply<'a>(&'a self, id: &'a str, changes: &'a [Change]) -> Fut<'a, ()> {
         Box::pin(async move {
@@ -254,6 +274,10 @@ fn cell(cell: &Cell) -> Value {
             "userEnteredFormat": {"numberFormat": {"type": "DATE_TIME", "pattern": "yyyy-mm-dd hh:mm"}}
         }),
         Cell::Formula(f) => json!({"userEnteredValue": {"formulaValue": f}}),
+        Cell::Check(b) => json!({
+            "userEnteredValue": {"boolValue": b},
+            "dataValidation": {"condition": {"type": "BOOLEAN"}}
+        }),
     }
 }
 fn rows(rows: &[Vec<Cell>]) -> Value {
@@ -261,7 +285,7 @@ fn rows(rows: &[Vec<Cell>]) -> Value {
         .map(|r| json!({"values": r.iter().map(cell).collect::<Vec<_>>()}))
         .collect()
 }
-const FIELDS: &str = "userEnteredValue,userEnteredFormat(numberFormat,textFormat)";
+const FIELDS: &str = "userEnteredValue,userEnteredFormat(numberFormat,textFormat),dataValidation";
 
 fn requests(change: &Change) -> Vec<Value> {
     match change {
@@ -288,7 +312,8 @@ fn requests(change: &Change) -> Vec<Value> {
             tab,
             history,
             catalog,
-        } => stats(*tab, history, catalog.as_deref()),
+            access,
+        } => stats(*tab, history, catalog.as_deref(), access.as_deref()),
         Change::Mark { store } => vec![json!({"createDeveloperMetadata": {"developerMetadata": {
             "metadataKey": "stortop", "metadataValue": store,
             "location": {"spreadsheet": true}, "visibility": "PROJECT"
@@ -301,22 +326,38 @@ fn quoted(title: &str) -> String {
     format!("'{}'", title.replace('\'', "''"))
 }
 
-/// What is left of each Catalog product: its Stock (everything it may ever sell) less
-/// the units History lists as delivered. Stor never writes the merchant's Stock cell;
-/// this table follows it and every sale.
-fn stock_left(history: &str, catalog: &str) -> String {
+/// What is left of each Catalog product: its Stock less what is taken. A product sold
+/// for good takes the units History lists as delivered. One with a period (`Access`
+/// is `1 month`, say) takes a unit per key whose access hasn't ended, from the Access
+/// tab. Stor never writes the merchant's Stock cell; this table follows it, every sale
+/// and every change to Access.
+fn stock_left(history: &str, catalog: &str, access: Option<&str>) -> String {
     let (h, c) = (quoted(history), quoted(catalog));
+    let sold = format!("SUMIFS({h}!E2:E,{h}!C2:C,s,{h}!I2:I,\"delivered\")");
+    let taken = match access {
+        // `a` is the product's Access cell, `t` the Access tab.
+        Some(access) => {
+            let t = quoted(access);
+            format!(
+                "IF(OR(a=\"\",LOWER(a)=\"lifetime\"),{sold},\
+                 IFERROR(ROWS(UNIQUE(FILTER({t}!A2:A,{t}!B2:B=s,{t}!F2:F<>TRUE,\
+                 ({t}!E2:E=\"\")+({t}!E2:E>NOW())))),0))"
+            )
+        }
+        None => sold,
+    };
     format!(
         "=LET(sku,FILTER({c}!A2:A,{c}!A2:A<>\"\"),stock,FILTER({c}!E2:E,{c}!A2:A<>\"\"),\
-         sold,MAP(sku,LAMBDA(s,SUMIFS({h}!E2:E,{h}!C2:C,s,{h}!I2:I,\"delivered\"))),\
-         VSTACK({{\"SKU\",\"Stock\",\"Sold\",\"Left\"}},HSTACK(sku,stock,sold,ARRAYFORMULA(stock-sold))))"
+         access,FILTER({c}!F2:F,{c}!A2:A<>\"\"),\
+         taken,MAP(sku,access,LAMBDA(s,a,{taken})),\
+         VSTACK({{\"SKU\",\"Stock\",\"Taken\",\"Left\"}},HSTACK(sku,stock,taken,ARRAYFORMULA(stock-taken))))"
     )
 }
 
 /// Four summaries of the History tab, as formulas (they follow every new sale), each
 /// with its chart beside the tables: sales per day, by token, by network, and the
 /// products sold most. With the Catalog tab's title, a fifth table: the stock left.
-fn stats(tab: i64, history: &str, catalog: Option<&str>) -> Vec<Value> {
+fn stats(tab: i64, history: &str, catalog: Option<&str>, access: Option<&str>) -> Vec<Value> {
     let source = format!("{}!A2:J", quoted(history));
     let query = |select: &str| Cell::Formula(format!("=QUERY({source},\"{select}\",0)"));
     let tables = [
@@ -359,7 +400,7 @@ fn stats(tab: i64, history: &str, catalog: Option<&str>) -> Vec<Value> {
             column: 13,
             rows: vec![
                 vec![Cell::Header("Stock left".into())],
-                vec![Cell::Formula(stock_left(history, catalog))],
+                vec![Cell::Formula(stock_left(history, catalog, access))],
             ],
         }));
         charts_at = 18;
@@ -412,7 +453,7 @@ mod tests {
     fn ids_come_from_links_or_bare_ids_only() {
         let google = Google {
             email: String::new(),
-            key: jsonwebtoken::EncodingKey::from_secret(b"unused"),
+            key: jsonwebtoken::EncodingKey::from_secret(b"unused").expect("a non-empty secret"),
             http: reqwest::Client::new(),
             token: Mutex::new(None),
         };
@@ -444,10 +485,15 @@ mod tests {
             cell(&Cell::Date(0))["userEnteredValue"]["numberValue"],
             json!(25569.0)
         );
+        // A checkbox is a boolean the sheet shows as one, and its validation is written.
+        let check = cell(&Cell::Check(false));
+        assert_eq!(check["userEnteredValue"], json!({"boolValue": false}));
+        assert_eq!(check["dataValidation"]["condition"]["type"], "BOOLEAN");
+        assert!(FIELDS.contains("dataValidation"));
     }
     #[test]
     fn stats_quote_the_history_title_and_add_four_charts() {
-        let requests = stats(7, "Sales 'log'", None);
+        let requests = stats(7, "Sales 'log'", None, None);
         let charts = requests
             .iter()
             .filter(|r| r.get("addChart").is_some())
@@ -459,16 +505,25 @@ mod tests {
     }
     #[test]
     fn stats_list_the_stock_left_beside_the_sales_when_the_catalog_is_known() {
-        let requests = stats(7, "History", Some("Shop's catalog"));
+        let requests = stats(7, "History", Some("Shop's catalog"), Some("Access"));
         let text = serde_json::to_string(&requests).unwrap();
         assert!(text.contains("Stock left"));
-        let formula = stock_left("History", "Shop's catalog");
+        let formula = stock_left("History", "Shop's catalog", Some("Access"));
         assert!(formula.starts_with("=LET(sku,FILTER('Shop''s catalog'!A2:A,"));
+        // Sold for good: the units delivered. With a period: the keys holding it, not
+        // revoked and not ended, from the Access tab.
         assert!(
             formula
                 .contains("SUMIFS('History'!E2:E,'History'!C2:C,s,'History'!I2:I,\"delivered\")")
         );
-        assert!(formula.ends_with("HSTACK(sku,stock,sold,ARRAYFORMULA(stock-sold))))"));
+        assert!(formula.contains("access,FILTER('Shop''s catalog'!F2:F,"));
+        assert!(
+            formula.contains("UNIQUE(FILTER('Access'!A2:A,'Access'!B2:B=s,'Access'!F2:F<>TRUE,")
+        );
+        assert!(formula.contains("'Access'!E2:E>NOW()"));
+        assert!(formula.ends_with("HSTACK(sku,stock,taken,ARRAYFORMULA(stock-taken))))"));
+        // Without an Access tab every product counts what History delivered.
+        assert!(!stock_left("History", "Catalog", None).contains("NOW()"));
         // The charts move right of the fifth table.
         let anchors: Vec<i64> = requests
             .iter()

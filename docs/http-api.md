@@ -12,7 +12,7 @@ isolation.
 | Auth | Method · route | Body / result |
 |---|---|---|
 | Public | `GET /v1/info` | `share_with` (the account to share a sheet with), `store_suffix` |
-| Public | `GET /v1/templates/{Tab}.csv` | A new store's tab as Stor would add it, for making it by hand: `Catalog`, `Tokens`, `Branding`, `Payments` or `History` (Stor's own host only. Else `404`) |
+| Public | `GET /v1/templates/{Tab}.csv` | A new store's tab as Stor would add it, for making it by hand: `Catalog`, `Tokens`, `Branding`, `Payments`, `Access` or `History` (Stor's own host only. Else `404`) |
 | Public | `GET /v1/altcha?purpose=store` | Store-creation proof challenge |
 | Proof | `POST /v1/stores` | `subdomain`, `source`, optional `payments`, `altcha` → `201` |
 | Public | `GET /v1/altcha?purpose=checkout` | Store-bound checkout challenge |
@@ -20,8 +20,10 @@ isolation.
 | Cookie | `GET /v1/catalog` · `GET /v1/cart` | Catalog / current cart |
 | Cookie | `PUT /v1/cart/{sku}` | `{"quantity":2}` → **set**, not increment |
 | Cookie | `DELETE /v1/cart/{sku}` · `DELETE /v1/cart` | Remove item / clear cart |
+| Cookie | `PATCH /v1/cart` | `{"access":"<key>"}` or `{"access":null}`: the access key the bag buys for |
 | Cookie + proof | `POST /v1/checkout` | `asset`, `skus`, `altcha` → order for one payment group |
 | Cookie | `GET /v1/orders/{id}` | Customer-scoped order and confirmed delivery |
+| Access key | `GET /v1/access[?sku=]` | `Authorization: Bearer <key>` → what the key holds. No cookie, open CORS. See [Access](access.md) |
 | HMAC | `POST /v1/webhooks/{hook}` | Raw signed payment event |
 
 There is nothing else: no store keys, sessions, admin pages or edit routes. A store is
@@ -193,8 +195,19 @@ GET `/v1/orders/{id}` return the customer-owned immutable order:
 ```
 
 An order accepts several payments to its address. They count together once they sum to `amount`. `partial` means some but not all arrived. An order that expires with any payment goes to `manual_review`. `seen` never delivers. Matching `confirmed` changes the status to `delivered`,
-sets `transaction`, and adds `"delivery":["Secret instructions","Secret instructions"]`.
+sets `transaction`, and adds `"delivery":["Secret instructions","Secret instructions"]`
+(one unit per unit bought; the periods of a product with a period are delivered once).
+An order with a line that grants access also adds `"access":"<key>"`, the key it
+granted (the bag's, or one Stor issued at checkout), and each item carries its
+`access` (`null`, `lifetime` or a period). A key that already holds lifetime access to
+a line's product is refused at checkout with `409 access_held`. A renewal whose access
+ended and whose product has no unit left when the payment confirms is a `late_payment`.
 There is no cross-customer or cross-tenant order lookup.
+
+Catalog products and cart items carry `access` and `renewal` (the bag's key holds the
+product already, so buying it again extends it and takes no stock). The cart carries
+`access`, the bag's key. For a product with a period, `available` is how many more keys
+may hold it now and the quantity counts periods.
 
 The Payroof server sends POST `/v1/webhooks/{hook}` with `Payroof-Id`,
 `Payroof-Timestamp`, and `Payroof-Signature`:
@@ -214,7 +227,7 @@ Use codes/status, not message wording. No error exposes credentials or SQL.
 | HTTP | Meaning |
 |---|---|
 | 400 | Invalid input or proof |
-| 401 | Invalid webhook signature or customer cookie |
+| 401 | Invalid webhook signature, customer cookie, or missing access key |
 | 403 | Origin or permission violation |
 | 404 | Unknown tenant or order |
 | 405 | Method mismatch |

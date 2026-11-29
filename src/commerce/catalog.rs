@@ -255,6 +255,8 @@ pub struct Product {
     pub price: String,
     pub payments: Vec<Payment>,
     pub quantity: i64,
+    /// What buying it grants the order's access key.
+    pub access: Option<super::access::Access>,
     pub images: Vec<String>,
     pub delivery: zeroize::Zeroizing<String>,
 }

@@ -1,3 +1,4 @@
+pub mod access;
 pub mod create;
 pub mod error;
 pub mod storefront;
@@ -106,6 +107,9 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
     let request_id = crate::crypto::id("req_").unwrap_or_else(|_| "req_unavailable".into());
     let path = req.uri().path().to_string();
     let method = req.method().clone();
+    // Access checks come from apps, servers and other sites' pages: no cookie, no Origin,
+    // and nothing they could change.
+    let is_access = path == "/v1/access";
     let mut new_cookie = None;
     let mut response = async {
         let peer = req
@@ -137,6 +141,8 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
             &peer,
             if is_hook {
                 "webhook"
+            } else if is_access {
+                "access"
             } else if is_management {
                 "management"
             } else if path.ends_with("altcha") {
@@ -150,7 +156,7 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
             limit,
         )
         .await?;
-        if method != Method::GET && method != Method::HEAD && !is_hook {
+        if method != Method::GET && method != Method::HEAD && !is_hook && !is_access {
             // Cookies require same-origin requests. CLI bearer clients may omit Origin.
             // Browsers send Origin. The Wallet, an API client, sends none and no cookies.
             if let Some(origin) = req.headers().get("origin").and_then(|v| v.to_str().ok()) {
@@ -171,7 +177,7 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
                 return Err(error::Error(StatusCode::FORBIDDEN, "origin_required"));
             }
         }
-        if (path == "/" || path.starts_with("/v1/") && !is_management && !is_hook)
+        if (path == "/" || path.starts_with("/v1/") && !is_management && !is_hook && !is_access)
             && let Ok(store) = crate::stores::from_host(&app, req.headers()).await
         {
             let name = crate::auth::customer_cookie(&app);
@@ -281,6 +287,21 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
             v.parse().expect("safe header"),
         );
     }
+    if is_access {
+        // Anyone may read an answer, with credentials never involved (the key is a header).
+        for (k, v) in [
+            ("access-control-allow-origin", "*"),
+            ("access-control-allow-methods", "GET"),
+            ("access-control-allow-headers", "authorization"),
+            ("access-control-expose-headers", "x-request-id"),
+            ("access-control-max-age", "86400"),
+        ] {
+            response.headers_mut().insert(
+                axum::http::HeaderName::from_static(k),
+                HeaderValue::from_static(v),
+            );
+        }
+    }
     if let Some(cookie) = new_cookie {
         response
             .headers_mut()
@@ -355,13 +376,19 @@ pub fn router(app: App) -> Router {
         .route("/v1/templates/{file}", get(create::sample_table))
         .route("/v1/stores", post(create::create))
         .route("/v1/catalog", get(storefront::catalog))
-        .route("/v1/cart", get(storefront::cart).delete(storefront::clear))
+        .route(
+            "/v1/cart",
+            get(storefront::cart)
+                .patch(storefront::name_key)
+                .delete(storefront::clear),
+        )
         .route(
             "/v1/cart/{sku}",
             put(storefront::quantity).delete(storefront::remove),
         )
         .route("/v1/checkout", post(storefront::checkout))
         .route("/v1/orders/{id}", get(storefront::order))
+        .route("/v1/access", get(access::check).options(access::preflight))
         .route(
             "/v1/webhooks/{hook}",
             post(crate::payroof::webhook::receive),
