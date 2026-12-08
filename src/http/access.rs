@@ -24,12 +24,8 @@ pub struct Check {
     sku: Option<String>,
 }
 
-pub async fn check(
-    State(app): State<App>,
-    Query(q): Query<Check>,
-    h: HeaderMap,
-) -> Result<Json<Value>> {
-    let store = stores::from_host(&app, &h).await?;
+/// The access key of a request: `Authorization: Bearer <key>`, a well-formed key.
+pub fn bearer(h: &HeaderMap) -> Result<&str> {
     let key = h
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -41,6 +37,16 @@ pub async fn check(
     if !access::valid_key(key) {
         return Err(Error::bad("invalid_access_key"));
     }
+    Ok(key)
+}
+
+pub async fn check(
+    State(app): State<App>,
+    Query(q): Query<Check>,
+    h: HeaderMap,
+) -> Result<Json<Value>> {
+    let store = stores::from_host(&app, &h).await?;
+    let key = bearer(&h)?;
     if q.sku
         .as_deref()
         .is_some_and(|sku| !crate::commerce::catalog::valid_sku(sku))

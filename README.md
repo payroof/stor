@@ -22,6 +22,21 @@ Run an online store from a Google Sheet and get paid in crypto.
 - **Sell access, not just files.** App licenses, subscriptions, ad slots: your app or
   site asks `GET /v1/access` whether a buyer's key holds a product, and you revoke or
   extend it in the sheet.
+- **Content for holders.** A Content tab in the sheet holds notes, files, video and links
+  that everyone, or only buyers of a product, can open in the store's Library or through
+  `GET /v1/library`. Drive files are streamed, never copied.
+- **A code for every unit.** A Codes tab is a pool of license keys, vouchers or links:
+  each unit sold gets its own, reserved at checkout, handed out when the payment
+  confirms, and marked with its order in the sheet.
+- **Ask, schedule.** A product can ask its buyer questions before the bag (answers go
+  with the order and into History), and a sale window (`From`, `Until`) lists it ahead
+  of time and stops selling it on time.
+- **No payment is missed.** Webhooks and a worker that asks the payment server about open
+  orders feed one payment path, so a lost webhook or a payment sent after the window still
+  arrives, and a payment in the wrong token or network is flagged for you, never delivered.
+- **Tell your own systems.** Put an HTTPS address in the Payments tab's `EVENTS` and Stor
+  sends it a signed request when an order is paid, late or needs review: connect a bot, a
+  mailer or a paid group ([Events](docs/events.md)).
 - **Simple to run.** One small binary with SQLite. No build step for the web pages.
 
 ## Install
@@ -30,7 +45,7 @@ The command is called `stortop`.
 
 - **Homebrew:** `brew install payroof/tap/stor`
 - **Cargo:** `cargo install stortop`
-- **Docker:** `docker pull ghcr.io/payroof/stor:0.2.0` (see [`compose.yaml`](compose.yaml))
+- **Docker:** `docker pull ghcr.io/payroof/stor:0.3.0` (see [`compose.yaml`](compose.yaml))
 - **Prebuilt binaries:** download from [GitHub Releases](https://github.com/payroof/stor/releases).
 
 ## Quick start
@@ -56,8 +71,9 @@ One TOML file, passed as the only argument. Every key is explained in
 ## Documentation
 
 - [Configuration](docs/configuration.md): config keys, environment, Docker, running from source
-- [Google Sheets](docs/google-sheets.md): the tabs, prices, Access, History and Stats
+- [Google Sheets](docs/google-sheets.md): the tabs, prices, questions, sale windows, Codes, Access, History and Stats
 - [Access](docs/access.md): licenses, subscriptions and ad slots, checked with one request
+- [Events](docs/events.md): signed notifications to your own systems, and how to verify them
 - [HTTP reference](docs/http-api.md): routes, store creation, store CSS, errors
 - [How it works](docs/architecture.md): features, security and operations
 - [Development](docs/development.md): checks and releases

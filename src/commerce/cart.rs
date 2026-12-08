@@ -1,3 +1,7 @@
+use super::{
+    ask::{self, Question},
+    codes,
+};
 use crate::{
     App,
     http::error::{Error, Result},
@@ -21,6 +25,16 @@ pub struct Line {
     pub access: Option<super::access::Access>,
     /// The bag's key holds this product already: buying it again renews its period.
     pub renewal: bool,
+    /// Whether the product's sale window is open now (see `products.sale_from`).
+    pub on_sale: bool,
+    /// When the window opens, if it hasn't yet (Unix seconds).
+    pub sale_from: Option<i64>,
+    /// The free codes of the product's pool, when it has one.
+    pub pooled: Option<i64>,
+    /// What the product asks before it is bought, and the answers kept for them (one per
+    /// question, empty when none was given or the questions changed since).
+    pub questions: Vec<Question>,
+    pub answers: Vec<String>,
 }
 impl Line {
     /// The units of stock the line takes: its quantity, or for a product with a period
@@ -31,9 +45,30 @@ impl Line {
             _ => i64::from(self.quantity),
         }
     }
-    /// Whether the whole line can be bought now.
+    /// The deliveries the line makes: one per unit, or one for the purchase of a
+    /// product with a period.
+    pub fn copies(&self) -> usize {
+        codes::copies(self.quantity, self.access)
+    }
+    /// The codes the line holds from its product's pool, if it has one.
+    pub fn codes(&self) -> usize {
+        if self.pooled.is_some() {
+            self.copies()
+        } else {
+            0
+        }
+    }
+    /// Whether the whole line can be bought now: its units are in stock and its codes
+    /// free (a renewal takes no unit, but still a code).
     pub fn in_stock(&self) -> bool {
-        self.units() <= self.available
+        self.units() <= self.available && self.codes() as i64 <= self.pooled.unwrap_or(i64::MAX)
+    }
+    /// Whether every required question has an answer.
+    pub fn answered(&self) -> bool {
+        self.questions
+            .iter()
+            .zip(&self.answers)
+            .all(|(q, a)| !q.required || !a.is_empty())
     }
 }
 /// The assets every line accepts, each with the total for all lines in it.
@@ -99,12 +134,14 @@ pub fn groups(lines: &[Line]) -> anyhow::Result<Vec<Group<'_>>> {
     Ok(groups)
 }
 pub async fn lines(
+    app: &App,
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     store: &StoreId,
     customer: &[u8],
 ) -> Result<Vec<Line>> {
     let rows = sqlx::query(
-        "SELECT c.sku,c.quantity,p.title,p.payments_json,p.active,p.access,s.available
+        "SELECT c.sku,c.quantity,c.answers_ciphertext,c.questions_hash,p.title,p.payments_json,
+                p.active,p.access,p.sale_from,p.sale_until,p.questions_json,s.available,s.pooled
          FROM carts c JOIN products p ON p.store_id=c.store_id AND p.sku=c.sku
          JOIN stock s ON s.store_id=p.store_id AND s.sku=p.sku
          WHERE c.store_id=? AND c.customer_hash=? ORDER BY c.sku",
@@ -129,6 +166,7 @@ pub async fn lines(
         ),
         None => Default::default(),
     };
+    let now = crate::time::now();
     let mut lines = Vec::new();
     for r in rows {
         let q: i64 = r.get("quantity");
@@ -139,19 +177,41 @@ pub async fn lines(
         for p in &payments {
             super::amount::multiply(&p.amount, q as u32)?;
         }
-        // A line another customer's order sold out stays in the bag, marked, so the
-        // rest of the bag can still be seen and bought.
-        let available = if r.get::<bool, _>("active") {
+        let (from, until) = (
+            r.get::<Option<i64>, _>("sale_from"),
+            r.get::<Option<i64>, _>("sale_until"),
+        );
+        let on_sale = on_sale(from, until, now);
+        // A line another customer's order sold out, or whose sale ended, stays in the bag,
+        // marked, so the rest of the bag can still be seen and bought.
+        let available = if r.get::<bool, _>("active") && on_sale {
             r.get::<i64, _>("available")
         } else {
             0
+        };
+        let questions: Vec<Question> =
+            serde_json::from_str(r.get("questions_json")).map_err(|_| Error::internal())?;
+        let sku: String = r.get("sku");
+        // Answers belong to the questions they answered: a changed set voids them.
+        let answers = match (
+            r.get::<Option<String>, _>("answers_ciphertext"),
+            r.get::<Option<Vec<u8>>, _>("questions_hash"),
+        ) {
+            (Some(sealed), Some(hash)) if hash == ask::fingerprint(&questions) => {
+                let plain = crate::crypto::open(
+                    &app.master,
+                    ask::line_purpose(store, customer, &sku).as_bytes(),
+                    &sealed,
+                )?;
+                serde_json::from_slice(&plain).map_err(|_| Error::internal())?
+            }
+            _ => vec![String::new(); questions.len()],
         };
         let access = r
             .get::<Option<String>, _>("access")
             .map(super::access::Access::try_from)
             .transpose()
             .map_err(|_| Error::internal())?;
-        let sku: String = r.get("sku");
         lines.push(Line {
             renewal: access.is_some() && held.contains(&sku),
             sku,
@@ -160,6 +220,11 @@ pub async fn lines(
             payments,
             available,
             access,
+            on_sale,
+            sale_from: from.filter(|from| *from > now),
+            pooled: r.get("pooled"),
+            questions,
+            answers,
         });
     }
     Ok(lines)
@@ -216,9 +281,13 @@ pub async fn set_key(
     tx.commit().await?;
     view(app, store, customer).await
 }
+/// Whether a sale window (`from`, `until`) is open at `now`.
+pub fn on_sale(from: Option<i64>, until: Option<i64>, now: i64) -> bool {
+    from.is_none_or(|from| from <= now) && until.is_none_or(|until| until > now)
+}
 pub async fn view(app: &App, store: &StoreId, customer: &[u8]) -> Result<Value> {
     let mut tx = app.db.begin().await?;
-    let lines = lines(&mut tx, store, customer).await?;
+    let lines = lines(app, &mut tx, store, customer).await?;
     let sealed: Option<String> = sqlx::query_scalar(
         "SELECT access_ciphertext FROM customers WHERE store_id=? AND id_hash=?",
     )
@@ -252,11 +321,19 @@ pub async fn view(app: &App, store: &StoreId, customer: &[u8]) -> Result<Value> 
             "id": line.sku, "sku": line.sku, "title": line.title,
             "quantity": line.quantity, "available": line.available,
             "access": line.access, "renewal": line.renewal,
+            "on_sale": line.on_sale,
+            "on_sale_from": line.sale_from.map(crate::time::rfc),
+            "questions": line.questions, "answers": line.answers,
+            "answered": line.answered(),
             "payment_options": payments
         }));
     }
     // Only what can be bought now is grouped into payments.
-    let buyable: Vec<Line> = lines.iter().filter(|l| l.in_stock()).cloned().collect();
+    let buyable: Vec<Line> = lines
+        .iter()
+        .filter(|l| l.on_sale && l.in_stock())
+        .cloned()
+        .collect();
     let groups: Vec<Value> = groups(&buyable)
         .map_err(|_| Error::internal())?
         .iter()
@@ -271,12 +348,16 @@ pub async fn view(app: &App, store: &StoreId, customer: &[u8]) -> Result<Value> 
         .collect();
     Ok(json!({"items": items, "groups": groups, "access": key.as_deref().map(String::as_str)}))
 }
+/// Puts `quantity` of a product in the bag (None: takes it out, or with no SKU empties the
+/// bag), and with `answers` keeps the buyer's answers to its questions on the line. A
+/// line must end up on sale, answered and in stock.
 pub async fn set(
     app: &App,
     store: &StoreId,
     customer: &[u8],
     sku: &str,
     quantity: Option<u32>,
+    answers: Option<&[String]>,
 ) -> Result<Value> {
     let mut tx = crate::db::write(&app.db).await?;
     let creating:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM orders WHERE store_id=? AND customer_hash=? AND status='creating')").bind(&store.0).bind(customer).fetch_one(&mut *tx).await?;
@@ -287,16 +368,32 @@ pub async fn set(
         if !(1..=100).contains(&q) {
             return Err(Error::bad("invalid_quantity"));
         }
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM products WHERE store_id=? AND sku=? AND active=1)",
+        let product = sqlx::query(
+            "SELECT questions_json,sale_from,sale_until FROM products
+             WHERE store_id=? AND sku=? AND active=1",
         )
         .bind(&store.0)
         .bind(sku)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !exists {
-            return Err(Error::not_found());
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(Error::not_found)?;
+        if !on_sale(
+            product.get("sale_from"),
+            product.get("sale_until"),
+            crate::time::now(),
+        ) {
+            return Err(Error::conflict("not_on_sale"));
         }
+        let questions: Vec<Question> =
+            serde_json::from_str(product.get("questions_json")).map_err(|_| Error::internal())?;
+        let answers = answers
+            .map(|given| {
+                ask::check(&questions, given).map_err(|fault| match fault {
+                    ask::Fault::Malformed => Error::bad("invalid_answers"),
+                    ask::Fault::Missing => Error::conflict("answers_required"),
+                })
+            })
+            .transpose()?;
         sqlx::query(
             "INSERT INTO carts(store_id,customer_hash,sku,quantity) VALUES(?,?,?,?)
              ON CONFLICT(store_id,customer_hash,sku) DO UPDATE SET quantity=excluded.quantity",
@@ -307,6 +404,32 @@ pub async fn set(
         .bind(q)
         .execute(&mut *tx)
         .await?;
+        if let Some(answers) = answers {
+            // A product that asks nothing keeps nothing.
+            let (sealed, bound) = if questions.is_empty() {
+                (None, None)
+            } else {
+                (
+                    Some(crate::crypto::seal(
+                        &app.master,
+                        ask::line_purpose(store, customer, sku).as_bytes(),
+                        &serde_json::to_vec(&answers)?,
+                    )?),
+                    Some(ask::fingerprint(&questions)),
+                )
+            };
+            sqlx::query(
+                "UPDATE carts SET answers_ciphertext=?,questions_hash=?
+                 WHERE store_id=? AND customer_hash=? AND sku=?",
+            )
+            .bind(sealed)
+            .bind(bound)
+            .bind(&store.0)
+            .bind(customer)
+            .bind(sku)
+            .execute(&mut *tx)
+            .await?;
+        }
     } else if sku.is_empty() {
         sqlx::query("DELETE FROM carts WHERE store_id=? AND customer_hash=?")
             .bind(&store.0)
@@ -321,13 +444,21 @@ pub async fn set(
             .execute(&mut *tx)
             .await?;
     }
-    let lines = lines(&mut tx, store, customer).await?;
+    let lines = lines(app, &mut tx, store, customer).await?;
     if lines.len() > 50 {
         return Err(Error::conflict("cart_limit"));
     }
-    // More than is left can't be put in the bag. Other lines don't matter here.
-    if quantity.is_some() && lines.iter().any(|l| l.sku == sku && !l.in_stock()) {
-        return Err(Error::conflict("inventory_unavailable"));
+    // What the line needs (answers, more than is left) can't be put in the bag. Other
+    // lines don't matter here.
+    if quantity.is_some()
+        && let Some(line) = lines.iter().find(|l| l.sku == sku)
+    {
+        if !line.answered() {
+            return Err(Error::conflict("answers_required"));
+        }
+        if !line.in_stock() {
+            return Err(Error::conflict("inventory_unavailable"));
+        }
     }
     tx.commit().await?;
     view(app, store, customer).await
@@ -350,6 +481,11 @@ mod tests {
             available: 100,
             access: None,
             renewal: false,
+            on_sale: true,
+            sale_from: None,
+            pooled: None,
+            questions: Vec::new(),
+            answers: Vec::new(),
         }
     }
     #[test]

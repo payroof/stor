@@ -35,12 +35,26 @@ pub async fn active(app: &App, store: &StoreId) -> anyhow::Result<Connection> {
     by_id(app, store, &id).await
 }
 pub async fn by_id(app: &App, store: &StoreId, connection: &str) -> anyhow::Result<Connection> {
+    load(app, store, connection, false).await
+}
+/// The connection an order was made through, retired or not: its key still reads what
+/// the order's address received.
+pub async fn of_order(app: &App, store: &StoreId, connection: &str) -> anyhow::Result<Connection> {
+    load(app, store, connection, true).await
+}
+async fn load(
+    app: &App,
+    store: &StoreId,
+    connection: &str,
+    retired: bool,
+) -> anyhow::Result<Connection> {
     let r = sqlx::query(
         "SELECT id,origin,project,access_ciphertext,view_json FROM connections
-         WHERE store_id=? AND id=? AND status='active'",
+         WHERE store_id=? AND id=? AND (status='active' OR ?)",
     )
     .bind(&store.0)
     .bind(connection)
+    .bind(retired)
     .fetch_one(&app.db)
     .await?;
     let id: String = r.get("id");

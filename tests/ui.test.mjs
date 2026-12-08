@@ -26,6 +26,7 @@ import {
   accessLabel,
   accessLimit,
   keyTail,
+  strayNotice,
 } from "../web/ui.js";
 
 test("prices retain all digits and known decimal precision", () => {
@@ -287,4 +288,30 @@ test("access decides buyability and the quantity limit", () => {
   assert.equal(free.max, 100);
   assert.equal(free.renewal, false);
   assert.equal(keyTail("key_0123456789abcdef"), "abcdef");
+});
+test("an order left for review says what arrived, exactly, and that the seller decides", () => {
+  const order = {
+    asset: "eip155:1/erc20:0xusdc",
+    amount: "2500000",
+    asset_display: { id: "eip155:1/erc20:0xusdc", symbol: "USDC", decimals: 6, network: "Ethereum" },
+    stray: [
+      { chain: "eip155:8453", asset: "eip155:8453/erc20:0xusdc", amount: "2500000", confirmed: true,
+        asset_display: { id: "eip155:8453/erc20:0xusdc", symbol: "USDC", decimals: 6, network: "Base" } },
+      { chain: "eip155:1", asset: "eip155:1/slip44:60", amount: "1500000000000000000", confirmed: true, asset_display: null },
+      { chain: "eip155:1", asset: "eip155:1/slip44:1", amount: "9", confirmed: false, asset_display: null },
+    ],
+  };
+  assert.equal(
+    strayNotice(order),
+    "2.5 USDC on Base and 1.5 ETH on Ethereum arrived, not the 2.5 USDC on Ethereum this order asked for. The seller will sort it out with you. Don't pay again.",
+  );
+  // A token the server doesn't describe is shown as exact units, never guessed.
+  assert.match(
+    strayNotice({ ...order, stray: [{ chain: "eip155:1", asset: "eip155:1/erc20:0xabcdef0123456789", amount: "7", confirmed: true, asset_display: null }] }),
+    /^7 units of 0xabcd…6789 on Ethereum arrived/,
+  );
+  // Nothing confirmed, nothing to say.
+  assert.equal(strayNotice({ ...order, stray: [order.stray[2]] }), null);
+  assert.equal(strayNotice({ ...order, stray: [] }), null);
+  assert.equal(strayNotice({ asset: "x", amount: "1" }), null);
 });

@@ -41,6 +41,7 @@ pub async fn ensure(app: &App, store: &StoreId, url: &str, key: &str) -> anyhow:
         &format!("/v1/projects/{project}/webhooks"),
         Some(json!({
             "url": format!("{}/v1/webhooks/{hook}", app.config.origin.trim_end_matches('/')),
+            // The server sends `orphaned` to whoever got the `seen` it retracts, unasked.
             "events": ["seen", "confirmed"]
         })),
     )

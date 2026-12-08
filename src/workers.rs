@@ -48,7 +48,8 @@ pub fn start(app: App) -> tokio::task::JoinHandle<()> {
 }
 
 /// Stores due for a sync, a few at a time and never one store twice at once. Then the
-/// History and Access rows waiting to be appended.
+/// History and Access rows waiting to be appended, and the orders of codes waiting to be
+/// written into the Codes tab.
 async fn sync_tick(app: &App) -> anyhow::Result<()> {
     let due: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM stores WHERE status='active' AND next_sync<=? ORDER BY next_sync LIMIT 32",
@@ -75,13 +76,40 @@ async fn sync_tick(app: &App) -> anyhow::Result<()> {
     }
     tasks.join_all().await;
     crate::source::history::tick(app).await?;
-    crate::source::access::tick(app).await
+    crate::source::access::tick(app).await?;
+    crate::source::codes::tick(app).await
 }
 pub fn start_sync(app: App) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             if sync_tick(&app).await.is_err() {
                 tracing::error!(worker = "sync", "worker tick unavailable");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    })
+}
+
+/// Every few seconds: what the payment servers say the open orders received, for the
+/// payments no webhook reported (see [`crate::payroof::reconcile`]).
+pub fn start_reconcile(app: App) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            if crate::payroof::reconcile::tick(&app).await.is_err() {
+                tracing::error!(worker = "reconcile", "worker tick unavailable");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    })
+}
+
+/// Every two seconds: the events due to be sent to the stores' own systems (see
+/// [`crate::events`]).
+pub fn start_events(app: App) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            if crate::events::tick(&app).await.is_err() {
+                tracing::error!(worker = "events", "worker tick unavailable");
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }

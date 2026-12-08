@@ -667,6 +667,22 @@ export function orderAssets(order) {
   // the current catalog's (possibly different) token decimal count.
   return order.asset_display ? [order.asset_display] : [];
 }
+// What a buyer is told when what reached the order's address isn't what it asked for (the
+// wrong token, or the right one on another network): each confirmed transfer, exactly, in
+// its own token and network, and that the seller sorts it out. Null when none is confirmed.
+export function strayNotice(order) {
+  const arrived = (order.stray || [])
+    .filter((transfer) => transfer.confirmed)
+    .map((transfer) => {
+      const assets = transfer.asset_display ? [transfer.asset_display] : [];
+      const network = assetInfo(transfer.asset, assets).network || chainOf(transfer.asset);
+      return `${price(transfer, assets)} on ${network}`;
+    });
+  if (!arrived.length) return null;
+  const assets = orderAssets(order);
+  const asked = assetInfo(order.asset, assets).network || chainOf(order.asset);
+  return `${arrived.join(" and ")} arrived, not the ${price(order, assets)} on ${asked} this order asked for. The seller will sort it out with you. Don't pay again.`;
+}
 export function canonicalOrders(value) {
   if (!Array.isArray(value)) return [];
   return [
@@ -747,6 +763,138 @@ export function safeURL(raw) {
     return null;
   }
 }
+// Library: what a viewer can open (see `GET /v1/library`). Everything a merchant wrote is
+// set as text or as an attribute, never as HTML.
+// A text split into plain parts and `https://` links, which end where a space does, less
+// the punctuation that closes a sentence (or a parenthesis the link didn't open).
+export function linkify(text) {
+  const value = String(text ?? "");
+  const parts = [];
+  let end = 0;
+  for (const match of value.matchAll(/https:\/\/[^\s<>"']+/g)) {
+    let link = match[0];
+    for (;;) {
+      const last = link.at(-1);
+      const unopened = last === ")" && (link.match(/\)/g) || []).length > (link.match(/\(/g) || []).length;
+      if (last && (".,;:!?]}".includes(last) || unopened)) link = link.slice(0, -1);
+      else break;
+    }
+    const href = safeURL(link);
+    if (!href?.startsWith("https:")) continue;
+    if (match.index > end) parts.push({ text: value.slice(end, match.index) });
+    parts.push({ text: link, href });
+    end = match.index + link.length;
+  }
+  if (end < value.length) parts.push({ text: value.slice(end) });
+  return parts;
+}
+// A paragraph of text: its line breaks kept (by the style), its links clickable.
+export function richText(text) {
+  const value = node("p", null, "library-text");
+  for (const part of linkify(text)) {
+    if (!part.href) {
+      value.append(part.text);
+      continue;
+    }
+    const link = node("a", part.text);
+    link.href = part.href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    value.append(link);
+  }
+  return value;
+}
+function mediaLink(url, label) {
+  const link = node("a", null, "library-link");
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.append(icon("external"), node("span", label || new URL(url).host));
+  return link;
+}
+// One media of an item, by its type: an image, a video or audio with controls, or a link.
+export function mediaNode(media) {
+  const url = safeURL(media?.url);
+  if (!url) return null;
+  const name = String(media.name || "");
+  if (media.type === "image") {
+    const image = node("img");
+    image.alt = name;
+    image.loading = "lazy";
+    image.decoding = "async";
+    image.referrerPolicy = "no-referrer";
+    image.addEventListener("error", () => image.replaceWith(mediaLink(url, name)));
+    image.src = url;
+    return image;
+  }
+  if (media.type === "video" || media.type === "audio") {
+    const player = node(media.type);
+    player.setAttribute("controls", "");
+    player.setAttribute("preload", "metadata");
+    if (name) player.setAttribute("aria-label", name);
+    player.src = url;
+    return player;
+  }
+  return mediaLink(url, name);
+}
+// An item of the library: its date, title, text and media.
+export function libraryItem(item) {
+  const card = node("article", null, "library-item");
+  if (item.date) {
+    const date = node("time", String(item.date).slice(0, 10), "caption muted");
+    date.setAttribute("datetime", item.date);
+    card.append(date);
+  }
+  if (item.title) card.append(node("h3", item.title, "library-title"));
+  if (item.text) card.append(richText(item.text));
+  const media = (item.media || []).map(mediaNode).filter(Boolean);
+  if (media.length) {
+    const list = node("div", null, "library-media");
+    list.append(...media);
+    card.append(list);
+  }
+  return card;
+}
+// Sale windows: a product listed before its From says when it goes on sale.
+// "2026-12-24T00:00:00Z" -> "2026-12-24", "2026-12-24T18:30:00Z" -> "2026-12-24 18:30 UTC".
+export function whenLabel(value) {
+  const match = /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2}))?/.exec(String(value ?? ""));
+  if (!match) return "";
+  return !match[2] || match[2] === "00:00" ? match[1] : `${match[1]} ${match[2]} UTC`;
+}
+// "On sale from 2026-12-24" for a product whose sale hasn't begun, else "". `on_sale` is
+// the server's word: the visitor's clock decides nothing.
+export function saleLabel({ on_sale = true, on_sale_from = null } = {}) {
+  const when = on_sale ? "" : whenLabel(on_sale_from);
+  return when ? `On sale from ${when}` : "";
+}
+// Questions to the buyer (Catalog `Ask`): a label and a text field each. The merchant's words
+// are set as text. `answers` fills the fields in. Returns the element, and `read()` for what
+// was typed, one trimmed answer per question.
+export const ANSWER_LIMIT = 1000;
+export function questionFields(questions, answers = [], prefix = "ask") {
+  const element = node("div", null, "questions");
+  const inputs = (questions || []).map((question, index) => {
+    const id = `${prefix}-${index}`;
+    const field = node("div", null, "question");
+    const label = node("label", question.text, "question-label");
+    label.htmlFor = id;
+    if (!question.required) label.append(node("small", "(optional)", "muted"));
+    const input = node("textarea", null, "question-input");
+    input.id = id;
+    input.rows = 2;
+    input.maxLength = ANSWER_LIMIT;
+    input.value = String(answers[index] ?? "");
+    input.setAttribute("aria-required", String(!!question.required));
+    field.append(label, input);
+    element.append(field);
+    return input;
+  });
+  return { element, inputs, read: () => inputs.map((input) => input.value.trim()) };
+}
+// Whether a required question has no answer.
+export const unanswered = (questions, answers) =>
+  (questions || []).some((question, index) => question.required && !String(answers?.[index] ?? "").trim());
 export async function request(
   path,
   { method = "GET", body, signal } = {},
@@ -775,6 +923,9 @@ export async function request(
       body_too_large: "Too large",
       access_held: "You already have lifetime access to this",
       invalid_access_key: "That access key is not valid",
+      answers_required: "Answer the required questions first",
+      invalid_answers: "Those answers can't be used",
+      not_on_sale: "Not on sale right now",
     };
     const error = new Error(
       response.status === 429

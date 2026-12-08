@@ -2,20 +2,35 @@
 //! told by their content. Also the starting content Stor writes into a new source.
 use crate::commerce::{
     access::{self, Access},
+    ask::{self, Question},
     catalog::{self, Metadata, Price},
 };
 use zeroize::Zeroizing;
 
-pub const CATALOG: [&str; 8] = [
+/// One product per row. `From` and `Until` are the sale window and `Ask` the questions put
+/// to the buyer. The Stats formulas read SKU, Stock and Access (columns A, E and F), so
+/// new columns go after them.
+pub const CATALOG: [&str; 11] = [
     "SKU",
     "Title",
     "Description",
     "Price",
     "Stock",
     "Access",
+    "From",
+    "Until",
+    "Ask",
     "Images",
     "Delivery",
 ];
+/// What holding something unlocks: one row per item. Date is when it appears, Requires
+/// the SKUs and orders whose holder sees it (empty: everyone).
+pub const CONTENT: [&str; 5] = ["Date", "Requires", "Title", "Text", "Media"];
+/// Most SKUs and orders one Content row may require.
+pub const REQUIRES_MAX: usize = 20;
+/// Longest Title and Text of a Content row, in characters.
+pub const TITLE_MAX: usize = 200;
+pub const TEXT_MAX: usize = 20_000;
 /// Who holds access: one row per grant. Stor appends what paid orders grant; the
 /// merchant ticks Revoked, changes dates, deletes rows or adds them by hand.
 pub const ACCESS: [&str; 7] = ["Key", "SKU", "Product", "From", "Until", "Revoked", "Order"];
@@ -23,7 +38,7 @@ pub const ACCESS: [&str; 7] = ["Key", "SKU", "Product", "From", "Until", "Revoke
 /// so past [`ROWS`] it is read on in pages of [`PAGE`].
 pub const ACCESS_ROWS: usize = 50_001;
 pub const PAGE: usize = 5_000;
-pub const HISTORY: [&str; 10] = [
+pub const HISTORY: [&str; 11] = [
     "Date",
     "Order",
     "SKU",
@@ -34,7 +49,16 @@ pub const HISTORY: [&str; 10] = [
     "Network",
     "Status",
     "Transaction",
+    "Answers",
 ];
+/// A pool of per-unit deliveries: a row whose Order is empty is a free code of the SKU,
+/// and Stor writes the order into it when the code is delivered.
+pub const CODES: [&str; 3] = ["Code", "SKU", "Order"];
+/// Most rows Stor reads from the Codes tab, header included. Like Access, it grows (a
+/// row per unit sold), so past [`ROWS`] it is read on in pages of [`PAGE`].
+pub const CODES_ROWS: usize = 50_001;
+/// Longest Order cell Stor keeps, in characters.
+const ORDER_MAX: usize = 200;
 pub const TOKENS: [&str; 6] = [
     "Token",
     "Network",
@@ -48,7 +72,7 @@ const RATES_COLUMN: usize = 13;
 /// The header of the Branding and Payments tabs: `Setting | Value`, then free notes.
 const SETTING: [&str; 2] = ["Setting", "Value"];
 const BRANDING_KEYS: [&str; 4] = ["title", "description", "website", "style"];
-const PAYMENTS_KEYS: [&str; 3] = ["url", "key", "status"];
+const PAYMENTS_KEYS: [&str; 5] = ["url", "key", "status", "events", "events secret"];
 /// Most rows Stor reads from one tab: a header and 1000 products.
 pub const ROWS: usize = 1001;
 /// Most columns Stor reads from one tab.
@@ -123,6 +147,8 @@ pub struct Layout {
     pub payments: Option<usize>,
     pub history: Option<usize>,
     pub access: Option<usize>,
+    pub content: Option<usize>,
+    pub codes: Option<usize>,
     pub empty: Vec<usize>,
 }
 pub fn classify(tabs: &[Tab]) -> anyhow::Result<Layout> {
@@ -143,6 +169,10 @@ pub fn classify(tabs: &[Tab]) -> anyhow::Result<Layout> {
             take(&mut layout.history, index, "the History")?;
         } else if tab.header_is(&ACCESS) {
             take(&mut layout.access, index, "Access")?;
+        } else if tab.header_is(&CONTENT) {
+            take(&mut layout.content, index, "Content")?;
+        } else if tab.header_is(&CODES) {
+            take(&mut layout.codes, index, "Codes")?;
         } else if tab.header_is(&SETTING) {
             let keys = tab.keys();
             if keys.iter().any(|k| k == "url" || k == "key") {
@@ -230,6 +260,9 @@ pub struct Row {
     pub prices: Vec<Price>,
     pub quantity: i64,
     pub access: Option<Access>,
+    pub from: Option<i64>,
+    pub until: Option<i64>,
+    pub questions: Vec<Question>,
     pub images: Vec<String>,
     pub delivery: Zeroizing<String>,
 }
@@ -247,6 +280,13 @@ pub fn catalog(tab: &Tab) -> anyhow::Result<Vec<Row>> {
                 "SKU must be letters, digits, - . _ or ~"
             );
             let quantity = tab.cell(r, 4);
+            let from = date(tab.cell(r, 6)).map_err(|_| anyhow::anyhow!("From must be a date"))?;
+            let until =
+                date(tab.cell(r, 7)).map_err(|_| anyhow::anyhow!("Until must be a date"))?;
+            anyhow::ensure!(
+                from.zip(until).is_none_or(|(from, until)| until > from),
+                "Until must be after From"
+            );
             Ok(Row {
                 title: tab.cell(r, 1).into(),
                 description: tab.cell(r, 2).into(),
@@ -258,8 +298,11 @@ pub fn catalog(tab: &Tab) -> anyhow::Result<Vec<Row>> {
                     .map(|q| q as i64)
                     .ok_or_else(|| anyhow::anyhow!("Stock must be a whole number"))?,
                 access: Access::parse(tab.cell(r, 5))?,
-                images: catalog::images(tab.cell(r, 6))?,
-                delivery: Zeroizing::new(tab.cell(r, 7).into()),
+                from,
+                until,
+                questions: ask::parse(tab.cell(r, 8))?,
+                images: catalog::images(tab.cell(r, 9))?,
+                delivery: Zeroizing::new(tab.cell(r, 10).into()),
                 sku,
             })
         })()
@@ -267,6 +310,75 @@ pub fn catalog(tab: &Tab) -> anyhow::Result<Vec<Row>> {
         products.push(row);
     }
     Ok(products)
+}
+/// A Content row: what it shows, when, and to whom.
+pub struct ContentRow {
+    /// Unix seconds, when it becomes visible. None: already.
+    pub date: Option<i64>,
+    /// The SKUs and orders (`ord_…`) whose holder sees it. None listed: everyone.
+    pub requires: Vec<String>,
+    pub title: String,
+    pub text: String,
+    /// Media references as stored (see [`crate::media::Reference`]).
+    pub media: Vec<String>,
+    /// Its row in the tab, for errors.
+    pub row: usize,
+}
+/// The Content tab's rows. An error names the row to fix. SKUs are checked against the
+/// Catalog by the caller.
+pub fn content(tab: &Tab) -> anyhow::Result<Vec<ContentRow>> {
+    let mut items = Vec::new();
+    for r in 1..tab.rows.len() {
+        if (0..CONTENT.len()).all(|c| tab.cell(r, c).is_empty()) {
+            continue;
+        }
+        let row = (|| {
+            let mut requires: Vec<String> = Vec::new();
+            for entry in tab
+                .cell(r, 1)
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|s| !s.is_empty())
+            {
+                anyhow::ensure!(
+                    catalog::valid_sku(entry),
+                    "Requires lists SKUs and orders, like pro-plan or ord_…"
+                );
+                if !requires.iter().any(|known| known == entry) {
+                    requires.push(entry.into());
+                }
+            }
+            anyhow::ensure!(
+                requires.len() <= REQUIRES_MAX,
+                "Requires lists more than {REQUIRES_MAX} SKUs and orders"
+            );
+            let (title, text) = (tab.cell(r, 2), tab.cell(r, 3));
+            anyhow::ensure!(
+                title.chars().count() <= TITLE_MAX,
+                "Title is longer than {TITLE_MAX} characters"
+            );
+            anyhow::ensure!(
+                text.chars().count() <= TEXT_MAX,
+                "Text is longer than {TEXT_MAX} characters"
+            );
+            let media = crate::media::parse(tab.cell(r, 4), crate::media::CONTENT_MAX)
+                .map_err(|e| anyhow::anyhow!("Media: {e}"))?;
+            anyhow::ensure!(
+                !(title.is_empty() && text.is_empty() && media.is_empty()),
+                "add a Title, Text or Media"
+            );
+            Ok(ContentRow {
+                date: date(tab.cell(r, 0)).map_err(|_| anyhow::anyhow!("Date must be a date"))?,
+                requires,
+                title: title.into(),
+                text: text.into(),
+                media: media.iter().map(ToString::to_string).collect(),
+                row: r + 1,
+            })
+        })()
+        .map_err(|e: anyhow::Error| anyhow::anyhow!("Content row {}: {e}", r + 1))?;
+        items.push(row);
+    }
+    Ok(items)
 }
 /// The Branding tab over the current presentation: keys it leaves out keep their value.
 pub fn branding(tab: &Tab, mut metadata: Metadata) -> anyhow::Result<Metadata> {
@@ -289,20 +401,37 @@ pub fn branding(tab: &Tab, mut metadata: Metadata) -> anyhow::Result<Metadata> {
         .map_err(|_| anyhow::anyhow!("Branding: Title is required; Website must be HTTPS"))?;
     Ok(metadata)
 }
-/// The Payments tab: its URL and KEY when both are filled in, and the row of its STATUS.
+/// The Payments tab: its URL and KEY when both are filled in, the row of its STATUS, and
+/// where events go.
 pub struct Payments {
     pub server: Option<(String, Zeroizing<String>)>,
     pub status_row: Option<usize>,
+    pub events: Events,
+}
+/// The Payments tab's EVENTS and EVENTS SECRET rows: each one's row (when the tab has it)
+/// and value (empty when not filled in).
+#[derive(Default)]
+pub struct Events {
+    pub url: String,
+    pub url_row: Option<usize>,
+    pub secret: Zeroizing<String>,
+    pub secret_row: Option<usize>,
 }
 pub fn payments(tab: &Tab) -> anyhow::Result<Payments> {
     let mut url = String::new();
     let mut key = Zeroizing::new(String::new());
     let mut status_row = None;
+    let mut events = Events::default();
     for r in 1..tab.rows.len() {
         match tab.cell(r, 0).to_ascii_lowercase().as_str() {
             "url" => url = tab.cell(r, 1).into(),
             "key" => key = Zeroizing::new(tab.cell(r, 1).into()),
             "status" => status_row = Some(r),
+            "events" => (events.url, events.url_row) = (tab.cell(r, 1).into(), Some(r)),
+            "events secret" => {
+                (events.secret, events.secret_row) =
+                    (Zeroizing::new(tab.cell(r, 1).into()), Some(r))
+            }
             "" => {}
             other => anyhow::ensure!(
                 PAYMENTS_KEYS.contains(&other),
@@ -314,6 +443,7 @@ pub fn payments(tab: &Tab) -> anyhow::Result<Payments> {
     Ok(Payments {
         server: (!url.is_empty() && !key.is_empty()).then_some((url, key)),
         status_row,
+        events,
     })
 }
 
@@ -378,6 +508,60 @@ pub fn access(tab: &Tab) -> anyhow::Result<Vec<Grant>> {
     }
     Ok(grants)
 }
+/// A Codes row: one code of a product's pool.
+pub struct CodeRow {
+    pub code: String,
+    pub sku: String,
+    /// The tab's Order cell: empty for a free code.
+    pub order: String,
+    /// Its row in the tab, for errors and for the order codes go out in.
+    pub row: usize,
+}
+/// The Codes tab's rows. A code is unique in the tab. An error names the row to fix. SKUs
+/// are checked against the Catalog by the caller.
+pub fn codes(tab: &Tab) -> anyhow::Result<Vec<CodeRow>> {
+    anyhow::ensure!(
+        tab.rows.len() <= CODES_ROWS,
+        "Codes has more than {} rows. Delete the rows of codes already delivered",
+        CODES_ROWS - 1
+    );
+    let mut rows: Vec<CodeRow> = Vec::new();
+    let mut seen = std::collections::HashMap::new();
+    for r in 1..tab.rows.len() {
+        if (0..CODES.len()).all(|c| tab.cell(r, c).is_empty()) {
+            continue;
+        }
+        let row = (|| {
+            let (code, sku, order) = (tab.cell(r, 0), tab.cell(r, 1), tab.cell(r, 2));
+            anyhow::ensure!(!code.is_empty(), "add the Code");
+            anyhow::ensure!(
+                code.chars().count() <= crate::commerce::codes::MAX_LEN,
+                "Code is longer than {} characters",
+                crate::commerce::codes::MAX_LEN
+            );
+            anyhow::ensure!(
+                catalog::valid_sku(sku),
+                "SKU must be letters, digits, - . _ or ~"
+            );
+            anyhow::ensure!(
+                order.chars().count() <= ORDER_MAX,
+                "Order is longer than {ORDER_MAX} characters"
+            );
+            if let Some(first) = seen.insert(code, r + 1) {
+                anyhow::bail!("this code is already in row {first}");
+            }
+            Ok(CodeRow {
+                code: code.into(),
+                sku: sku.into(),
+                order: order.into(),
+                row: r + 1,
+            })
+        })()
+        .map_err(|e: anyhow::Error| anyhow::anyhow!("Codes row {}: {e}", r + 1))?;
+        rows.push(row);
+    }
+    Ok(rows)
+}
 /// A date cell as Unix seconds, read as UTC. Google gives a date as its serial number
 /// (days since 1899-12-30). Text in ISO 8601 (`2026-12-31`, `2026-12-31 18:00`,
 /// `2026-12-31T18:00:00Z`) is read too. Empty is None.
@@ -423,9 +607,51 @@ pub fn access_row(grant: &Grant, product: &str) -> Vec<Cell> {
 pub fn access_template() -> Vec<Vec<Cell>> {
     vec![header(&ACCESS)]
 }
+/// A new Content tab: a note for everyone and, when the Catalog has a product with an
+/// access period (`period_sku`), one for the buyers who hold it.
+pub fn content_template(period_sku: Option<&str>) -> Vec<Vec<Cell>> {
+    let mut rows = vec![
+        header(&CONTENT),
+        vec![
+            text(""),
+            text(""),
+            text("Welcome"),
+            text(
+                "A row with an empty Requires is for everyone: announcements, free samples, news. Date schedules a row for later.",
+            ),
+            text(""),
+        ],
+    ];
+    if let Some(sku) = period_sku {
+        rows.push(vec![
+            text(""),
+            text(sku),
+            text("For members"),
+            text(format!(
+                "Only whoever holds {sku} sees this, for as long as their access lasts. Requires may list several SKUs or orders (ord_…). Media takes Google Drive files shared with Stor, and links."
+            )),
+            text("https://picsum.photos/seed/payroof-content-1/800/600"),
+        ]);
+    }
+    rows
+}
+/// The SKU of the first product of a Catalog (its rows as text) that grants access for
+/// a period, if the Catalog reads.
+pub fn period_sku(rows: &[Vec<String>]) -> Option<String> {
+    let tab = Tab {
+        id: 0,
+        title: String::new(),
+        rows: rows.to_vec(),
+    };
+    catalog(&tab)
+        .ok()?
+        .into_iter()
+        .find(|p| p.access.is_some_and(|a| a.is_period()))
+        .map(|p| p.sku)
+}
 
 /// A sample product: SKU, title, description, price, stock, access, photos (picsum
-/// seeds) and delivery.
+/// seeds) and delivery. None has a sale window, which would hide it in time.
 type Sample = (
     &'static str,
     &'static str,
@@ -786,11 +1012,23 @@ pub fn catalog_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
             text(sample_price(price, symbol)),
             Cell::Number(stock),
             text(access),
+            text(""),
+            text(""),
+            text(sample_ask(sku)),
             text(images.join("\n")),
             text(delivery),
         ]);
     }
     rows
+}
+/// What a sample product asks its buyer: the two that need to know something. A line
+/// ending in `(optional)` may be left unanswered.
+fn sample_ask(sku: &str) -> &'static str {
+    match sku {
+        "ticket-meetup" => "Name on the ticket",
+        "code-review" => "Link to the contract or repository\nAnything we should know? (optional)",
+        _ => "",
+    }
 }
 /// A sample price with `TOKEN` as the server's token. Without one, its dollar lines
 /// (or the token's amount in dollars, when it has none).
@@ -921,16 +1159,30 @@ pub fn payments_template(url: &str, key: &str) -> Vec<Vec<Cell>> {
             ),
         ],
         vec![text("STATUS"), text("Starting…"), text("Written by Stor.")],
+        vec![
+            text("EVENTS"),
+            text(""),
+            text(
+                "Optional. An HTTPS address of your own that Stor tells when an order is paid, paid late or needs your review (signed JSON).",
+            ),
+        ],
+        vec![text("EVENTS SECRET"), text(""), text(EVENTS_SECRET_NOTE)],
     ]
 }
+/// What the EVENTS SECRET row says of itself.
+pub const EVENTS_SECRET_NOTE: &str = "Signs the events (HMAC-SHA256). Stor fills it in when EVENTS is set; clear it to get a new one.";
 pub fn history_template() -> Vec<Vec<Cell>> {
     vec![header(&HISTORY)]
+}
+/// A Codes tab: its header. Stor never makes one by itself: it is the merchant's.
+pub fn codes_template() -> Vec<Vec<Cell>> {
+    vec![header(&CODES)]
 }
 /// The tabs a merchant may make by hand instead, as Stor would fill them: named by
 /// file, since an imported CSV becomes a tab of that name. Tokens has its header only.
 /// Stor lists the payment server's tokens in it. Payments' URL and KEY are left empty.
-pub const SAMPLE_TABLES: [&str; 6] = [
-    "Catalog", "Tokens", "Branding", "Payments", "Access", "History",
+pub const SAMPLE_TABLES: [&str; 8] = [
+    "Catalog", "Tokens", "Branding", "Payments", "Access", "Content", "Codes", "History",
 ];
 pub fn sample_table(name: &str) -> Option<Vec<Vec<Cell>>> {
     Some(match name {
@@ -939,20 +1191,32 @@ pub fn sample_table(name: &str) -> Option<Vec<Vec<Cell>>> {
         "Branding" => branding_template("My store"),
         "Payments" => payments_template("", ""),
         "Access" => access_template(),
+        "Content" => content_template(period_sku(&render(&catalog_template(None))).as_deref()),
+        "Codes" => codes_template(),
         "History" => history_template(),
         _ => return None,
     })
 }
+/// Cells as the text a source reads back.
+pub fn render(rows: &[Vec<Cell>]) -> Vec<Vec<String>> {
+    rows.iter()
+        .map(|row| {
+            row.iter()
+                .map(|cell| match cell {
+                    Cell::Header(s) | Cell::Text(s) | Cell::Formula(s) => s.clone(),
+                    Cell::Number(n) => n.to_string(),
+                    Cell::Date(t) => t.to_string(),
+                    Cell::Check(b) => b.to_string(),
+                })
+                .collect()
+        })
+        .collect()
+}
 /// Rows as CSV, which Google Sheets imports with formulas as formulas.
 pub fn csv(rows: &[Vec<Cell>]) -> anyhow::Result<String> {
     let mut out = csv::Writer::from_writer(Vec::new());
-    for row in rows {
-        out.write_record(row.iter().map(|cell| match cell {
-            Cell::Header(s) | Cell::Text(s) | Cell::Formula(s) => s.clone(),
-            Cell::Number(n) => n.to_string(),
-            Cell::Date(t) => t.to_string(),
-            Cell::Check(b) => b.to_string().to_uppercase(),
-        }))?;
+    for row in render(rows) {
+        out.write_record(&row)?;
     }
     Ok(String::from_utf8(out.into_inner()?)?)
 }
@@ -1002,6 +1266,9 @@ mod tests {
                     "Price",
                     "Stock",
                     "access",
+                    "from",
+                    "Until",
+                    "ASK",
                     "Images",
                     "Delivery",
                 ]],
@@ -1044,10 +1311,13 @@ mod tests {
                     "5 USDC, 0.01 ETH",
                     "3",
                     "1 month",
+                    "2026-01-01",
+                    "46054.5",
+                    "Name\nNote (optional)",
                     "https://x.example/a.png",
                     "code",
                 ],
-                &["", "", "", "", "", "", "", ""],
+                &["", "", "", "", "", "", "", "", "", "", ""],
             ],
         );
         let rows = catalog(&good).unwrap();
@@ -1059,22 +1329,163 @@ mod tests {
         );
         assert_eq!(rows[0].images, ["https://x.example/a.png"]);
         assert_eq!(rows[0].delivery.as_str(), "code");
-        let access = tab(
+        // The window as dates, and the questions with their optional one.
+        assert_eq!(
+            (rows[0].from, rows[0].until),
+            (Some(1_767_225_600), Some(1_769_947_200))
+        );
+        assert_eq!(
+            rows[0]
+                .questions
+                .iter()
+                .map(|q| q.required)
+                .collect::<Vec<_>>(),
+            [true, false]
+        );
+        let open = tab(
             1,
             "C",
-            &[&CATALOG, &["a", "A", "", "5 USDC", "1", "forever", "", ""]],
+            &[
+                &CATALOG,
+                &["a", "A", "", "5 USDC", "1", "", "", "", "", "", ""],
+            ],
         );
-        let error = catalog(&access).err().unwrap().to_string();
-        assert!(error.starts_with("Catalog row 2: write Access"), "{error}");
-        let bad = tab(1, "C", &[&CATALOG, &["a", "A", "", "5", "1", "", "", ""]]);
-        let error = catalog(&bad).err().unwrap().to_string();
-        assert!(error.starts_with("Catalog row 2:"), "{error}");
-        let stock = tab(
+        let open = catalog(&open).unwrap();
+        assert_eq!(
+            (open[0].from, open[0].until, open[0].questions.len()),
+            (None, None, 0)
+        );
+        let wrong = |row: [&str; 11]| {
+            catalog(&tab(1, "C", &[&CATALOG, &row]))
+                .err()
+                .unwrap()
+                .to_string()
+        };
+        let access = wrong(["a", "A", "", "5 USDC", "1", "forever", "", "", "", "", ""]);
+        assert!(
+            access.starts_with("Catalog row 2: write Access"),
+            "{access}"
+        );
+        let bad = wrong(["a", "A", "", "5", "1", "", "", "", "", "", ""]);
+        assert!(bad.starts_with("Catalog row 2:"), "{bad}");
+        assert!(
+            catalog(&tab(
+                1,
+                "C",
+                &[
+                    &CATALOG,
+                    &["a", "A", "", "5 USDC", "1.5", "", "", "", "", "", ""]
+                ]
+            ))
+            .is_err()
+        );
+        for (from, until, ask, error) in [
+            ("soon", "", "", "Catalog row 2: From must be a date"),
+            ("", "31/12/2026", "", "Catalog row 2: Until must be a date"),
+            (
+                "2026-02-01",
+                "2026-01-01",
+                "",
+                "Catalog row 2: Until must be after From",
+            ),
+            (
+                "2026-02-01",
+                "2026-02-01",
+                "",
+                "Catalog row 2: Until must be after From",
+            ),
+            (
+                "",
+                "",
+                "a\nb\nc\nd\ne\nf",
+                "Catalog row 2: Ask has more than 5 questions",
+            ),
+        ] {
+            let message = wrong(["a", "A", "", "5 USDC", "1", "", from, until, ask, "", ""]);
+            assert_eq!(message, error);
+        }
+        // Only an Until, or only a From, is a window open on one side.
+        let one = tab(
             1,
             "C",
-            &[&CATALOG, &["a", "A", "", "5 USDC", "1.5", "", "", ""]],
+            &[
+                &CATALOG,
+                &[
+                    "a",
+                    "A",
+                    "",
+                    "5 USDC",
+                    "1",
+                    "",
+                    "",
+                    "2026-02-01",
+                    "",
+                    "",
+                    "",
+                ],
+            ],
         );
-        assert!(catalog(&stock).is_err());
+        assert_eq!(catalog(&one).unwrap()[0].until, Some(1_769_904_000));
+    }
+    #[test]
+    fn codes_rows_are_a_pool_with_their_row_named_in_errors() {
+        let t = tab(
+            1,
+            "K",
+            &[
+                &CODES,
+                &["AAA-1", "key", ""],
+                &["", "", ""],
+                &["BBB-2", "key", "ord_x"],
+                &["https://dl.example/1", "link", ""],
+            ],
+        );
+        let rows = codes(&t).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|c| (c.code.as_str(), c.sku.as_str(), c.order.as_str(), c.row))
+                .collect::<Vec<_>>(),
+            [
+                ("AAA-1", "key", "", 2),
+                ("BBB-2", "key", "ord_x", 4),
+                ("https://dl.example/1", "link", "", 5)
+            ]
+        );
+        let long = "é".repeat(500);
+        let too_long = "é".repeat(501);
+        for (row, error) in [
+            (["", "key", ""], "Codes row 3: add the Code"),
+            (["A", "", ""], "Codes row 3: SKU must be"),
+            (["A", "a b", ""], "Codes row 3: SKU must be"),
+            (
+                ["AAA-1", "key", ""],
+                "Codes row 3: this code is already in row 2",
+            ),
+            (
+                ["AAA-1", "other", ""],
+                "Codes row 3: this code is already in row 2",
+            ),
+            (
+                [too_long.as_str(), "key", ""],
+                "Codes row 3: Code is longer than 500 characters",
+            ),
+        ] {
+            let tab = tab(1, "K", &[&CODES, &["AAA-1", "key", ""], &row]);
+            let message = codes(&tab).err().unwrap().to_string();
+            assert!(message.starts_with(error), "{message}");
+        }
+        assert!(codes(&tab(1, "K", &[&CODES, &[long.as_str(), "key", ""]])).is_ok());
+        // The most rows: a header and 50,000 codes.
+        let mut full = tab(1, "K", &[&CODES]);
+        full.rows
+            .extend((0..CODES_ROWS - 1).map(|n| vec![format!("c{n}"), "key".into()]));
+        assert_eq!(codes(&full).unwrap().len(), 50_000);
+        full.rows.push(vec!["one more".into(), "key".into()]);
+        let message = codes(&full).err().unwrap().to_string();
+        assert!(
+            message.starts_with("Codes has more than 50000 rows"),
+            "{message}"
+        );
     }
     #[test]
     fn tokens_rows_name_exact_assets() {
@@ -1193,6 +1604,90 @@ mod tests {
         assert_eq!(access_row(&grants[1], "")[3], text(""));
     }
     #[test]
+    fn content_rows_read_when_for_whom_and_what_with_their_row_named_in_errors() {
+        let id = "1AbCdEfGhIjKlMnOpQrStUvWxYz_-0123";
+        let media = format!("https://drive.google.com/file/d/{id}/view, https://a.example/x.png");
+        let t = tab(
+            1,
+            "C",
+            &[
+                &CONTENT,
+                &["", "", "Welcome", "Hi", ""],
+                // As Google gives a date, requirements in any separator and a repeat.
+                &["46023", "pro, ord_Ab-1\nplan pro", "", "Text", &media],
+                &["", "", "", "", ""],
+                &["2026-01-01 12:30", "", "", "", "https://a.example/a.mp4"],
+            ],
+        );
+        let rows = content(&t).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            (rows[0].date, rows[0].requires.len(), rows[0].row),
+            (None, 0, 2)
+        );
+        assert_eq!(rows[1].date, Some(1_767_225_600));
+        assert_eq!(rows[1].requires, ["pro", "ord_Ab-1", "plan"]);
+        assert_eq!(
+            rows[1].media,
+            [format!("drive:{id}"), "https://a.example/x.png".into()]
+        );
+        assert_eq!((rows[2].date, rows[2].row), (Some(1_767_270_600), 5));
+        for (cells, error) in [
+            (["x", "", "T", "", ""], "Content row 2: Date must be a date"),
+            (
+                ["", "a/b", "T", "", ""],
+                "Content row 2: Requires lists SKUs",
+            ),
+            (["", "", "", "", ""], ""),
+            (
+                ["2026-01-01", "", "", "", ""],
+                "Content row 2: add a Title, Text or Media",
+            ),
+            (
+                ["", "", "T", "", "ftp://a.example/x"],
+                "Content row 2: Media:",
+            ),
+        ] {
+            let result = content(&tab(1, "C", &[&CONTENT, &cells]));
+            match error {
+                "" => assert!(result.unwrap().is_empty()),
+                _ => {
+                    let message = result.err().unwrap().to_string();
+                    assert!(message.starts_with(error), "{message}");
+                }
+            }
+        }
+        let too_many = (1..=21)
+            .map(|n| format!("s{n}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let twenty = (1..=20)
+            .map(|n| format!("s{n}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(content(&tab(1, "C", &[&CONTENT, &["", &twenty, "T", "", ""]])).is_ok());
+        let message = content(&tab(1, "C", &[&CONTENT, &["", &too_many, "T", "", ""]]))
+            .err()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            message,
+            "Content row 2: Requires lists more than 20 SKUs and orders"
+        );
+        // Characters, not bytes, are counted.
+        let (title, text) = ("é".repeat(TITLE_MAX), "é".repeat(TEXT_MAX));
+        assert!(content(&tab(1, "C", &[&CONTENT, &["", "", &title, &text, ""]])).is_ok());
+        let over = "é".repeat(TEXT_MAX + 1);
+        assert!(content(&tab(1, "C", &[&CONTENT, &["", "", "T", &over, ""]])).is_err());
+        let elf = "é".repeat(TITLE_MAX + 1);
+        assert!(content(&tab(1, "C", &[&CONTENT, &["", "", &elf, "", ""]])).is_err());
+        let many = (1..=11)
+            .map(|n| format!("https://a.example/{n}.png"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(content(&tab(1, "C", &[&CONTENT, &["", "", "T", "", &many]])).is_err());
+    }
+    #[test]
     fn settings_tabs_read_their_keys() {
         let p = tab(
             1,
@@ -1293,6 +1788,16 @@ mod tests {
                 rows: render(access_template()),
             },
             Tab {
+                id: 7,
+                title: "Content".into(),
+                rows: render(content_template(Some("pro"))),
+            },
+            Tab {
+                id: 8,
+                title: "Codes".into(),
+                rows: render(codes_template()),
+            },
+            Tab {
                 id: 5,
                 title: "Tokens".into(),
                 rows: render(tokens_template(&[
@@ -1312,9 +1817,15 @@ mod tests {
                 layout.access,
                 layout.tokens
             ),
-            (Some(0), Some(1), Some(2), Some(3), Some(4), Some(5))
+            (Some(0), Some(1), Some(2), Some(3), Some(4), Some(7))
         );
         assert!(access(&tabs[4]).unwrap().is_empty());
+        assert_eq!((layout.content, layout.codes), (Some(5), Some(6)));
+        assert!(codes(&tabs[6]).unwrap().is_empty());
+        let notes = content(&tabs[5]).unwrap();
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[1].requires, ["pro"]);
+        assert_eq!(content_template(None).len(), 2);
         let products = catalog(&tabs[0]).unwrap();
         assert!(products.len() >= 30);
         // Some samples sell access for good, some for a period, one a single slot.
@@ -1332,15 +1843,15 @@ mod tests {
         assert!(products.iter().any(|p| p.images.len() == 3));
         assert!(products.iter().any(|p| p.quantity == 0));
         // Stablecoins start at 1, ETH reads CoinGecko, an unknown token waits for a rate.
-        let tokens = tokens(&tabs[5]).unwrap();
+        let tokens = tokens(&tabs[7]).unwrap();
         assert_eq!(
             tokens.iter().map(|t| t.rate).collect::<Vec<_>>(),
             [Some(1.0), None, None]
         );
-        assert_eq!(tabs[5].rows[2][3], "ethereum");
-        assert!(tabs[5].rows[2][4].contains("D3"));
-        assert!(tabs[5].rows[2][5].contains("last_updated_at"));
-        assert_eq!(tabs[5].rows[1][5], "");
+        assert_eq!(tabs[7].rows[2][3], "ethereum");
+        assert!(tabs[7].rows[2][4].contains("D3"));
+        assert!(tabs[7].rows[2][5].contains("last_updated_at"));
+        assert_eq!(tabs[7].rows[1][5], "");
         assert!(
             render(vec![rates_source().1[0].clone()])[0][0]
                 .contains("include_last_updated_at=true")

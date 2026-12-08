@@ -1,27 +1,23 @@
 use crate::{
     App,
+    commerce::payment::{self, Block, State, Transfer},
     http::error::{Error, Result},
     stores::StoreId,
 };
 use axum::{
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path, State as AppState},
     http::{HeaderMap, StatusCode},
 };
-use num_bigint::BigUint;
 use serde::Deserialize;
 use sqlx::Row;
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Block {
-    pub height: String,
-    pub hash: String,
-}
+/// A webhook body: a transfer and the event that reports it (`seen`, `confirmed`, or
+/// `orphaned` when a reorg takes back a `seen` one).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Event {
     pub id: String,
-    pub event: String,
+    pub event: State,
     pub project: String,
     pub reference: String,
     pub chain: String,
@@ -33,7 +29,7 @@ pub struct Event {
     pub block: Block,
 }
 pub async fn receive(
-    State(app): State<App>,
+    AppState(app): AppState<App>,
     Path(hook): Path<String>,
     h: HeaderMap,
     body: Bytes,
@@ -69,32 +65,30 @@ pub async fn receive(
     super::signature::verify_webhook(&key, timestamp, &body, signature, crate::time::now())
         .map_err(|_| Error::unauthorized())?;
     let event: Event = serde_json::from_slice(&body).map_err(|_| Error::bad("invalid_event"))?;
-    if !matches!(event.event.as_str(), "seen" | "confirmed")
-        || h.get("payroof-id").and_then(|s| s.to_str().ok()) != Some(&event.id)
+    if h.get("payroof-id").and_then(|s| s.to_str().ok()) != Some(&event.id)
         || event.project != c.get::<String, _>("project")
     {
         return Err(Error::bad("invalid_event"));
     }
-    if event.transfer.is_empty()
-        || event.transfer.len() > 128
-        || event.transfer.chars().any(char::is_control)
-    {
-        return Err(Error::bad("invalid_event"));
-    }
-    let amount =
-        crate::commerce::amount::atomic(&event.amount).map_err(|_| Error::bad("invalid_amount"))?;
-    let _height: u64 = event
-        .block
-        .height
-        .parse()
-        .map_err(|_| Error::bad("invalid_block"))?;
+    let (id, reference) = (event.id, event.reference);
+    let transfer = Transfer {
+        transfer: event.transfer,
+        chain: event.chain,
+        asset: event.asset,
+        address: event.address,
+        transaction: event.transaction,
+        amount: event.amount,
+        state: event.event,
+        block: event.block,
+    };
+    transfer.checked()?;
     let mut tx = crate::db::write(&app.db).await?;
     let previous: Option<Vec<u8>> = sqlx::query_scalar(
         "SELECT body_hash FROM received_events WHERE store_id=? AND connection_id=? AND id=?",
     )
     .bind(&store.0)
     .bind(&connection)
-    .bind(&event.id)
+    .bind(&id)
     .fetch_optional(&mut *tx)
     .await?;
     use sha2::{Digest, Sha256};
@@ -107,103 +101,21 @@ pub async fn receive(
     }
     // Any order of this project: a store that changed its key keeps one webhook per
     // project, and older orders settle through the newer one.
-    let order = sqlx::query(
-        "SELECT o.id,o.status,o.chain,o.asset,o.address,o.expected_amount FROM orders o
+    let order: Option<String> = sqlx::query_scalar(
+        "SELECT o.id FROM orders o
          JOIN connections c ON c.store_id=o.store_id AND c.id=o.connection_id
          WHERE o.store_id=? AND o.reference=? AND c.origin=? AND c.project=?",
     )
     .bind(&store.0)
-    .bind(&event.reference)
+    .bind(&reference)
     .bind(c.get::<String, _>("origin"))
     .bind(c.get::<String, _>("project"))
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(r) = order {
-        let id: String = r.get("id");
-        let status: String = r.get("status");
-        if status == "creating" {
-            return Err(Error(StatusCode::SERVICE_UNAVAILABLE, "order_initializing"));
-        }
-        let matches = r.get::<String, _>("chain") == event.chain
-            && r.get::<String, _>("asset") == event.asset
-            && r.get::<Option<String>, _>("address").as_deref() == Some(&event.address);
-        if matches {
-            sqlx::query(
-                "INSERT INTO payments(store_id,order_id,transfer,amount,confirmed) VALUES(?,?,?,?,?)
-                 ON CONFLICT(store_id,order_id,transfer)
-                 DO UPDATE SET confirmed=MAX(confirmed,excluded.confirmed)",
-            )
-            .bind(&store.0)
-            .bind(&id)
-            .bind(&event.transfer)
-            .bind(amount.to_string())
-            .bind(event.event == "confirmed")
-            .execute(&mut *tx)
-            .await?;
-        }
-        if matches && status != "delivered" {
-            let expected = crate::commerce::amount::atomic(r.get("expected_amount"))?;
-            let mut received = BigUint::default();
-            let mut confirmed = BigUint::default();
-            for p in
-                sqlx::query("SELECT amount,confirmed FROM payments WHERE store_id=? AND order_id=?")
-                    .bind(&store.0)
-                    .bind(&id)
-                    .fetch_all(&mut *tx)
-                    .await?
-            {
-                let n = crate::commerce::amount::atomic(p.get("amount"))?;
-                if p.get::<bool, _>("confirmed") {
-                    confirmed = crate::commerce::amount::add(confirmed, n.clone())?;
-                }
-                received = crate::commerce::amount::add(received, n)?;
-            }
-            if confirmed >= expected {
-                // Paid: the order takes its stock and grants its access, or neither and
-                // is left for the merchant (a late payment once the stock is gone).
-                let now = crate::time::now();
-                let plan = crate::commerce::access::plan(&mut tx, &store, &id, now).await?;
-                let taken = match &plan {
-                    Some(_) => crate::commerce::inventory::take(&mut tx, &store, &id).await?,
-                    None => false,
-                };
-                match plan {
-                    Some(plan) if taken => {
-                        crate::commerce::access::record(&mut tx, &store, &id, &plan).await?
-                    }
-                    _ => {
-                        crate::commerce::inventory::transition(&mut tx, &store, &id, false).await?
-                    }
-                }
-                sqlx::query(
-                    "UPDATE orders SET status=?,transaction_id=? WHERE store_id=? AND id=?",
-                )
-                .bind(if taken { "delivered" } else { "late_payment" })
-                .bind(&event.transaction)
-                .bind(&store.0)
-                .bind(&id)
-                .execute(&mut *tx)
-                .await?;
-            } else {
-                let next = if received >= expected
-                    && matches!(status.as_str(), "awaiting_payment" | "partial")
-                {
-                    "seen"
-                } else if received > BigUint::default() && status == "awaiting_payment" {
-                    "partial"
-                } else {
-                    ""
-                };
-                if !next.is_empty() {
-                    sqlx::query("UPDATE orders SET status=? WHERE store_id=? AND id=?")
-                        .bind(next)
-                        .bind(&store.0)
-                        .bind(&id)
-                        .execute(&mut *tx)
-                        .await?;
-                }
-            }
-        }
+    if let Some(order) = order
+        && payment::apply(&app, &mut tx, &store, &order, &[transfer]).await? > 0
+    {
+        return Err(Error::bad("invalid_event"));
     }
     sqlx::query(
         "INSERT INTO received_events(store_id,connection_id,id,body_hash,received_at)
@@ -211,7 +123,7 @@ pub async fn receive(
     )
     .bind(&store.0)
     .bind(&connection)
-    .bind(&event.id)
+    .bind(&id)
     .bind(digest)
     .bind(crate::time::now())
     .execute(&mut *tx)

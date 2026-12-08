@@ -1,5 +1,6 @@
 //! The History tab: one row per product line of every paid order, appended once the
-//! payment confirms. Stor never rewrites a row there.
+//! payment confirms, and again when an order is left for the merchant to review. Stor
+//! never rewrites a row there.
 use super::{
     Change,
     sheet::{Cell, text},
@@ -23,18 +24,18 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
         let Some(source) = app.source(r.get("source_kind")) else {
             continue;
         };
-        let orders: Vec<String> = sqlx::query_scalar(
-            "SELECT h.order_id FROM history_outbox h
+        let orders = sqlx::query(
+            "SELECT h.order_id,h.status FROM history_outbox h
              JOIN orders o ON o.store_id=h.store_id AND o.id=h.order_id
-             WHERE h.store_id=? AND h.next_attempt<=? ORDER BY o.created_at LIMIT 100",
+             WHERE h.store_id=? AND h.next_attempt<=? ORDER BY o.created_at,h.rowid LIMIT 100",
         )
         .bind(&store.0)
         .bind(now())
         .fetch_all(&app.db)
         .await?;
         let mut rows = Vec::new();
-        for order in &orders {
-            rows.extend(lines(app, &store, order).await?);
+        for o in &orders {
+            rows.extend(lines(app, &store, o.get("order_id"), o.get("status")).await?);
         }
         let change = Change::Append {
             tab: r.get("history_tab"),
@@ -45,16 +46,23 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
             .apply(&id, std::slice::from_ref(&change))
             .await
             .is_ok();
-        for order in &orders {
+        for o in &orders {
             let query = if appended {
-                sqlx::query("DELETE FROM history_outbox WHERE store_id=? AND order_id=?")
+                sqlx::query(
+                    "DELETE FROM history_outbox WHERE store_id=? AND order_id=? AND status=?",
+                )
             } else {
                 sqlx::query(
-                    "UPDATE history_outbox SET next_attempt=? WHERE store_id=? AND order_id=?",
+                    "UPDATE history_outbox SET next_attempt=? WHERE store_id=? AND order_id=? AND status=?",
                 )
                 .bind(now() + 300)
             };
-            query.bind(&store.0).bind(order).execute(&app.db).await?;
+            query
+                .bind(&store.0)
+                .bind(o.get::<String, _>("order_id"))
+                .bind(o.get::<String, _>("status"))
+                .execute(&app.db)
+                .await?;
         }
         if !appended {
             tracing::warn!(
@@ -67,12 +75,20 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The order's rows: `Date | Order | SKU | Product | Quantity | Amount | Token | Network |
-/// Status | Transaction`. No delivery contents and nothing about the buyer. Amounts are
-/// in the token's unit, as numbers the Stats formulas can add up.
-pub async fn lines(app: &App, store: &StoreId, order: &str) -> anyhow::Result<Vec<Vec<Cell>>> {
+/// The order's rows for the moment it was `status` (paid, paid late, or left for the
+/// merchant): `Date | Order | SKU | Product | Quantity | Amount | Token | Network |
+/// Status | Transaction | Answers`. No delivery contents. The buyer's answers to the
+/// product's questions are there, as `Question: answer` lines, and are data like every
+/// cell Stor writes. Amounts are in the token's unit, as numbers the Stats formulas can
+/// add up.
+pub async fn lines(
+    app: &App,
+    store: &StoreId,
+    order: &str,
+    status: &str,
+) -> anyhow::Result<Vec<Vec<Cell>>> {
     let o = sqlx::query(
-        "SELECT o.created_at,o.status,o.items_json,o.asset,o.transaction_id,c.view_json
+        "SELECT o.created_at,o.items_json,o.asset,o.transaction_id,c.view_json
          FROM orders o JOIN connections c ON c.store_id=o.store_id AND c.id=o.connection_id
          WHERE o.store_id=? AND o.id=?",
     )
@@ -97,6 +113,7 @@ pub async fn lines(app: &App, store: &StoreId, order: &str) -> anyhow::Result<Ve
         .and_then(|a| a["decimals"].as_u64())
         .unwrap_or(0) as usize;
     let items: Vec<Value> = serde_json::from_str(o.get("items_json"))?;
+    let answers = crate::commerce::ask::of_order(app, store, order).await?;
     let mut rows = Vec::new();
     for item in &items {
         let quantity = item["quantity"].as_u64().unwrap_or(0);
@@ -113,18 +130,24 @@ pub async fn lines(app: &App, store: &StoreId, order: &str) -> anyhow::Result<Ve
             Cell::Number(decimal(&total, decimals).parse().unwrap_or(0.0)),
             text(field("symbol")),
             text(field("network")),
-            text(o.get::<String, _>("status").replace('_', " ")),
+            text(status.replace('_', " ")),
             text(
                 o.get::<Option<String>, _>("transaction_id")
                     .unwrap_or_default(),
             ),
+            text(crate::commerce::ask::lines(
+                item["sku"]
+                    .as_str()
+                    .and_then(|sku| answers.get(sku))
+                    .map_or(&[][..], Vec::as_slice),
+            )),
         ]);
     }
     Ok(rows)
 }
 
 /// An exact decimal from a smallest-unit integer: ("1500000", 6) is "1.5".
-fn decimal(atomic: &str, decimals: usize) -> String {
+pub fn decimal(atomic: &str, decimals: usize) -> String {
     if decimals == 0 {
         return atomic.to_string();
     }

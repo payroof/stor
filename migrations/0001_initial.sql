@@ -18,12 +18,23 @@ CREATE TABLE stores (
   access_tab INTEGER,
   access_read_at INTEGER NOT NULL DEFAULT 0,
   access_digest BLOB,
+  -- The Codes tab, when Stor last read it whole. NULL: there is none (never made, or
+  -- deleted), and products that have codes can't be sold. Codes Stor assigned stay
+  -- taken until a read that began after they were written to the tab.
+  codes_tab INTEGER,
+  codes_read_at INTEGER NOT NULL DEFAULT 0,
+  -- Where the store's own systems are told of paid orders (the Payments tab's EVENTS), and
+  -- the secret that signs what is sent (EVENTS SECRET), sealed. Both or neither: with
+  -- neither, no event is queued.
+  events_url TEXT,
+  events_secret_ciphertext TEXT,
   -- The last status written to the source, so an unchanged one is not written again.
   status_text TEXT,
   -- Since when the source can't be read; the store is deactivated after a while.
   failing_since INTEGER,
   next_sync INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  CHECK((events_url IS NULL)=(events_secret_ciphertext IS NULL))
 );
 CREATE UNIQUE INDEX one_store_per_source ON stores(source_kind, source_id) WHERE status='active';
 CREATE INDEX store_sync ON stores(next_sync) WHERE status='active';
@@ -42,15 +53,25 @@ CREATE TABLE products (
   -- at once, and the keys holding it count against it instead of `sold`.
   access TEXT,
   payments_json TEXT NOT NULL,
+  -- The product's media references, as written by `Reference`: `drive:<ID>` or a link.
   images_json TEXT NOT NULL DEFAULT '[]',
+  -- The sale window, as the Catalog's From and Until (NULL: no limit). Before `sale_from`
+  -- the product is listed but can't be bought, from `sale_until` on it is not listed.
+  sale_from INTEGER,
+  sale_until INTEGER,
+  -- What the buyer is asked before adding it to the bag: `[{"text","required"}]`.
+  questions_json TEXT NOT NULL DEFAULT '[]',
   capacity INTEGER NOT NULL CHECK(capacity>=0),
   reserved INTEGER NOT NULL DEFAULT 0 CHECK(reserved>=0),
   sold INTEGER NOT NULL DEFAULT 0 CHECK(sold>=0),
+  -- Codes of its pool held for orders in checkout.
+  codes_reserved INTEGER NOT NULL DEFAULT 0 CHECK(codes_reserved>=0),
   active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
   delivery_ciphertext TEXT NOT NULL,
   source_revision INTEGER NOT NULL,
   PRIMARY KEY(store_id,sku),
-  CHECK(capacity>=reserved+sold)
+  CHECK(capacity>=reserved+sold),
+  CHECK(sale_until IS NULL OR sale_from IS NULL OR sale_until>sale_from)
 );
 
 CREATE TABLE customers (
@@ -70,7 +91,12 @@ CREATE TABLE carts (
   customer_hash BLOB NOT NULL,
   sku TEXT NOT NULL,
   quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 100),
+  -- The buyer's answers to the product's questions, sealed, and a hash of the questions
+  -- they answered: a changed question set makes them void.
+  answers_ciphertext TEXT,
+  questions_hash BLOB,
   PRIMARY KEY(store_id,customer_hash,sku),
+  CHECK((answers_ciphertext IS NULL)=(questions_hash IS NULL)),
   FOREIGN KEY(store_id,customer_hash) REFERENCES customers(store_id,id_hash),
   FOREIGN KEY(store_id,sku) REFERENCES products(store_id,sku)
 );
@@ -90,6 +116,9 @@ CREATE TABLE connections (
   status TEXT NOT NULL CHECK(status IN ('active','retired')),
   view_json TEXT NOT NULL,
   created_at INTEGER NOT NULL,
+  -- Until when the server asked not to be polled (a 429): no order of this connection is
+  -- reconciled before it.
+  poll_after INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(store_id,id)
 );
 CREATE UNIQUE INDEX one_active_connection ON connections(store_id) WHERE status='active';
@@ -113,14 +142,25 @@ CREATE TABLE orders (
   -- The key the order grants access to, when one of its lines grants access.
   access_hash BLOB,
   access_ciphertext TEXT,
+  -- The buyer's answers to the products' questions, sealed with the order.
+  answers_ciphertext TEXT,
+  -- The codes taken from the products' pools when the payment confirmed, sealed.
+  codes_ciphertext TEXT,
+  -- When the payment server was last asked what the order's address received. Changes
+  -- with every poll, so it is not among the immutable columns.
+  checked_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(store_id,id),
   CHECK((access_hash IS NULL)=(access_ciphertext IS NULL)),
   UNIQUE(store_id,connection_id,reference),
   FOREIGN KEY(store_id,customer_hash) REFERENCES customers(store_id,id_hash),
   FOREIGN KEY(store_id,connection_id) REFERENCES connections(store_id,id)
 );
-CREATE TRIGGER immutable_order BEFORE UPDATE OF store_id,id,customer_hash,connection_id,reference,chain,asset,expected_amount,items_json,delivery_ciphertext,access_hash,access_ciphertext ON orders
+CREATE INDEX order_reconcile ON orders(checked_at) WHERE status IN ('awaiting_payment','partial','seen','expired','manual_review');
+CREATE TRIGGER immutable_order BEFORE UPDATE OF store_id,id,customer_hash,connection_id,reference,chain,asset,expected_amount,items_json,delivery_ciphertext,access_hash,access_ciphertext,answers_ciphertext ON orders
 BEGIN SELECT RAISE(ABORT,'immutable_order'); END;
+CREATE TRIGGER immutable_codes BEFORE UPDATE OF codes_ciphertext ON orders
+WHEN OLD.codes_ciphertext IS NOT NULL
+BEGIN SELECT RAISE(ABORT,'immutable_codes'); END;
 CREATE TRIGGER immutable_address BEFORE UPDATE OF address ON orders
 WHEN OLD.address IS NOT NULL AND NEW.address IS NOT OLD.address
 BEGIN SELECT RAISE(ABORT,'immutable_address'); END;
@@ -135,17 +175,36 @@ CREATE TABLE payments (
   FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
 );
 
+-- What reached an order's address in another token or on another network than the order
+-- asked for. It counts toward nothing: once one is confirmed the order waits for the
+-- merchant (`manual_review`). Kept apart from `payments` so no total can add it up.
+CREATE TABLE stray_payments (
+  store_id TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  transfer TEXT NOT NULL,
+  chain TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1)),
+  PRIMARY KEY(store_id,order_id,transfer),
+  FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
+);
+
 CREATE TABLE allocations (
   store_id TEXT NOT NULL,
   order_id TEXT NOT NULL,
   sku TEXT NOT NULL,
-  quantity INTEGER NOT NULL CHECK(quantity>0),
+  -- Units of stock. A renewal takes none.
+  quantity INTEGER NOT NULL CHECK(quantity>=0),
+  -- Codes of the product's pool: one per delivery (see `code_pool`).
+  codes INTEGER NOT NULL DEFAULT 0 CHECK(codes>=0),
   state TEXT NOT NULL CHECK(state IN ('reserved','sold','released')),
   -- A unit of a product with a period: once sold, the key's access holds it, not `sold`.
   seat INTEGER NOT NULL DEFAULT 0 CHECK(seat IN (0,1)),
   PRIMARY KEY(store_id,order_id,sku),
   FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id),
-  FOREIGN KEY(store_id,sku) REFERENCES products(store_id,sku)
+  FOREIGN KEY(store_id,sku) REFERENCES products(store_id,sku),
+  CHECK(quantity>0 OR codes>0)
 );
 
 CREATE TABLE received_events (
@@ -158,18 +217,49 @@ CREATE TABLE received_events (
   FOREIGN KEY(store_id,connection_id) REFERENCES connections(store_id,id)
 );
 
--- Paid orders waiting to be appended to the source's History tab.
+-- Orders waiting to be appended to the source's History tab, one row for each status
+-- worth a line there: paid, paid late, or waiting for the merchant.
 CREATE TABLE history_outbox (
   store_id TEXT NOT NULL,
   order_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('delivered','late_payment','manual_review')),
   next_attempt INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY(store_id,order_id),
+  PRIMARY KEY(store_id,order_id,status),
   FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
 );
-CREATE TRIGGER history_order_paid AFTER UPDATE OF status ON orders
-WHEN NEW.status IN ('delivered','late_payment') AND OLD.status NOT IN ('delivered','late_payment')
+CREATE TRIGGER history_order_status AFTER UPDATE OF status ON orders
+WHEN NEW.status IN ('delivered','late_payment','manual_review') AND NEW.status<>OLD.status
 BEGIN
-  INSERT INTO history_outbox(store_id,order_id) VALUES(NEW.store_id,NEW.id) ON CONFLICT DO NOTHING;
+  INSERT INTO history_outbox(store_id,order_id,status) VALUES(NEW.store_id,NEW.id,NEW.status) ON CONFLICT DO NOTHING;
+END;
+
+-- What the store's own systems are told, in the order it happened: queued with the status
+-- change, and only for a store that has an events URL then. The payload is made when it is
+-- sent, from the order. A row that can't be delivered within a day, or can't be read, is
+-- kept as `failed`.
+CREATE TABLE event_outbox (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE DEFAULT ('evt_'||lower(hex(randomblob(16)))),
+  store_id TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  type TEXT NOT NULL CHECK(type IN ('order.paid','order.late_payment','order.manual_review')),
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt INTEGER NOT NULL DEFAULT 0,
+  -- The HTTP status of the last attempt (NULL: none, or no answer).
+  last_status INTEGER,
+  failed_at INTEGER,
+  UNIQUE(store_id,order_id,type),
+  FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
+);
+CREATE INDEX event_due ON event_outbox(next_attempt) WHERE failed_at IS NULL;
+CREATE TRIGGER event_order_status AFTER UPDATE OF status ON orders
+WHEN NEW.status IN ('delivered','late_payment','manual_review') AND NEW.status<>OLD.status
+BEGIN
+  INSERT INTO event_outbox(store_id,order_id,type)
+  SELECT NEW.store_id,NEW.id,CASE NEW.status WHEN 'delivered' THEN 'order.paid' ELSE 'order.'||NEW.status END
+  FROM stores WHERE id=NEW.store_id AND events_url IS NOT NULL
+  ON CONFLICT DO NOTHING;
 END;
 
 -- What the source's Access tab grants, as last read: one row per granting row (revoked
@@ -215,15 +305,98 @@ SELECT o.store_id,o.key_hash,o.sku,o.starts_at,o.ends_at FROM access_outbox o
 JOIN stores s ON s.id=o.store_id
 WHERE o.appended_at IS NULL OR o.appended_at>=s.access_read_at;
 
--- What can be bought of each product now. A product with a period counts the keys
+-- The units of each product Stock allows now. A product with a period counts the keys
 -- holding it (until their access ends) instead of the units sold.
-CREATE VIEW stock AS
+CREATE VIEW stock_left AS
 SELECT p.store_id,p.sku,MAX(0,p.capacity-p.reserved-CASE
   WHEN p.access IS NULL OR p.access='lifetime' THEN p.sold
   ELSE (SELECT COUNT(DISTINCT e.key_hash) FROM access_effective e
         WHERE e.store_id=p.store_id AND e.sku=p.sku AND (e.ends_at IS NULL OR e.ends_at>unixepoch()))
 END) AS available
 FROM products p;
+
+-- The Codes tab as last read: one row per code, found by a keyed hash and kept sealed.
+-- `order_id` is the tab's Order cell: empty for a free code. Free codes go out in the
+-- order of their `row`.
+CREATE TABLE codes (
+  store_id TEXT NOT NULL REFERENCES stores(id),
+  hash BLOB NOT NULL,
+  sku TEXT NOT NULL,
+  row INTEGER NOT NULL,
+  ciphertext TEXT NOT NULL,
+  order_id TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(store_id,hash)
+);
+CREATE INDEX code_sku ON codes(store_id,sku,row);
+
+-- Codes assigned to paid orders, to be written into the tab's Order cell. Until a read
+-- that began after the write (see stores.codes_read_at) has seen it, the code stays taken
+-- from Stor's own record, and the tab's Order cell isn't relied on.
+CREATE TABLE code_outbox (
+  store_id TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  sku TEXT NOT NULL,
+  hash BLOB NOT NULL,
+  next_attempt INTEGER NOT NULL DEFAULT 0,
+  written_at INTEGER,
+  PRIMARY KEY(store_id,hash),
+  FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
+);
+CREATE INDEX code_outbox_order ON code_outbox(store_id,order_id);
+
+-- The free codes of each product that has any, used or not: those the tab lists with no
+-- order, less the ones Stor assigned that the tab doesn't show yet, and less the ones held
+-- for orders in checkout. With no Codes tab there are none, so such a product is never
+-- sold without one.
+CREATE VIEW code_pool AS
+SELECT p.store_id,p.sku,CASE WHEN s.codes_tab IS NULL THEN 0 ELSE MAX(0,
+  (SELECT COUNT(*) FROM codes c
+   WHERE c.store_id=p.store_id AND c.sku=p.sku AND c.order_id=''
+     AND NOT EXISTS(SELECT 1 FROM code_outbox o
+                    WHERE o.store_id=c.store_id AND o.hash=c.hash
+                      AND (o.written_at IS NULL OR o.written_at>=s.codes_read_at)))
+  -p.codes_reserved) END AS free
+FROM products p JOIN stores s ON s.id=p.store_id
+WHERE EXISTS(SELECT 1 FROM codes c WHERE c.store_id=p.store_id AND c.sku=p.sku);
+
+-- What can be bought of each product now: what Stock allows, or when it has a pool of
+-- codes, the smaller of that and the free codes (`pooled`, NULL without codes).
+CREATE VIEW stock AS
+SELECT l.store_id,l.sku,MIN(l.available,COALESCE(c.free,l.available)) AS available,
+       c.free AS pooled
+FROM stock_left l LEFT JOIN code_pool c ON c.store_id=l.store_id AND c.sku=l.sku;
+
+-- The Drive files the source's Catalog and Content tabs name, as last read: what each is,
+-- learnt once from Drive when a row first named it. Stor keeps no file. A media link is
+-- served only for a file listed here.
+CREATE TABLE media (
+  store_id TEXT NOT NULL REFERENCES stores(id),
+  file_id TEXT NOT NULL,
+  tab TEXT NOT NULL CHECK(tab IN ('catalog','content')),
+  mime_type TEXT NOT NULL,
+  name TEXT NOT NULL,
+  PRIMARY KEY(store_id,file_id,tab)
+);
+
+-- The source's Content tab, as last read: one row per item. Its ID is a hash of its
+-- row, so it stays while the row does. `starts_at` is when it appears (0: already).
+-- Title, text and media are sealed together; what it requires is not, to filter on.
+CREATE TABLE content (
+  store_id TEXT NOT NULL REFERENCES stores(id),
+  id TEXT NOT NULL,
+  starts_at INTEGER NOT NULL,
+  sealed TEXT NOT NULL,
+  PRIMARY KEY(store_id,id)
+);
+CREATE INDEX content_newest ON content(store_id,starts_at DESC,id DESC);
+-- The SKUs and orders (`ord_…`) whose holder sees an item. An item with none is public.
+CREATE TABLE content_requirements (
+  store_id TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  requirement TEXT NOT NULL,
+  PRIMARY KEY(store_id,item_id,requirement),
+  FOREIGN KEY(store_id,item_id) REFERENCES content(store_id,id) ON DELETE CASCADE
+);
 
 CREATE TABLE altcha_replay (fingerprint BLOB PRIMARY KEY, purpose TEXT NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE rate_limits (identity BLOB NOT NULL, bucket TEXT NOT NULL, window INTEGER NOT NULL, count INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(identity,bucket,window));

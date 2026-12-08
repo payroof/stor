@@ -25,6 +25,12 @@ development = true
 sync_seconds = 120
 # A sheet unreadable this long ends its store for good (1-365 days).
 deactivate_after_days = 7
+# Seconds the media links of gated content last (60-86400). Public catalog images
+# link until the end of the next UTC day, whatever this says.
+content_link_seconds = 3600
+# Days after its payment window an order is still asked about at the payment server, so a
+# payment sent late (or whose webhook never came) still reaches it (1-90).
+reconcile_days = 7
 # Default: trust no forwarding headers. Only explicitly listed socket peers
 # may supply X-Forwarded-For. The chain is walked right-to-left.
 trusted_proxies = []
@@ -81,5 +87,6 @@ customers_per_store = 10000      # customer cookies one store issues
 ordinary_per_minute = 120        # requests per minute per client
 proof_per_minute = 10            # challenge requests per minute per client
 create_per_minute = 3            # store creations and checkouts per minute per client
+media_per_minute = 600           # media files (images, video ranges) per minute per client
 stores_per_day = 10              # stores one client creates per day
 rate_limit_entries = 100000      # rate-limit records kept

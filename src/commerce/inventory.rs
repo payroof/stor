@@ -7,7 +7,7 @@ pub async fn transition(
     sold: bool,
 ) -> anyhow::Result<()> {
     let rows = sqlx::query(
-        "SELECT a.sku,a.quantity,a.seat FROM allocations a
+        "SELECT a.sku,a.quantity,a.codes,a.seat FROM allocations a
          JOIN products p ON p.store_id=a.store_id AND p.sku=a.sku
          WHERE a.store_id=? AND a.order_id=? AND a.state='reserved'",
     )
@@ -19,7 +19,8 @@ pub async fn transition(
         // A sold seat is held by the key's access from now on, not counted as sold.
         let counted = sold && !r.get::<bool, _>("seat");
         sqlx::query(
-            "UPDATE products SET reserved=reserved-?,sold=sold+? WHERE store_id=? AND sku=?",
+            "UPDATE products SET reserved=reserved-?,sold=sold+?,codes_reserved=codes_reserved-?
+             WHERE store_id=? AND sku=?",
         )
         .bind(r.get::<i64, _>("quantity"))
         .bind(if counted {
@@ -27,6 +28,7 @@ pub async fn transition(
         } else {
             0
         })
+        .bind(r.get::<i64, _>("codes"))
         .bind(&store.0)
         .bind(r.get::<String, _>("sku"))
         .execute(&mut **tx)
@@ -45,9 +47,11 @@ pub async fn transition(
     Ok(())
 }
 /// Sells the order's stock: the units still reserved for it or, once its window ended
-/// and they were released, the same units again if they are all still in stock.
-/// Returns whether the order now holds its stock.
+/// and they were released, the same units again if they are all still in stock. Its
+/// products' codes are assigned with it: if a pool has too few free ones, nothing is
+/// taken. Returns whether the order now holds its stock (and codes).
 pub async fn take(
+    app: &App,
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     store: &StoreId,
     order: &str,
@@ -60,6 +64,9 @@ pub async fn take(
     .fetch_one(&mut **tx)
     .await?;
     if held {
+        if !super::codes::assign(app, tx, store, order, "reserved").await? {
+            return Ok(false);
+        }
         transition(tx, store, order, true).await?;
         return Ok(true);
     }
@@ -68,13 +75,13 @@ pub async fn take(
          LEFT JOIN products p ON p.store_id=a.store_id AND p.sku=a.sku
          LEFT JOIN stock s ON s.store_id=a.store_id AND s.sku=a.sku
          WHERE a.store_id=? AND a.order_id=? AND a.state='released'
-           AND (p.sku IS NULL OR p.active=0 OR s.available<a.quantity))",
+           AND (p.sku IS NULL OR p.active=0 OR s.available<a.quantity OR s.pooled<a.codes))",
     )
     .bind(&store.0)
     .bind(order)
     .fetch_one(&mut **tx)
     .await?;
-    if short {
+    if short || !super::codes::assign(app, tx, store, order, "released").await? {
         return Ok(false);
     }
     let rows = sqlx::query(

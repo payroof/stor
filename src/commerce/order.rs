@@ -18,6 +18,7 @@ pub async fn checkout(
     asset: &str,
     skus: &[String],
     proof: &altcha::Payload,
+    origin: &str,
 ) -> Result<Value> {
     // The bag lines this order pays for: one payment group, named by its SKUs.
     let mut wanted: Vec<&str> = skus.iter().map(String::as_str).collect();
@@ -49,7 +50,7 @@ pub async fn checkout(
     if pending {
         return Err(Error::conflict("checkout_in_progress"));
     }
-    let bag = super::cart::lines(&mut tx, store, customer).await?;
+    let bag = super::cart::lines(app, &mut tx, store, customer).await?;
     if bag.is_empty() {
         return Err(Error::conflict("empty_cart"));
     }
@@ -59,6 +60,14 @@ pub async fn checkout(
         .collect();
     if lines.len() != wanted.len() {
         return Err(Error::conflict("cart_changed"));
+    }
+    // An order is made inside the window, with its questions answered, and in stock.
+    // Once made it is paid whatever happens to any of them.
+    if lines.iter().any(|line| !line.on_sale) {
+        return Err(Error::conflict("not_on_sale"));
+    }
+    if lines.iter().any(|line| !line.answered()) {
+        return Err(Error::conflict("answers_required"));
     }
     if lines.iter().any(|line| !line.in_stock()) {
         return Err(Error::conflict("inventory_unavailable"));
@@ -103,6 +112,7 @@ pub async fn checkout(
     let reference = id.clone();
     let mut deliveries = Zeroizing::new(Vec::<String>::new());
     let mut items = Vec::new();
+    let mut answers = super::ask::Answers::new();
     for line in &lines {
         let p = sqlx::query(
             "SELECT sku,source_revision,delivery_ciphertext FROM products
@@ -117,16 +127,31 @@ pub async fn checkout(
             String::from_utf8(secret.to_vec()).map_err(|_| Error::bad("invalid_delivery"))?,
         );
         // A unit is delivered once per unit bought. The periods of a product with a
-        // period are one purchase, delivered once.
-        let copies = if line.access.is_some_and(|a| a.is_period()) {
-            1
+        // period are one purchase, delivered once. A product with a pool of codes adds
+        // a code to each when the payment confirms: room is kept for them.
+        let copies = line.copies();
+        let per_code = if line.pooled.is_some() {
+            super::codes::MAX_LEN * 4
         } else {
-            line.quantity as usize
+            0
         };
-        if deliveries.iter().map(String::len).sum::<usize>() + secret.len() * copies
+        if deliveries.iter().map(String::len).sum::<usize>() + (secret.len() + per_code) * copies
             > 2 * 1024 * 1024
         {
             return Err(Error::conflict("fulfillment_size_limit"));
+        }
+        if !line.questions.is_empty() {
+            answers.insert(
+                line.sku.clone(),
+                line.questions
+                    .iter()
+                    .zip(&line.answers)
+                    .map(|(q, a)| super::ask::Answer {
+                        question: q.text.clone(),
+                        answer: a.clone(),
+                    })
+                    .collect(),
+            );
         }
         for _ in 0..copies {
             deliveries.push(secret.to_string());
@@ -143,11 +168,15 @@ pub async fn checkout(
         .as_deref()
         .map(|key| access::seal(app, store, &access::order_purpose(&id), key))
         .transpose()?;
+    let sealed_answers = (!answers.is_empty())
+        .then(|| super::ask::seal_order(app, store, &id, &answers))
+        .transpose()?;
     sqlx::query(
         "INSERT INTO orders
          (store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,
-          items_json,delivery_ciphertext,created_at,expires_at,access_hash,access_ciphertext)
-         VALUES(?,?,?,?,?,'creating',?,?,?,?,?,?,?,?,?)",
+          items_json,delivery_ciphertext,created_at,expires_at,access_hash,access_ciphertext,
+          answers_ciphertext)
+         VALUES(?,?,?,?,?,'creating',?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(&store.0)
     .bind(&id)
@@ -163,34 +192,42 @@ pub async fn checkout(
     .bind(now + 1800)
     .bind(key.as_deref().map(|key| access::hash(key)))
     .bind(sealed_key)
+    .bind(sealed_answers)
     .execute(&mut *tx)
     .await?;
     for line in &lines {
-        // A renewal takes no stock: the key holds the product already.
-        let units = line.units();
-        if units == 0 {
+        // A renewal takes no stock: the key holds the product already. It still takes
+        // a code, when the product has a pool.
+        let (units, codes) = (line.units(), line.codes());
+        if units == 0 && codes == 0 {
             continue;
         }
-        let n = sqlx::query(
-            "UPDATE products SET reserved=reserved+?
-             WHERE store_id=? AND sku=? AND active=1
-               AND (SELECT available FROM stock s WHERE s.store_id=products.store_id AND s.sku=products.sku)>=?",
-        )
-        .bind(units)
-        .bind(&store.0)
-        .bind(&line.sku)
-        .bind(units)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if n != 1 {
+        if units > 0 {
+            let n = sqlx::query(
+                "UPDATE products SET reserved=reserved+?
+                 WHERE store_id=? AND sku=? AND active=1
+                   AND (SELECT available FROM stock s WHERE s.store_id=products.store_id AND s.sku=products.sku)>=?",
+            )
+            .bind(units)
+            .bind(&store.0)
+            .bind(&line.sku)
+            .bind(units)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if n != 1 {
+                return Err(Error::conflict("inventory_unavailable"));
+            }
+        }
+        if codes > 0 && !super::codes::reserve(&mut tx, store, &line.sku, codes).await? {
             return Err(Error::conflict("inventory_unavailable"));
         }
-        sqlx::query("INSERT INTO allocations(store_id,order_id,sku,quantity,state,seat) VALUES(?,?,?,?,'reserved',?)")
+        sqlx::query("INSERT INTO allocations(store_id,order_id,sku,quantity,codes,state,seat) VALUES(?,?,?,?,?,'reserved',?)")
             .bind(&store.0)
             .bind(&id)
             .bind(&line.sku)
             .bind(units)
+            .bind(codes as i64)
             .bind(line.access.is_some_and(|a| a.is_period()))
             .execute(&mut *tx)
             .await?;
@@ -213,7 +250,7 @@ pub async fn checkout(
             "mapping_unavailable",
         ));
     }
-    view(app, store, customer, &id).await
+    view(app, store, customer, &id, origin).await
 }
 pub async fn map(
     app: &App,
@@ -281,7 +318,15 @@ pub async fn map(
     anyhow::ensure!(n == 1, "order no longer creating");
     Ok(())
 }
-pub async fn view(app: &App, store: &StoreId, customer: &[u8], id: &str) -> Result<Value> {
+/// An order as its customer sees it. `origin` is the address the request came to, which
+/// the links to its products' media are made on.
+pub async fn view(
+    app: &App,
+    store: &StoreId,
+    customer: &[u8],
+    id: &str,
+    origin: &str,
+) -> Result<Value> {
     let r = sqlx::query("SELECT * FROM orders WHERE store_id=? AND customer_hash=? AND id=?")
         .bind(&store.0)
         .bind(customer)
@@ -327,22 +372,61 @@ pub async fn view(app: &App, store: &StoreId, customer: &[u8], id: &str) -> Resu
             .await?;
     let assets = crate::payroof::client::display_assets(&serde_json::from_str::<Value>(&view)?);
     value["asset_display"] = assets
-        .into_iter()
+        .iter()
         .find(|asset| asset["id"] == value["asset"])
+        .cloned()
         .unwrap_or(Value::Null);
+    // What reached the address in another token or on another network, shown as the
+    // order's own payments are: exact, with the display of the token when it is known.
+    // Confirmed, it has left the order for the merchant (`manual_review`).
+    let mut stray = Vec::new();
+    for t in sqlx::query(
+        "SELECT chain,asset,amount,confirmed FROM stray_payments
+         WHERE store_id=? AND order_id=? ORDER BY rowid",
+    )
+    .bind(&store.0)
+    .bind(id)
+    .fetch_all(&app.db)
+    .await?
+    {
+        let asset: String = t.get("asset");
+        stray.push(json!({
+            "chain": t.get::<String,_>("chain"),
+            "amount": t.get::<String,_>("amount"),
+            "confirmed": t.get::<bool,_>("confirmed"),
+            "asset_display": assets.iter().find(|a| a["id"] == asset.as_str()).cloned(),
+            "asset": asset,
+        }));
+    }
+    value["stray"] = Value::Array(stray);
     // Each line shows its product's current first photo, when the product has one.
     let photos = sqlx::query("SELECT sku,images_json FROM products WHERE store_id=?")
         .bind(&store.0)
         .fetch_all(&app.db)
         .await?;
     if let Some(items) = value["items"].as_array_mut() {
+        let links = crate::media::Links::new(app, store, origin.into()).await?;
         for item in items {
             let image = photos
                 .iter()
                 .find(|p| item["sku"] == p.get::<String, _>("sku"))
                 .and_then(|p| serde_json::from_str::<Vec<String>>(p.get("images_json")).ok())
-                .and_then(|images| images.into_iter().next());
-            item["image"] = image.map(Value::String).unwrap_or(Value::Null);
+                .and_then(|images| {
+                    links
+                        .public(&images)
+                        .into_iter()
+                        .find(|m| m["type"] == "image")
+                });
+            item["image"] = image.unwrap_or(Value::Null);
+        }
+    }
+    // The buyer's answers, with the line they belong to.
+    let answers = super::ask::of_order(app, store, id).await?;
+    if let Some(items) = value["items"].as_array_mut() {
+        for item in items {
+            if let Some(answered) = item["sku"].as_str().and_then(|sku| answers.get(sku)) {
+                item["answers"] = serde_json::to_value(answered)?;
+            }
         }
     }
     if r.get::<String, _>("status") == "delivered" {
@@ -351,7 +435,33 @@ pub async fn view(app: &App, store: &StoreId, customer: &[u8], id: &str) -> Resu
             aad(store, id).as_bytes(),
             r.get("delivery_ciphertext"),
         )?;
-        value["delivery"] = serde_json::from_slice(&plain)?;
+        let mut delivery: Vec<String> = serde_json::from_slice(&plain)?;
+        // A product with a pool delivers a code per unit in place of its text, which is
+        // shown beside them as the item's instructions.
+        let codes = super::codes::of_order(app, store, id).await?;
+        let mut at = 0;
+        if let Some(items) = value["items"].as_array_mut() {
+            for item in items {
+                let access = item["access"]
+                    .as_str()
+                    .map(|a| access::Access::try_from(a.to_string()))
+                    .transpose()?;
+                let quantity = u32::try_from(item["quantity"].as_u64().unwrap_or(0))
+                    .map_err(|_| Error::internal())?;
+                let copies = super::codes::copies(quantity, access);
+                if let Some(given) = item["sku"].as_str().and_then(|sku| codes.get(sku)) {
+                    if given.len() != copies || at + copies > delivery.len() {
+                        return Err(Error::internal());
+                    }
+                    if !delivery[at].is_empty() {
+                        item["instructions"] = Value::String(delivery[at].clone());
+                    }
+                    delivery.splice(at..at + copies, given.iter().cloned());
+                }
+                at += copies;
+            }
+        }
+        value["delivery"] = serde_json::to_value(delivery)?;
         // The key the order granted access to: what an app or site checks.
         if let Some(sealed) = r.get::<Option<String>, _>("access_ciphertext") {
             let key = access::open(app, store, &access::order_purpose(id), &sealed)?;

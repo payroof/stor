@@ -1,6 +1,10 @@
 pub mod access;
 pub mod amount;
+pub mod ask;
 pub mod cart;
 pub mod catalog;
+pub mod codes;
+pub mod content;
 pub mod inventory;
 pub mod order;
+pub mod payment;

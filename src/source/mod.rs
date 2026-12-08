@@ -2,6 +2,9 @@
 //! settings, and where Stor writes the store's status and its sales. Google Sheets is
 //! the one kind today. Another kind implements [`Source`] and nothing else changes.
 pub mod access;
+pub mod codes;
+pub mod content;
+pub mod files;
 pub mod google;
 pub mod history;
 pub mod sheet;
@@ -92,6 +95,33 @@ pub trait Source: Send + Sync {
     ) -> Fut<'a, Vec<Vec<String>>>;
     /// Applies the changes in one step. Errors are [`Failure`]s.
     fn apply<'a>(&'a self, id: &'a str, changes: &'a [Change]) -> Fut<'a, ()>;
+    /// What a file the merchant shared with Stor's account is, by its Drive ID: its type
+    /// and name. A file Stor can't see is [`Failure::Unreachable`].
+    fn file<'a>(&'a self, id: &'a str) -> Fut<'a, File>;
+    /// A file the merchant shared with Stor's account, or the part of it a `Range`
+    /// header (`bytes=0-1023`) asks for. Files are streamed on, never kept. A file Stor
+    /// can't see is [`Failure::Unreachable`].
+    fn download<'a>(&'a self, id: &'a str, range: Option<&'a str>) -> Fut<'a, Download>;
+}
+
+/// What a source knows of a file it holds for a store.
+#[derive(Clone, Debug)]
+pub struct File {
+    /// Its media type (`image/png`).
+    pub mime: String,
+    pub name: String,
+}
+
+/// A file on its way to a viewer.
+pub struct Download {
+    /// 200 for the whole file, 206 for the range asked, 416 for a range outside it.
+    pub status: u16,
+    pub content_type: String,
+    /// Bytes in `body`, when the source says.
+    pub length: Option<u64>,
+    /// Which bytes of the file `body` holds (`bytes 0-1023/4096`), for a 206 or 416.
+    pub range: Option<String>,
+    pub body: axum::body::Body,
 }
 
 /// Why `error` happened. Anything that is not a [`Failure`] counts as `Unavailable`.
@@ -106,7 +136,8 @@ pub struct Payments {
 }
 
 /// Prepares a source for a new store: proves edit access and adds the tabs it lacks
-/// (Catalog with sample products, Branding, Payments, History with Stats). Tabs that
+/// (Catalog with sample products, Branding, Payments, Access, Content, History with
+/// Stats; not Codes, which is optional and the merchant's). Tabs that
 /// are there and filled in are kept as they are. The Payments the Wallet sends are
 /// written over the tab's URL and KEY.
 pub async fn setup(
@@ -128,12 +159,17 @@ pub async fn setup(
     };
     let symbol = view.as_ref().and_then(preferred_symbol);
     let mut plan = Plan::new(&tabs, &layout);
+    let sample = sheet::catalog_template(symbol.as_deref());
+    // The Content sample asks for a product of the Catalog that grants access for a period.
+    let period = if sheet::wants_content(&tabs, layout.catalog) {
+        sheet::period_sku(&sheet::render(&sample))
+    } else {
+        layout
+            .catalog
+            .and_then(|i| sheet::period_sku(&tabs[i].rows))
+    };
     let catalog = if sheet::wants_content(&tabs, layout.catalog) {
-        let tab = plan.place(
-            layout.catalog,
-            "Catalog",
-            sheet::catalog_template(symbol.as_deref()),
-        );
+        let tab = plan.place(layout.catalog, "Catalog", sample);
         plan.named(tab)
     } else {
         layout.catalog.map(|i| tabs[i].title.clone())
@@ -168,6 +204,13 @@ pub async fn setup(
             plan.named(tab).unwrap_or_default()
         }
     };
+    if sheet::wants_content(&tabs, layout.content) {
+        plan.place(
+            layout.content,
+            "Content",
+            sheet::content_template(period.as_deref()),
+        );
+    }
     if layout.history.is_none() {
         plan.history(catalog, Some(access));
     }
@@ -328,27 +371,53 @@ fn preferred_symbol(view: &serde_json::Value) -> Option<String> {
         .or_else(|| symbols.into_iter().next())
 }
 
-/// Every tab, the Access tab read whole: it grows with every sale, so it is read on in
-/// pages past what [`Source::read`] returns, up to [`sheet::ACCESS_ROWS`] rows.
+/// Every tab, the Access and Codes tabs read whole: they grow with every sale, so they are
+/// read on in pages past what [`Source::read`] returns, up to [`sheet::ACCESS_ROWS`] and
+/// [`sheet::CODES_ROWS`] rows.
 async fn read(source: &dyn Source, id: &str) -> anyhow::Result<Vec<Tab>> {
     let mut tabs = source.read(id).await?;
-    let found = sheet::classify(&tabs).ok().and_then(|layout| layout.access);
-    if let Some(i) = found {
-        while tabs[i].rows.len() >= sheet::ROWS && tabs[i].rows.len() <= sheet::ACCESS_ROWS {
-            let start = tabs[i].rows.len();
-            let page = source.rows(id, tabs[i].id, start, sheet::PAGE).await?;
-            let last = page.len() < sheet::PAGE;
-            tabs[i].rows.extend(page);
-            if last {
-                break;
+    if let Ok(layout) = sheet::classify(&tabs) {
+        for (found, cap) in [
+            (layout.access, sheet::ACCESS_ROWS),
+            (layout.codes, sheet::CODES_ROWS),
+        ] {
+            if let Some(i) = found {
+                while tabs[i].rows.len() >= sheet::ROWS && tabs[i].rows.len() <= cap {
+                    let start = tabs[i].rows.len();
+                    let page = source.rows(id, tabs[i].id, start, sheet::PAGE).await?;
+                    let last = page.len() < sheet::PAGE;
+                    tabs[i].rows.extend(page);
+                    if last {
+                        break;
+                    }
+                }
             }
         }
     }
     Ok(tabs)
 }
 
-/// Reads a store's source and takes in what changed: Access, Branding, Payments and the
-/// Catalog.
+/// One tab read whole, in pages, up to `cap` rows.
+async fn whole(
+    source: &dyn Source,
+    id: &str,
+    tab: i64,
+    cap: usize,
+) -> anyhow::Result<Vec<Vec<String>>> {
+    let mut rows = source.rows(id, tab, 0, sheet::PAGE).await?;
+    while rows.len() % sheet::PAGE == 0 && rows.len() <= cap {
+        let page = source.rows(id, tab, rows.len(), sheet::PAGE).await?;
+        let last = page.len() < sheet::PAGE;
+        rows.extend(page);
+        if last {
+            break;
+        }
+    }
+    Ok(rows)
+}
+
+/// Reads a store's source and takes in what changed: Access, Branding, Payments, the
+/// Catalog and Content.
 /// What it finds wrong is written to the Payments tab's STATUS line, and the last good
 /// catalog stays live. A source that can't be read for `deactivate_after_days` ends the
 /// store for good.
@@ -510,7 +579,7 @@ async fn refresh(
         },
         None => Ok(()),
     };
-    let status = settings(app, store, (source, id), tabs, layout, metadata).await;
+    let status = settings(app, store, (source, id), tabs, layout, metadata, read_at).await;
     granted.and(status)
 }
 
@@ -522,6 +591,7 @@ async fn settings(
     tabs: &[Tab],
     layout: &sheet::Layout,
     metadata: Metadata,
+    read_at: i64,
 ) -> anyhow::Result<String> {
     let tab = |role: Option<usize>, name: &str| {
         role.map(|i| &tabs[i])
@@ -533,7 +603,8 @@ async fn settings(
         .bind(&store.0)
         .execute(&app.db)
         .await?;
-    let payments = sheet::payments(tab(layout.payments, "Payments")?)?;
+    let payments_tab = tab(layout.payments, "Payments")?;
+    let payments = sheet::payments(payments_tab)?;
     let Some((url, key)) = payments.server else {
         return Ok("Add the URL and KEY: Payroof Wallet → Project → Stores → Connect store".into());
     };
@@ -627,11 +698,42 @@ async fn settings(
             payments,
             quantity: row.quantity,
             access: row.access,
+            from: row.from,
+            until: row.until,
+            questions: row.questions,
             images: row.images,
             delivery: row.delivery,
         });
     }
-    publish(app, store, &products).await?;
+    let named = files::learn(
+        app,
+        source,
+        store,
+        &products
+            .iter()
+            .flat_map(|p| files::wanted(&format!("Catalog {}", p.sku), &p.images))
+            .collect::<Vec<_>>(),
+    )
+    .await?;
+    publish(app, store, &products, &named).await?;
+    // The Catalog is live whatever the Content tab says: each tab keeps its last good
+    // reading on its own, and the first thing wrong is the status.
+    let skus: Vec<&str> = products.iter().map(|p| p.sku.as_str()).collect();
+    let events = read_events(app, store, (source, id), payments_tab, &payments.events).await;
+    let rest = async {
+        read_codes(app, store, layout.codes.map(|i| &tabs[i]), &skus, read_at).await?;
+        read_content(
+            app,
+            store,
+            (source, id),
+            layout.content.map(|i| &tabs[i]),
+            &skus,
+        )
+        .await
+    }
+    .await;
+    // The first thing wrong is the status: the Payments tab's, then the Codes and Content's.
+    events.and(rest)?;
     let mut status = format!(
         "Live · {} product{}",
         products.len(),
@@ -648,6 +750,139 @@ async fn settings(
     }
     Ok(status)
 }
+/// Takes in the Payments tab's EVENTS and EVENTS SECRET: where the store's own systems are
+/// told of orders, and the secret that signs it. A URL with no secret gets one made here
+/// and written into the sheet first: a secret the seller can't read signs nothing they
+/// can check. A bad URL or secret is an error naming its row, and the last good ones stay.
+async fn read_events(
+    app: &App,
+    store: &StoreId,
+    (source, id): (&dyn Source, &str),
+    tab: &Tab,
+    events: &sheet::Events,
+) -> anyhow::Result<()> {
+    let (Some(row), false) = (events.url_row, events.url.is_empty()) else {
+        return crate::events::disable(app, store).await;
+    };
+    crate::events::ssrf::check(&events.url, app.config.development)
+        .map_err(|e| anyhow::anyhow!("Payments row {}: EVENTS {e}", row + 1))?;
+    let secret = if events.secret.is_empty() {
+        let secret = zeroize::Zeroizing::new(crate::payroof::signature::encode_webhook_secret(
+            &crate::crypto::random::<32>()?,
+        ));
+        let change = match events.secret_row {
+            Some(row) => Change::Write {
+                tab: tab.id,
+                row,
+                column: 1,
+                rows: vec![vec![sheet::text(secret.as_str())]],
+            },
+            None => Change::Append {
+                tab: tab.id,
+                rows: vec![vec![
+                    sheet::text("EVENTS SECRET"),
+                    sheet::text(secret.as_str()),
+                    sheet::text(sheet::EVENTS_SECRET_NOTE),
+                ]],
+            },
+        };
+        source
+            .apply(id, std::slice::from_ref(&change))
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!("Payments: EVENTS SECRET couldn't be written to the sheet")
+            })?;
+        secret
+    } else {
+        crate::payroof::signature::decode_webhook_secret(&events.secret).map_err(|_| {
+            anyhow::anyhow!(
+                "Payments row {}: EVENTS SECRET must be whsec_ and 32 bytes in base64url. Clear it and Stor makes one",
+                events.secret_row.unwrap_or(row) + 1
+            )
+        })?;
+        zeroize::Zeroizing::new(events.secret.to_string())
+    };
+    crate::events::publish(app, store, &events.url, &secret).await
+}
+/// Takes in the Codes tab: its rows replace the pool kept. It is the merchant's and is not
+/// made again: with it gone, the products that had codes can't be sold (a buyer never
+/// gets one without), and the status says so until it is restored. `skus` are the
+/// Catalog's.
+async fn read_codes(
+    app: &App,
+    store: &StoreId,
+    tab: Option<&Tab>,
+    skus: &[&str],
+    read_at: i64,
+) -> anyhow::Result<()> {
+    let Some(tab) = tab else {
+        let held = codes::missing(app, store).await?;
+        anyhow::ensure!(
+            held == 0,
+            "no Codes tab, so the {held} product{} with codes can't be sold. Restore its header row (Code · SKU · Order)",
+            if held == 1 { "" } else { "s" }
+        );
+        return Ok(());
+    };
+    let rows = sheet::codes(tab)?;
+    if let Some(unknown) = rows.iter().find(|r| !skus.contains(&r.sku.as_str())) {
+        anyhow::bail!(
+            "Codes row {}: {} is not a SKU in the Catalog",
+            unknown.row,
+            unknown.sku
+        );
+    }
+    codes::publish(app, store, tab.id, &rows, read_at).await
+}
+/// Takes in the Content tab: its rows replace the items kept. A deleted tab is no
+/// content (it is the merchant's, and is not made again). `skus` are the Catalog's.
+async fn read_content(
+    app: &App,
+    store: &StoreId,
+    (source, _): (&dyn Source, &str),
+    tab: Option<&Tab>,
+    skus: &[&str],
+) -> anyhow::Result<()> {
+    let Some(tab) = tab else {
+        if crate::commerce::content::any(app, store).await? {
+            content::publish(app, store, &[], &[]).await?;
+        }
+        return Ok(());
+    };
+    let rows = sheet::content(tab)?;
+    for row in &rows {
+        // An order is named by its ID, which no product's SKU is likely to look like.
+        if let Some(unknown) = row.requires.iter().find(|r| {
+            !skus.contains(&r.as_str()) && !r.starts_with(crate::commerce::content::ORDER_PREFIX)
+        }) {
+            anyhow::bail!(
+                "Content row {}: {unknown} is not a SKU in the Catalog or an order (ord_…)",
+                row.row
+            );
+        }
+    }
+    let named = files::learn(
+        app,
+        source,
+        store,
+        &rows
+            .iter()
+            .flat_map(|r| files::wanted(&format!("Content row {}", r.row), &r.media))
+            .collect::<Vec<_>>(),
+    )
+    .await?;
+    let entries: Vec<_> = rows
+        .into_iter()
+        .map(|r| crate::commerce::content::Entry {
+            date: r.date,
+            requires: r.requires,
+            title: r.title,
+            text: r.text,
+            media: r.media,
+        })
+        .collect();
+    content::publish(app, store, &entries, &named).await
+}
 /// When Stor makes Google fetch rates again (seconds since CoinGecko priced them).
 const RATE_REFRESH: i64 = 45 * 60;
 /// The oldest rate a dollar price is converted with.
@@ -657,9 +892,15 @@ pub fn delivery_aad(store: &StoreId, sku: &str, revision: i64) -> String {
     format!("stortop:v2:{}:product:{sku}:{revision}:delivery", store.0)
 }
 
-/// Replaces the live catalog with `products` in one transaction. Products no longer
-/// listed stay for their orders, hidden. Stock can't drop below what is sold or held.
-pub async fn publish(app: &App, store: &StoreId, products: &[Product]) -> anyhow::Result<()> {
+/// Replaces the live catalog with `products` in one transaction, and the Drive files they
+/// name with `named`. Products no longer listed stay for their orders, hidden. Stock
+/// can't drop below what is sold or held.
+pub async fn publish(
+    app: &App,
+    store: &StoreId,
+    products: &[Product],
+    named: &[(String, File)],
+) -> anyhow::Result<()> {
     crate::commerce::catalog::validate_products(products)?;
     let mut tx = crate::db::write(&app.db).await?;
     let revision: i64 = sqlx::query_scalar("SELECT revision+1 FROM stores WHERE id=?")
@@ -691,12 +932,13 @@ pub async fn publish(app: &App, store: &StoreId, products: &[Product]) -> anyhow
         sqlx::query(
             "INSERT INTO products
              (store_id,sku,title,description,price,payments_json,images_json,capacity,
-              delivery_ciphertext,source_revision,access)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?)
+              delivery_ciphertext,source_revision,access,sale_from,sale_until,questions_json)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(store_id,sku) DO UPDATE SET title=excluded.title,price=excluded.price,
                  description=excluded.description,payments_json=excluded.payments_json,
                  images_json=excluded.images_json,capacity=excluded.capacity,
-                 access=excluded.access,
+                 access=excluded.access,sale_from=excluded.sale_from,
+                 sale_until=excluded.sale_until,questions_json=excluded.questions_json,
                  delivery_ciphertext=excluded.delivery_ciphertext,
                  source_revision=excluded.source_revision,active=1",
         )
@@ -711,6 +953,9 @@ pub async fn publish(app: &App, store: &StoreId, products: &[Product]) -> anyhow
         .bind(sealed)
         .bind(revision)
         .bind(p.access.map(|a| a.to_string()))
+        .bind(p.from)
+        .bind(p.until)
+        .bind(serde_json::to_string(&p.questions)?)
         .execute(&mut *tx)
         .await?;
     }
@@ -719,6 +964,7 @@ pub async fn publish(app: &App, store: &StoreId, products: &[Product]) -> anyhow
         .bind(&store.0)
         .execute(&mut *tx)
         .await?;
+    files::keep(&mut tx, store, "catalog", named).await?;
     tx.commit().await?;
     Ok(())
 }

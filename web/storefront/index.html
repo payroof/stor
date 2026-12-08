@@ -25,6 +25,16 @@
           <span id="brand-name">Stor</span>
         </a>
         <div class="row" data-theme-slot>
+          <a
+            id="library-open"
+            class="icon-button toolbar-button"
+            href="/library"
+            data-nav
+            data-icon="tray"
+            hidden
+          >
+            <span class="label">Library</span>
+          </a>
           <button
             id="history-open"
             class="icon-button toolbar-button"
@@ -102,6 +112,10 @@
               <h2 id="price-heading" class="sr-only">Price</h2>
               <div id="product-payments" class="price"></div>
             </section>
+            <section id="product-questions" class="product-questions" aria-labelledby="questions-heading" hidden>
+              <h2 id="questions-heading" class="section-label">About your order</h2>
+              <div id="product-asks"></div>
+            </section>
             <div id="product-buy" class="product-action">
               <div class="quantity-control" role="group" aria-label="Quantity">
                 <button id="qty-minus" class="icon-button" type="button" data-icon="minus" data-icon-only>Decrease quantity</button>
@@ -116,6 +130,17 @@
           </div>
         </div>
       </article>
+      <section id="library-view" class="library-page" hidden aria-labelledby="library-heading">
+        <a class="back-link" href="/" data-nav data-icon="back">All products</a>
+        <div class="library-head">
+          <h1 id="library-heading" tabindex="-1">Library</h1>
+          <button id="library-refresh" class="icon-button" type="button" data-icon="refresh" data-icon-only>
+            Refresh library
+          </button>
+        </div>
+        <div id="library-list" class="library-list" aria-live="polite"></div>
+        <button id="library-more" class="button secondary" type="button" hidden>Show more</button>
+      </section>
       <section id="order-panel" class="order-panel payment" hidden aria-labelledby="order-heading">
         <div class="order-head">
           <button id="order-back" class="icon-button" type="button" data-icon="back" data-icon-only>

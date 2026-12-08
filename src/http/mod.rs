@@ -1,6 +1,8 @@
 pub mod access;
 pub mod create;
 pub mod error;
+pub mod library;
+pub mod media;
 pub mod storefront;
 use crate::App;
 use axum::{
@@ -65,6 +67,16 @@ async fn product(
         include_str!("../../web/storefront/index.html").to_owned(),
     ))
 }
+/// The Library page: the storefront's own, which shows the view its address names.
+async fn library_page(
+    State(app): State<App>,
+    h: axum::http::HeaderMap,
+) -> error::Result<Html<String>> {
+    crate::stores::from_host(&app, &h).await?;
+    Ok(Html(
+        include_str!("../../web/storefront/index.html").to_owned(),
+    ))
+}
 async fn index(State(app): State<App>, h: axum::http::HeaderMap) -> error::Result<Html<String>> {
     if crate::stores::management_host(&app, &h).is_ok() {
         Ok(Html(include_str!("../../web/create/index.html").to_owned()))
@@ -108,8 +120,11 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
     let path = req.uri().path().to_string();
     let method = req.method().clone();
     // Access checks come from apps, servers and other sites' pages: no cookie, no Origin,
-    // and nothing they could change.
-    let is_access = path == "/v1/access";
+    // and nothing they could change. So do library requests that name a key (and the
+    // preflights that ask whether they may). Without one, the library is the storefront's.
+    let is_access = path == "/v1/access"
+        || path == "/v1/library"
+            && (req.headers().contains_key("authorization") || method == Method::OPTIONS);
     let mut new_cookie = None;
     let mut response = async {
         let peer = req
@@ -129,8 +144,11 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
         if is_hook || is_management {
             crate::stores::management_host(&app, req.headers())?;
         }
+        let is_media = path.starts_with("/media/");
         let limit = if path.ends_with("altcha") {
             app.config.limits.proof_per_minute
+        } else if is_media {
+            app.config.limits.media_per_minute
         } else if path == "/v1/stores" || path == "/v1/checkout" {
             app.config.limits.create_per_minute
         } else {
@@ -143,6 +161,8 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
                 "webhook"
             } else if is_access {
                 "access"
+            } else if is_media {
+                "media"
             } else if is_management {
                 "management"
             } else if path.ends_with("altcha") {
@@ -235,7 +255,9 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
             app.config.limits.json_body
         };
         let (parts, body) = req.into_parts();
-        // The deadline covers reading the body too, so a slow upload can't hold a slot.
+        // The deadline covers reading the request, and the handler's work until it has the
+        // response's headers. A response body (a video, streamed from Drive) is not under
+        // it: it is sent as it arrives, for as long as the viewer keeps reading.
         tokio::time::timeout(
             std::time::Duration::from_secs(app.config.limits.request_timeout_seconds),
             async {
@@ -272,20 +294,25 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
         }
         response = (status, Json(v)).into_response();
     }
+    response.headers_mut().insert(
+        axum::http::HeaderName::from_static("x-request-id"),
+        request_id.parse().expect("safe header"),
+    );
+    // Every response gets these, unless it set its own: a media file is sent to be
+    // cached for as long as its link lasts, under a policy that lets it do nothing.
     for (k, v) in [
-        ("x-request-id", request_id.as_str()),
         ("cache-control", "no-store"),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
         (
             "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' https:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' https:; media-src 'self' https:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
         ),
     ] {
-        response.headers_mut().insert(
-            axum::http::HeaderName::from_static(k),
-            v.parse().expect("safe header"),
-        );
+        response
+            .headers_mut()
+            .entry(axum::http::HeaderName::from_static(k))
+            .or_insert(HeaderValue::from_static(v));
     }
     if is_access {
         // Anyone may read an answer, with credentials never involved (the key is a header).
@@ -318,6 +345,7 @@ pub fn router(app: App) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/p/{sku}", get(product))
+        .route("/library", get(library_page))
         .route("/app.js", get(script))
         .route("/proof.js", get(proof_script))
         .route("/ui.js", get(ui_script))
@@ -389,6 +417,8 @@ pub fn router(app: App) -> Router {
         .route("/v1/checkout", post(storefront::checkout))
         .route("/v1/orders/{id}", get(storefront::order))
         .route("/v1/access", get(access::check).options(access::preflight))
+        .route("/v1/library", get(library::list).options(access::preflight))
+        .route("/media/{token}", get(media::serve))
         .route(
             "/v1/webhooks/{hook}",
             post(crate::payroof::webhook::receive),

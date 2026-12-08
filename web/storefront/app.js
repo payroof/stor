@@ -18,6 +18,7 @@ import {
   drawQR,
   openDialog,
   orderAssets,
+  strayNotice,
   initializeUI,
   icon,
   confirmAction,
@@ -38,6 +39,11 @@ import {
   formatDuration,
   isPeriodic,
   keyTail,
+  libraryItem,
+  questionFields,
+  richText,
+  saleLabel,
+  unanswered,
 } from "/ui.js";
 
 initializeUI();
@@ -58,6 +64,10 @@ const state = {
   quantity: 1,
   // The payment entry picked on the product page.
   pick: null,
+  // The question fields of the product page, with what the buyer typed.
+  ask: null,
+  // The library: the items shown so far, where the next page starts, and how it went.
+  library: { items: [], next: null, loading: false, failed: false },
 };
 // An order is polled until it is delivered or failed. Once its payment window has
 // ended it is polled slowly, since a late payment can still be delivered.
@@ -152,6 +162,8 @@ async function load() {
     el("website").lastChild.textContent = new URL(site).host;
   }
   el("store-intro").hidden = !description && !site;
+  // The library is offered when the store has anything in its Content tab.
+  el("library-open").hidden = !state.catalog.store.library;
   el("store-status").hidden = state.catalog.status.status === "active";
   el("search-field").hidden = state.catalog.products.length <= 6;
   el("catalog-view").hidden = !state.catalog.products.length;
@@ -159,11 +171,11 @@ async function load() {
   renderCart();
   if (problem) notice(problem, true);
 }
-// Merchant photos load from their HTTPS host without a referrer. A missing or broken
-// one becomes the box icon.
-function photo(url, alt = "") {
-  const src = safeURL(url);
-  if (!src?.startsWith("https:")) return icon("box");
+// Merchant photos load from their host without a referrer. A missing or broken one
+// becomes the box icon. A photo is an image of the API's media list.
+function photo(media, alt = "") {
+  const src = media?.type === "image" ? safeURL(media.url) : null;
+  if (!src) return icon("box");
   const image = node("img");
   image.alt = alt;
   image.loading = "lazy";
@@ -174,6 +186,8 @@ function photo(url, alt = "") {
   return image;
 }
 const productPath = (sku) => `/p/${encodeURIComponent(sku)}`;
+// What a product shows of its media: the images.
+const pictures = (product) => (product?.images || []).filter((media) => media.type === "image");
 // Cards or a compact list. The shopper's choice is remembered on this device.
 function catalogView(view) {
   view = view === "list" ? "list" : "cards";
@@ -217,9 +231,9 @@ function renderCatalog() {
     card.href = productPath(product.sku);
     card.dataset.nav = "";
     const media = node("span", null, "product-media");
-    media.append(photo(product.images[0]));
+    media.append(photo(pictures(product)[0]));
     const soldOut = !accessLimit(product).buyable;
-    if (soldOut) card.classList.add("sold-out");
+    if (soldOut || product.on_sale === false) card.classList.add("sold-out");
     const body = node("span", null, "product-body");
     body.append(node("h3", product.title, "product-title"));
     // The price as the merchant wrote it ($25), then what is left, as two cells of a
@@ -253,6 +267,8 @@ function renderCatalog() {
 function stockLabel(product) {
   const { available } = product;
   const { periodic, buyable, renewal } = accessLimit(product);
+  const sale = saleLabel(product);
+  if (sale) return [sale, "low"];
   if (renewal) return ["Renewal", "in"];
   if (periodic && !buyable) return ["Sold out", "out"];
   if (available <= 0) return ["Sold out", "out"];
@@ -260,6 +276,11 @@ function stockLabel(product) {
   return [`${available} in stock`, "in"];
 }
 async function addProduct(product, count) {
+  // What the product asks is answered before it goes in the bag, and kept on its line.
+  const asked = product.questions?.length > 0;
+  const answers = asked ? state.ask?.read() || [] : [];
+  if (asked && unanswered(product.questions, answers))
+    throw new Error("Answer the required questions first");
   const latest = await request("/v1/cart");
   const quantity = Math.min(
     100,
@@ -267,7 +288,7 @@ async function addProduct(product, count) {
   );
   state.cart = await request(`/v1/cart/${encodeURIComponent(product.sku)}`, {
     method: "PUT",
-    body: { quantity },
+    body: asked ? { quantity, answers } : { quantity },
   });
   if (state.view) state.asset = state.view;
   state.quantity = 1;
@@ -316,7 +337,11 @@ function cartRow(item, asset, assets) {
     link.append(node("small", price({ asset: option.asset, amount: option.unit_amount }, assets)));
   if (periodic) link.append(node("small", `${formatDuration(item.access, item.quantity)}${item.renewal ? " · renewal" : ""}`));
   else if (item.access === "lifetime") link.append(node("small", "Lifetime access"));
-  row.append(thumbnail(product?.images[0], item.title), link);
+  if (item.on_sale === false)
+    link.append(node("small", saleLabel(item) || "Not on sale", "cart-note"));
+  else if (item.answered === false)
+    link.append(node("small", "Needs your answers: open it to answer", "cart-note"));
+  row.append(thumbnail(pictures(product)[0], item.title), link);
   if (option)
     row.append(
       node("p", price({ asset: option.asset, amount: option.line_total }, assets), "cart-line-price"),
@@ -407,7 +432,11 @@ function paySection(group, index, count, assets) {
   pay.type = "button";
   pay.append(icon("arrow"), node("span", title));
   pay.setAttribute("aria-label", title);
-  pay.disabled = state.busy || state.catalog?.status.status !== "active";
+  // A line whose questions went unanswered (or changed since) is answered on its page.
+  const waiting = group.skus.some(
+    (sku) => state.cart.items.find((item) => item.sku === sku)?.answered === false,
+  );
+  pay.disabled = state.busy || state.catalog?.status.status !== "active" || waiting;
   if (state.busy && state.paying === key) pay.setAttribute("aria-busy", "true");
   pay.addEventListener("click", () => checkout(group, option.asset));
   section.append(choices, total, pay);
@@ -594,7 +623,7 @@ function renderProduct() {
   el("product-description").hidden = !product.description;
   // The main photo and, with several, thumbnails that switch it. A photo that fails to
   // load leaves a compact placeholder, and its thumbnail disappears.
-  const photos = product.images;
+  const photos = pictures(product);
   const multiple = photos.length > 1;
   el("product-thumbs").replaceChildren();
   if (multiple) el("product-image").setAttribute("tabindex", "0");
@@ -610,15 +639,19 @@ function renderProduct() {
     );
   };
   if (multiple)
-    photos.forEach((url, index) => {
+    photos.forEach((media, index) => {
       const thumb = node("button");
       thumb.type = "button";
       thumb.setAttribute("aria-label", `Photo ${index + 1}`);
-      thumb.append(photo(url));
+      thumb.append(photo(media));
       thumb.addEventListener("click", () => gallery.show(index));
       el("product-thumbs").append(thumb);
     });
   gallery.show(0);
+  // The questions, filled in with what the bag line has (answers to a changed set are void).
+  const line = state.cart.items.find((item) => item.sku === product.sku);
+  state.ask = questionFields(product.questions || [], line?.answers || []);
+  el("product-asks").replaceChildren(state.ask.element);
   state.view = "";
   renderPayments(product);
   renderFacts(product);
@@ -630,7 +663,9 @@ function updateBuy() {
   const inBag = state.cart.items.find((item) => item.sku === product.sku)?.quantity || 0;
   const limit = accessLimit(product, inBag);
   const room = limit.max;
-  const soldOut = !limit.buyable;
+  const sale = saleLabel(product);
+  // Before its date a product is shown, with when it goes on sale, and can't be bought.
+  const soldOut = !limit.buyable || product.on_sale === false;
   const buyable =
     !state.busy && !soldOut && room > 0 && state.catalog.status.status === "active";
   state.quantity = Math.max(1, Math.min(state.quantity, room));
@@ -640,7 +675,8 @@ function updateBuy() {
     value.append(icon(symbol), node("span", text));
     flags.push(value);
   };
-  if (soldOut) flag("alert", "Sold out", "danger");
+  if (sale) flag("clock", sale, "warning");
+  else if (soldOut) flag("alert", "Sold out", "danger");
   else {
     if (limit.renewal) flag("refresh", "Renewal", "success");
     else if (product.available < 10) flag("alert", `${product.available} left`, "warning");
@@ -648,6 +684,7 @@ function updateBuy() {
   }
   el("product-status").replaceChildren(...flags);
   el("product-buy").hidden = soldOut;
+  el("product-questions").hidden = soldOut || !product.questions?.length;
   el("qty-value").textContent = String(state.quantity);
   const periods = limit.periodic;
   el("qty-value").closest(".quantity-control").setAttribute("aria-label", periods ? "Periods" : "Quantity");
@@ -715,9 +752,9 @@ function showAddress(address) {
     node("b", address.slice(-4)),
   );
 }
-function thumbnail(url, label) {
+function thumbnail(media, label) {
   const frame = node("span", null, "thumb");
-  frame.append(photo(url));
+  frame.append(photo(media));
   frame.setAttribute("aria-hidden", "true");
   frame.title = label;
   return frame;
@@ -784,8 +821,10 @@ function renderOrder(order) {
   el("order-status-title").textContent = title;
   el("order-status-title").dataset.tone = orderTone(order.status, lapsed(order));
   el("order-help").dataset.tone = problem ? "problem" : "";
-  el("order-help").textContent = help;
-  el("order-help").hidden = !help;
+  // An order left for review because of what arrived says what that was.
+  const notice = order.status === "manual_review" ? strayNotice(order) : null;
+  el("order-help").textContent = notice || help;
+  el("order-help").hidden = !(notice || help);
   setStepper(el("order-steps"), [
     "done",
     ...[0, 1, 2].map((position) =>
@@ -860,6 +899,8 @@ function renderOrder(order) {
       } catch {
         /* A line without an exact amount shows none. */
       }
+      const asked = answersList(item);
+      if (asked) name.append(asked);
       row.append(thumbnail(item.image, item.title), name, node("strong", total));
       return row;
     }),
@@ -878,6 +919,10 @@ function renderOrder(order) {
           if (units.length > 1) name.append(node("small", `× ${units.length}`));
           head.append(thumbnail(item?.image, item?.title || ""), name);
           card.append(head);
+          // What the merchant wrote for the buyer beside the codes, and what the buyer told them.
+          if (item?.instructions) card.append(richText(item.instructions));
+          const asked = item && answersList(item);
+          if (asked) card.append(asked);
           units.forEach((value) => {
             const unit = node("div", null, "delivery-item");
             const actions = node("span", null, "row");
@@ -907,15 +952,34 @@ function renderOrder(order) {
           return card;
         })
       : []),
+    ...(delivered && state.catalog?.store.library ? [libraryLink()] : []),
   );
 }
-// Three views, each with its own URL: the shop (/), a product (/p/<sku>) and one order
-// (#order/<id>, with the page it was opened from kept underneath). History API
-// navigation keeps Back and Forward, reloads and shared links working.
+// The answers the buyer gave to an item's questions, one `Question: answer` line each.
+function answersList(item) {
+  const given = (item?.answers || []).filter((value) => value.answer);
+  if (!given.length) return null;
+  const list = node("ul", null, "order-answers");
+  for (const { question, answer } of given) list.append(node("li", `${question}: ${answer}`));
+  return list;
+}
+// What a delivered order may have unlocked: a way into the library.
+function libraryLink() {
+  const link = node("a", null, "button secondary library-entry");
+  link.href = "/library";
+  link.dataset.nav = "";
+  link.append(icon("tray"), node("span", "Open the library"));
+  return link;
+}
+// Four views, each with its own URL: the shop (/), a product (/p/<sku>), the library
+// (/library) and one order (#order/<id>, with the page it was opened from kept
+// underneath). History API navigation keeps Back and Forward, reloads and shared links
+// working.
 function orderInURL() {
   return /^#order\/(ord_[A-Za-z0-9_-]{1,120})$/.exec(location.hash)?.[1] || "";
 }
 const skuInURL = () => /^\/p\/([A-Za-z0-9._~-]{1,64})$/.exec(location.pathname)?.[1] || "";
+const libraryInURL = () => location.pathname === "/library";
 function navigate(url) {
   history.pushState({ app: true }, "", url);
   return route();
@@ -924,8 +988,10 @@ async function route() {
   if (!state.catalog) return;
   const id = orderInURL();
   state.sku = skuInURL();
-  el("shop-view").hidden = !!id || !!state.sku;
+  const library = libraryInURL();
+  el("shop-view").hidden = !!id || !!state.sku || library;
   el("product-view").hidden = !!id || !state.sku;
+  el("library-view").hidden = !!id || !library;
   el("order-panel").hidden = !id;
   window.scrollTo(0, 0);
   if (!id) {
@@ -934,6 +1000,11 @@ async function route() {
     clearTimeout(expiryTimer);
     state.order = null;
     document.title = state.catalog.store.title;
+    if (library) {
+      document.title = `Library · ${state.catalog.store.title}`;
+      loadLibrary();
+      el("library-heading").focus({ preventScroll: true });
+    } else libraryGeneration++;
     if (state.sku) {
       state.quantity = 1;
       renderProduct();
@@ -1008,6 +1079,54 @@ function schedulePoll(generation) {
     if (generation === orderGeneration) schedulePoll(generation);
   }, active.has(state.order.status) ? 5000 : 15000);
 }
+// The library is read from the first page each time it is opened, so the links to its
+// media are fresh. More pages are added below it.
+let libraryGeneration = 0;
+function renderLibrary() {
+  const { items, next, loading, failed } = state.library;
+  el("library-more").hidden = !next;
+  el("library-more").disabled = loading;
+  el("library-refresh").disabled = loading;
+  if (items.length) el("library-list").replaceChildren(...items.map(libraryItem));
+  else if (failed) el("library-list").replaceChildren(emptyState("alert", "Unavailable"));
+  else if (loading) {
+    const waiting = node("p", null, "loading-text");
+    waiting.append(spinner());
+    el("library-list").replaceChildren(waiting);
+  } else el("library-list").replaceChildren(emptyState("tray", "Nothing here yet"));
+}
+function spinner() {
+  const value = node("span", null, "spinner");
+  value.setAttribute("role", "img");
+  value.setAttribute("aria-label", "Loading");
+  return value;
+}
+async function loadLibrary(more = false) {
+  const generation = ++libraryGeneration;
+  if (!more) state.library = { items: [], next: null, loading: false, failed: false };
+  const library = state.library;
+  library.loading = true;
+  library.failed = false;
+  renderLibrary();
+  try {
+    const cursor = more && library.next ? `&cursor=${encodeURIComponent(library.next)}` : "";
+    const page = await request(`/v1/library?limit=50${cursor}`);
+    if (generation !== libraryGeneration) return;
+    library.items.push(...page.items);
+    library.next = page.next;
+  } catch (error) {
+    if (generation !== libraryGeneration) return;
+    library.failed = true;
+    notice(error.message || "The library is unavailable", true);
+  } finally {
+    if (generation === libraryGeneration) {
+      library.loading = false;
+      renderLibrary();
+    }
+  }
+}
+el("library-more").addEventListener("click", () => loadLibrary(true));
+el("library-refresh").addEventListener("click", () => loadLibrary());
 el("search").addEventListener("input", renderCatalog);
 el("cart-open").addEventListener("click", () => {
   renderCart();

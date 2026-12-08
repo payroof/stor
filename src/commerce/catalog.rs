@@ -257,30 +257,23 @@ pub struct Product {
     pub quantity: i64,
     /// What buying it grants the order's access key.
     pub access: Option<super::access::Access>,
+    /// The sale window (Unix seconds). Before `from` the product is listed but can't be
+    /// bought. From `until` on it is not listed.
+    pub from: Option<i64>,
+    pub until: Option<i64>,
+    /// What the buyer answers before the product goes in the bag.
+    pub questions: Vec<super::ask::Question>,
     pub images: Vec<String>,
     pub delivery: zeroize::Zeroizing<String>,
 }
-pub const MAX_IMAGES: usize = 5;
-/// Product images: up to five HTTPS URLs separated by spaces, commas or new lines.
+pub const MAX_IMAGES: usize = crate::media::CATALOG_MAX;
+/// Product images: up to five Google Drive files or HTTPS links, separated by spaces,
+/// commas or new lines. They are kept as [`crate::media::Reference`]s.
 pub fn images(cell: &str) -> anyhow::Result<Vec<String>> {
-    let images: Vec<String> = cell
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    anyhow::ensure!(images.len() <= MAX_IMAGES, "too many images");
-    for image in &images {
-        let u = url::Url::parse(image)?;
-        anyhow::ensure!(
-            image.len() <= 2048
-                && u.scheme() == "https"
-                && u.host_str().is_some()
-                && u.username().is_empty()
-                && u.password().is_none(),
-            "invalid image URL"
-        );
-    }
-    Ok(images)
+    Ok(crate::media::parse(cell, MAX_IMAGES)?
+        .iter()
+        .map(ToString::to_string)
+        .collect())
 }
 pub fn asset(s: &str) -> anyhow::Result<String> {
     let (chain, asset) = s
@@ -350,7 +343,9 @@ pub fn validate_products(products: &[Product]) -> anyhow::Result<()> {
                 && p.description.len() <= 4000
                 && p.delivery.len() <= 65536
                 && (0..=1000000).contains(&p.quantity)
-                && p.images.len() <= MAX_IMAGES,
+                && p.images.len() <= MAX_IMAGES
+                && p.questions.len() <= super::ask::MAX_QUESTIONS
+                && p.from.zip(p.until).is_none_or(|(from, until)| until > from),
             "invalid product {}",
             p.sku
         );

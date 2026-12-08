@@ -4,11 +4,13 @@ Customers pay the merchant's own address directly. Stor never holds a blockchain
 only a Payroof key that creates payment addresses.
 
 ```text
-POST /v1/stores {subdomain, source} --> sheet prepared (Catalog, Branding, Payments, Access, History, Stats)
+POST /v1/stores {subdomain, source} --> sheet prepared (Catalog, Branding, Payments, Access, Content, History, Stats; Codes is optional and never added)
                                                         |
 Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payment address
                                                         |
-             signed "confirmed" webhook --> order paid --> delivery shown, row added to History
+             signed webhook / reconciliation poll --> one payment path --> order paid
+                                                        |
+                       delivery shown, row added to History, event sent to the seller
 ```
 
 ## Features in detail
@@ -21,6 +23,21 @@ Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payme
   smallest unit on every network the [Payroof](https://github.com/payroof/payroof)
   server offers it on, a QR code and a payment window. Partial payments add up across
   transfers.
+- **Two sources of truth for payments**: a signed `seen`, `confirmed` or `orphaned` webhook,
+  and a reconciliation worker that asks the payment server what an open order's address
+  received (every minute; every 15 minutes for an expired order until `reconcile_days`
+  after it expired, so a late payment is found). Both become the same transfers and go
+  through one function, `commerce::payment::apply`, in one transaction: exact integer
+  totals, confirmed-only fulfilment, stock, codes and access taken atomically, and
+  idempotence per transfer, so a webhook and a poll racing over a transfer change nothing
+  twice. An orphaned transfer is taken back unless it is confirmed (then it is refused).
+  A transfer to the address in another token or network is recorded apart and, once
+  confirmed, leaves the order to the merchant (`manual_review`): never fulfilled by Stor.
+- **Events for the seller's own systems**: the Payments tab's `EVENTS` URL gets a signed
+  JSON request when an order is paid, late or in review. The event is queued by a trigger
+  in the status change's transaction (only for a store with a URL then), built when it is
+  sent, and retried with backoff for a day; stores are delivered to independently, over
+  pinned public addresses only. See [Events](events.md).
 - **Light and dark**: the Branding tab's `Style` cell fixes a theme (`light` or `dark`)
   or leaves it to each visitor (`auto`), with optional CSS after it.
 - **Sales in the sheet**: paid orders are appended to History. A Stats tab charts sales
@@ -28,10 +45,34 @@ Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payme
 - **Delivery on confirmation**: each product's encrypted delivery text (a code, a
   link, instructions) is revealed to the buyer only after the payment confirms.
 - **Inventory**: stock is reserved at checkout and released when a window expires.
+- **Codes**: a product listed in the optional Codes tab delivers one code per unit.
+  Codes are sealed and found by a keyed hash. Checkout holds them as it holds stock
+  (what can be bought is the smaller of both); the payment's confirmation assigns the
+  actual codes in the same transaction that takes the stock, or leaves the order
+  `late_payment` when too few are left. An outbox writes each order into its code's
+  Order cell, finding the row by its code at that time, and the assignment stays
+  authoritative until a read of the tab that began after the write, as Access does.
+- **Questions and sale windows**: a product's `Ask` questions are answered on the bag
+  line (sealed, void when the questions change) and again checked at checkout; the
+  answers are sealed with the order and go to History. `From` and `Until` gate listing,
+  the bag and checkout, never an order already made.
 - **Access**: a product can grant a key access for good or for a period, so an app, a
   site or a script can ask `GET /v1/access` whether its buyer paid. The sheet's Access
   tab is the record: Stor appends what payments grant, the merchant revokes, extends or
   adds there, and Stor answers from what it last read. See [Access](access.md).
+- **Content**: a Content tab holds notes, files and links, each public or requiring
+  SKUs and paid orders. A row is stored sealed (its words and media, bound to the store
+  and the item), with its date and requirements in the clear to filter on. Its ID is a
+  hash of its content, so it survives the row moving. `GET /v1/library` answers from
+  the viewer's holdings: the same coverage the access check uses, plus their paid orders.
+- **Media is never stored**: a sheet names Google Drive files (shared with Stor's service
+  account) and links. Stor learns a Drive file's type and name once and keeps only that.
+  A file is **streamed** from Drive when asked for, `Range` included, through
+  `/media/{token}`, so the request deadline covers its headers and the body flows for as
+  long as the viewer reads it. The token is a **capability**: an HMAC (under a key
+  derived from the master key for this one purpose) over the store, the file and an
+  expiry, checked in constant time, and honoured only while a tab still names the file
+  and the file is an image, video, audio or PDF.
 - **No build step on the web side**: dependency-free HTML, CSS and JavaScript,
   embedded into one static binary with SQLite.
 
@@ -49,7 +90,14 @@ Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payme
   encryption. Back up SQLite **and** the master key securely. Do not log either.
 - Webhooks verify HMAC over the exact raw body with timestamp/replay checks,
   integration/Project/order matching and idempotent event storage. Exact integer
-  payment totals determine fulfillment, not display values or token symbols.
+  payment totals determine fulfillment, not display values or token symbols. A
+  reconciliation answer is accepted only in the payment server's exact shape and only
+  when its project, reference and address are the order's.
+- Outgoing events go only where a merchant's sheet says, so they are treated as a request
+  to an untrusted address: HTTPS on port 443, every resolved address public (DNS is
+  resolved and pinned per attempt), no redirects, no proxy, short timeouts, the response
+  body never read. The signing secret is sealed in the database like the payment keys.
+  Events never carry what is the buyer's alone (codes, delivery text).
 - Access keys are bearer secrets: checks take them in a header, never a URL, and the
   storefront takes a seller's key from the URL fragment, which no server sees. Stor
   stores keys hashed for lookup and sealed for writing back. The check endpoint sets
@@ -57,6 +105,11 @@ Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payme
 - A grant from a payment stays in effect from Stor's own record until a sheet read that
   began after its append, so neither a slow sheet nor a revocation race loses a sale or
   keeps revoked access longer than one sync.
+- Media links and library cursors are signed with keys derived from the master key (one
+  label per purpose), so one can't stand for the other. A media link names a store, a
+  file and an expiry, and opens nothing else: not another store's file, not a file
+  no tab names, not a type Stor doesn't serve (files are served with `nosniff`, a sandboxing
+  CSP and `inline` disposition). The library never shows what a row requires.
 - Inventory reservation, expiration and delivery transitions are transactional.
   Remote calls run outside SQLite write transactions. Pending payment addresses and
   History rows persist across restarts and retry without exposing secrets.
@@ -66,5 +119,7 @@ Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payme
 - `GET /healthz` reports liveness and `GET /readyz` readiness. The binary's
   `healthcheck [URL]` command probes readiness and the image uses it.
 - `SIGTERM` drains HTTP requests, then stops the background workers.
-- Pending payment addresses and History rows persist and retry across restarts.
+- Pending payment addresses, History rows, Access grants, Codes orders and events persist
+  and retry across restarts. Four workers run: commerce (expiry, payment addresses), sync
+  (sheets and their outboxes), reconcile (payment servers) and events (the sellers' endpoints).
 - The schema is one file in [`migrations/`](../migrations), applied at startup.

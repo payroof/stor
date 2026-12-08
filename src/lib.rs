@@ -2,13 +2,18 @@
 //! delivery. Each store is a subdomain mapped to one source (a Google Sheet), and
 //! payments go through a Payroof server.
 //!
-//! The `stortop` binary is [`startup`] plus [`http::router`] and the two [`workers`].
+//! The `stortop` binary is [`startup`] plus [`http::router`] and the four [`workers`].
 //! To embed Stor with a custom [`source::Source`] (an in-memory one in tests, say),
 //! build a [`State`] with [`State::new`] and serve it the same way:
 //!
 //! ```ignore
 //! let app = stortop::State::new(config, db, master, altcha_key, http, vec![source]);
-//! let workers = [stortop::workers::start(app.clone()), stortop::workers::start_sync(app.clone())];
+//! let workers = [
+//!     stortop::workers::start(app.clone()),
+//!     stortop::workers::start_sync(app.clone()),
+//!     stortop::workers::start_reconcile(app.clone()),
+//!     stortop::workers::start_events(app.clone()),
+//! ];
 //! let router = stortop::http::router(app.clone())
 //!     .into_make_service_with_connect_info::<std::net::SocketAddr>();
 //! axum::serve(listener, router).await?;
@@ -24,9 +29,11 @@ pub mod commerce;
 pub mod config;
 pub mod crypto;
 pub mod db;
+pub mod events;
 pub mod fetch;
 pub mod http;
 pub mod limits;
+pub mod media;
 pub mod payroof;
 pub mod reserved;
 pub mod source;

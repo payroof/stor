@@ -269,7 +269,7 @@ pub async fn plan(
                 // A renewal (no unit set aside at checkout) whose access ended or was
                 // revoked meanwhile takes a unit now, if one is left.
                 let seat: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM allocations WHERE store_id=? AND order_id=? AND sku=?)",
+                    "SELECT EXISTS(SELECT 1 FROM allocations WHERE store_id=? AND order_id=? AND sku=? AND quantity>0)",
                 )
                 .bind(&store.0)
                 .bind(order)

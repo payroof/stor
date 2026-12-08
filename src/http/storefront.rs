@@ -13,6 +13,9 @@ use sqlx::Row;
 #[serde(deny_unknown_fields)]
 pub struct Quantity {
     quantity: u32,
+    /// The buyer's answers to the product's questions, one per question in order. Left
+    /// out, the line keeps the answers it has.
+    answers: Option<Vec<String>>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,16 +75,20 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
         .fetch_one(&app.db)
         .await?;
     let metadata: crate::commerce::catalog::Metadata = serde_json::from_str(&raw)?;
+    let now = crate::time::now();
     let rows = sqlx::query(
         "SELECT p.sku,p.title,p.description,p.price,p.payments_json,p.images_json,p.access,
-                s.available
+                p.sale_from,p.sale_until,p.questions_json,s.available
          FROM products p JOIN stock s ON s.store_id=p.store_id AND s.sku=p.sku
-         WHERE p.store_id=? AND p.active=1 ORDER BY p.sku",
+         WHERE p.store_id=?1 AND p.active=1 AND (p.sale_until IS NULL OR p.sale_until>?2)
+         ORDER BY p.sku",
     )
     .bind(&store.0)
+    .bind(now)
     .fetch_all(&app.db)
     .await?;
     let decimals = crate::payroof::client::store_decimals(&app, &store).await?;
+    let links = crate::media::Links::new(&app, &store, crate::media::origin(&app, &h)).await?;
     // What the bag's access key holds already: buying it again renews it.
     let held = match crate::auth::customer(&app, &store, &h).await {
         Ok(customer) => {
@@ -101,20 +108,29 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
     for row in rows {
         let payments =
             crate::commerce::catalog::persisted_payments(row.get("payments_json"), &decimals)?;
+        let (from, until) = (
+            row.get::<Option<i64>, _>("sale_from"),
+            row.get::<Option<i64>, _>("sale_until"),
+        );
         products.push(json!({
             "sku": row.get::<String,_>("sku"),
             "title": row.get::<String,_>("title"),
             "description": row.get::<String,_>("description"),
             "price": row.get::<String,_>("price"),
-            "images": serde_json::from_str::<Value>(row.get("images_json"))?,
+            "images": links.public(&serde_json::from_str::<Vec<String>>(row.get("images_json"))?),
             "payment_options": payments, "available": row.get::<i64,_>("available"),
             "access": row.get::<Option<String>,_>("access"),
+            "on_sale": crate::commerce::cart::on_sale(from, until, now),
+            "on_sale_from": from.map(crate::time::rfc),
+            "on_sale_until": until.map(crate::time::rfc),
+            "questions": serde_json::from_str::<Value>(row.get("questions_json"))?,
             "renewal": row.get::<Option<String>,_>("access").is_some()
                 && held.contains(&row.get::<String,_>("sku")),
         }));
     }
     Ok(Json(
-        json!({"store":{"title":metadata.title,"description":metadata.description,"website":metadata.website,"theme":metadata.theme},"status":stores::status(&app,&store).await?,"products":products,
+        json!({"store":{"title":metadata.title,"description":metadata.description,"website":metadata.website,"theme":metadata.theme,
+            "library":crate::commerce::content::any(&app,&store).await?},"status":stores::status(&app,&store).await?,"products":products,
             "assets":crate::payroof::client::store_display_assets(&app,&store).await?}),
     ))
 }
@@ -132,7 +148,8 @@ pub async fn quantity(
     let s = stores::from_host(&app, &h).await?;
     let c = crate::auth::customer(&app, &s, &h).await?;
     Ok(Json(
-        crate::commerce::cart::set(&app, &s, &c, &sku, Some(b.quantity)).await?,
+        crate::commerce::cart::set(&app, &s, &c, &sku, Some(b.quantity), b.answers.as_deref())
+            .await?,
     ))
 }
 pub async fn remove(
@@ -143,7 +160,7 @@ pub async fn remove(
     let s = stores::from_host(&app, &h).await?;
     let c = crate::auth::customer(&app, &s, &h).await?;
     Ok(Json(
-        crate::commerce::cart::set(&app, &s, &c, &sku, None).await?,
+        crate::commerce::cart::set(&app, &s, &c, &sku, None, None).await?,
     ))
 }
 pub async fn name_key(
@@ -162,7 +179,7 @@ pub async fn clear(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> 
     let s = stores::from_host(&app, &h).await?;
     let c = crate::auth::customer(&app, &s, &h).await?;
     Ok(Json(
-        crate::commerce::cart::set(&app, &s, &c, "", None).await?,
+        crate::commerce::cart::set(&app, &s, &c, "", None, None).await?,
     ))
 }
 pub async fn checkout(
@@ -172,8 +189,10 @@ pub async fn checkout(
 ) -> Result<Json<Value>> {
     let s = stores::from_host(&app, &h).await?;
     let c = crate::auth::customer(&app, &s, &h).await?;
+    let origin = crate::media::origin(&app, &h);
     Ok(Json(
-        crate::commerce::order::checkout(&app, &s, &c, &b.asset, &b.skus, &b.altcha).await?,
+        crate::commerce::order::checkout(&app, &s, &c, &b.asset, &b.skus, &b.altcha, &origin)
+            .await?,
     ))
 }
 pub async fn order(
@@ -183,5 +202,8 @@ pub async fn order(
 ) -> Result<Json<Value>> {
     let s = stores::from_host(&app, &h).await?;
     let c = crate::auth::customer(&app, &s, &h).await?;
-    Ok(Json(crate::commerce::order::view(&app, &s, &c, &id).await?))
+    let origin = crate::media::origin(&app, &h);
+    Ok(Json(
+        crate::commerce::order::view(&app, &s, &c, &id, &origin).await?,
+    ))
 }

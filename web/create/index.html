@@ -70,7 +70,7 @@
             </span>
           </span>
         </label>
-        <div class="sheet-row" data-hint="Stor adds Catalog, Branding, Payments, History and Access tabs, with sample products.">
+        <div class="sheet-row" data-hint="Stor adds Catalog, Branding, Payments, History, Access and Content tabs, with sample products.">
           <span class="row-head" aria-hidden="true">4</span>
           <button id="submit" type="submit" class="cell create-cell" data-icon="plus">Create</button>
         </div>
@@ -158,8 +158,9 @@
             <span class="row-head" aria-hidden="true">2</span>
             <span class="cell"><span class="cell-label">Create</span>
               <span>Paste the sheet's link and pick an address. Stor adds the tabs your sheet lacks:
-                Catalog with sample products, Branding, Payments, History, Access and Stats.
-                Access: who holds access, one row per paid key; tick Revoked to revoke.</span></span>
+                Catalog with sample products, Branding, Payments, History, Access, Content and Stats.
+                Access: who holds access, one row per paid key; tick Revoked to revoke.
+                Content: what holding a product unlocks, shown in the store's Library.</span></span>
           </div>
           <div class="sheet-row">
             <span class="row-head" aria-hidden="true">3</span>
@@ -200,7 +201,7 @@
             <span class="row-head" aria-hidden="true">1</span>
             <span class="cell">
               <span class="cell-label">Catalog.csv</span>
-              <span>Products, prices, stock, access and delivery: 32 samples to edit or delete</span>
+              <span>Products, prices, stock, access, sale dates, questions and delivery: 32 samples to edit or delete</span>
             </span>
             <span class="download-icon" data-icon="download" aria-hidden="true"></span>
           </a>
@@ -241,6 +242,22 @@
             <span class="cell">
               <span class="cell-label">Access.csv</span>
               <span>Empty: who holds access, one row per paid key. Tick Revoked to revoke</span>
+            </span>
+            <span class="download-icon" data-icon="download" aria-hidden="true"></span>
+          </a>
+          <a class="sheet-row download" href="/v1/templates/Content.csv" download="Content.csv">
+            <span class="row-head" aria-hidden="true">7</span>
+            <span class="cell">
+              <span class="cell-label">Content.csv</span>
+              <span>What holding a product unlocks: notes, files and links, for everyone or only for those who hold a product</span>
+            </span>
+            <span class="download-icon" data-icon="download" aria-hidden="true"></span>
+          </a>
+          <a class="sheet-row download" href="/v1/templates/Codes.csv" download="Codes.csv">
+            <span class="row-head" aria-hidden="true">8</span>
+            <span class="cell">
+              <span class="cell-label">Codes.csv</span>
+              <span>Optional. Header only: a code per row (a key, a voucher, a link), delivered one to each buyer. Stor fills in Order</span>
             </span>
             <span class="download-icon" data-icon="download" aria-hidden="true"></span>
           </a>

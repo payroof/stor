@@ -57,6 +57,13 @@ Key · SKU · Product · From · Until · Revoked · Order
 - Deleting the whole tab revokes nothing: Stor writes it again with every row it knew.
   To revoke everything, clear the rows and keep the header.
 
+- **A sale window ends renewals too.** A product's Catalog `From` and `Until` decide
+  when it can be bought, renewals included: before `From` or from `Until` on, the key
+  can't renew it (`409 not_on_sale`). Access already granted is not touched, and an
+  order created inside the window and paid after it still grants its access. A product
+  with [Codes](google-sheets.md#codes) delivers one code per purchase, so a renewal
+  takes a code too, and is refused (`inventory_unavailable`) when the pool has none free.
+
 Revoking access does not refund a payment. That, like everything about the buyer, is
 between you and them.
 
@@ -97,7 +104,32 @@ curl -s https://shop.stor.top/v1/access?sku=pro \
 - Errors: `401 unauthorized` (no `Authorization: Bearer`), `400 invalid_access_key`,
   `400 invalid_sku`.
 
+## What access unlocks: content
+
+Holding access can unlock **content** without any code of yours. A row of the sheet's
+[Content tab](google-sheets.md#content) names the SKUs (and/or paid orders) whose
+holders may open it: a members' video, a download, a note for the sponsors. The store's
+**Library** page shows a buyer what their bag's key and their orders unlock, and apps
+and sites ask for the same list:
+
+```sh
+curl -s https://shop.stor.top/v1/library \
+  -H "Authorization: Bearer 6f1c2b0e-8d4a-4f7e-9a3b-2c5d7e9f1a2b"
+```
+
+A row is visible to a viewer who **holds access now** to one of its SKUs (exactly what
+`GET /v1/access` says, so a revoked or ended key loses it at the next sync, and a fresh
+payment opens it at once) or **owns one of its orders**, once paid (an order that grants
+no access, like a one-off download, unlocks by being the buyer's). Rows with a later Date
+appear on that date, and a row with nothing in Requires is for everyone. The same building
+blocks make a subscription's posts, a course's lessons or a pay-per-post article:
+a product, a row that requires it, and a Date. Nothing in Stor knows which one it is.
+See [HTTP API](http-api.md#library) for the answer's shape.
+
 ## Recipes
+
+To act the moment someone pays (welcome a buyer, invite them to a group), have Stor
+tell your own systems: see [Events](events.md).
 
 **A Mac app.** On first launch make a UUID, keep it in the Keychain, and open
 `https://shop.stor.top/p/pro#access=<uuid>` for "Buy". At launch, and every few hours,

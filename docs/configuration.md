@@ -14,19 +14,21 @@ every key and its default.
 | `store_suffix_aliases` | Other suffixes that reach the same stores. Store links use `store_suffix` |
 | `database` | SQLite URL. Its directory must be writable |
 | `payroof_origins` | Origins of the Payroof servers stores may connect to (at least one) |
-| `google_credentials` | Service-account key file. Merchants share sheets with its account |
+| `google_credentials` | Service-account key file. Merchants share sheets, and the Drive files their media come from, with its account. The Google Cloud project needs the **Google Sheets API and the Google Drive API** enabled: Stor asks for the scopes `https://www.googleapis.com/auth/spreadsheets` (edit sheets) and `https://www.googleapis.com/auth/drive.readonly` (read the files shared with it) |
 | `sync_seconds` | How often each sheet is read (30-3600, default 120) |
 | `deactivate_after_days` | A sheet unreadable this long ends its store (default 7) |
-| `development` | Allows HTTP origins. **Never in production** |
+| `content_link_seconds` | How long the media links of gated content last (60-86400, default 3600). Links to public catalog images last until the end of the next UTC day, whatever this says |
+| `reconcile_days` | How long after its window ends an order is still asked about at the payment server, so a payment sent late (or whose webhook never came) still reaches it (1-90, default 7) |
+| `development` | Allows HTTP origins. Events may also go to HTTP, other ports and private addresses. **Never in production** |
 | `trusted_proxies` | CIDRs whose forwarding headers set the client IP |
 | `reserved_names`, `blocked_words` | Store names refused whole (brands, phishing bait) and words refused in any name (sexual content, abuse, hate, illegal trade, fraud). The example file lists the defaults. Stor's technical names (`www`, `api`, `mail`, `login`, ...) are always reserved |
-| `[limits]` | Body, rate, concurrency, stores per client per day, customers per store. See the example file for every key and default |
+| `[limits]` | Body, rate, concurrency, stores per client per day, customers per store, and `media_per_minute` (media files per client per minute, default 600: a video is read in many range requests). See the example file for every key and default |
 
 ## Environment
 
 | Variable | Purpose |
 |---|---|
-| `STORTOP_MASTER_KEY` | Encrypts payment keys, webhook secrets and delivery data |
+| `STORTOP_MASTER_KEY` | Encrypts payment keys, webhook secrets, delivery data and content, and (through keys derived from it for one purpose each) signs media links and library cursors |
 | `STORTOP_ALTCHA_KEY` | Signs proof-of-work challenges |
 | `RUST_LOG` | Log filter, e.g. `info` (JSON logs on stdout) |
 

@@ -27,6 +27,14 @@ pub struct Config {
     /// A store whose source can't be read for this long is deactivated for good.
     #[serde(default = "deactivate_after_days")]
     pub deactivate_after_days: i64,
+    /// How long the media links of gated content last (60 seconds to a day). Links to
+    /// public catalog images last until the end of the next UTC day, whatever this says.
+    #[serde(default = "content_link_seconds")]
+    pub content_link_seconds: i64,
+    /// How long after its window ends an order is still asked about at the payment server,
+    /// so a payment sent late (or whose webhook never came) still reaches it.
+    #[serde(default = "reconcile_days")]
+    pub reconcile_days: i64,
     #[serde(default)]
     pub trusted_proxies: Vec<crate::trusted_proxy::Cidr>,
     /// Store names refused whole (impersonation, phishing bait). Given, it replaces the
@@ -46,6 +54,12 @@ fn sync_seconds() -> i64 {
 fn deactivate_after_days() -> i64 {
     7
 }
+fn content_link_seconds() -> i64 {
+    3600
+}
+fn reconcile_days() -> i64 {
+    7
+}
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
@@ -57,6 +71,9 @@ pub struct Limits {
     pub ordinary_per_minute: i64,
     pub proof_per_minute: i64,
     pub create_per_minute: i64,
+    /// Media files (`/media/{token}`) one client may ask for per minute. A video is read
+    /// in many requests, one per range.
+    pub media_per_minute: i64,
     /// Stores one client address may create per day.
     pub stores_per_day: i64,
     pub rate_limit_entries: i64,
@@ -72,6 +89,7 @@ impl Default for Limits {
             ordinary_per_minute: 120,
             proof_per_minute: 10,
             create_per_minute: 3,
+            media_per_minute: 600,
             stores_per_day: 10,
             rate_limit_entries: 100000,
         }
@@ -94,6 +112,7 @@ impl Limits {
             self.ordinary_per_minute,
             self.proof_per_minute,
             self.create_per_minute,
+            self.media_per_minute,
             self.stores_per_day,
             self.rate_limit_entries,
         ] {
@@ -161,6 +180,14 @@ impl Config {
             (30..=3600).contains(&c.sync_seconds) && (1..=365).contains(&c.deactivate_after_days),
             "invalid sync schedule"
         );
+        anyhow::ensure!(
+            (60..=86400).contains(&c.content_link_seconds),
+            "invalid content_link_seconds (60 to 86400)"
+        );
+        anyhow::ensure!(
+            (1..=90).contains(&c.reconcile_days),
+            "invalid reconcile_days (1 to 90)"
+        );
         c.limits.validate()?;
         Ok(c)
     }
@@ -181,6 +208,24 @@ mod tests {
         limits.rate_limit_entries = 0;
         assert!(limits.validate().is_err());
         assert!(toml::from_str::<Limits>("unknown_limit=1").is_err());
+    }
+    #[test]
+    fn content_links_last_from_a_minute_to_a_day() {
+        let file = |seconds: i64| {
+            let path = std::env::temp_dir().join(format!("stortop-config-{seconds}.toml"));
+            std::fs::write(
+                &path,
+                format!(
+                    "bind=\"127.0.0.1:1\"\norigin=\"https://stor.example\"\nstore_suffix=\"stor.example\"\ndatabase=\"sqlite::memory:\"\npayroof_origins=[\"https://api.example\"]\ncontent_link_seconds={seconds}\n"
+                ),
+            )
+            .unwrap();
+            let loaded = Config::load(path.to_str().unwrap());
+            std::fs::remove_file(path).unwrap();
+            loaded.is_ok()
+        };
+        assert!(file(60) && file(3600) && file(86400));
+        assert!(!file(59) && !file(86401) && !file(0));
     }
     #[test]
     fn the_example_file_is_valid_and_lists_the_default_limits() {
@@ -204,6 +249,7 @@ mod tests {
         );
         assert_eq!(config.limits.proof_per_minute, defaults.proof_per_minute);
         assert_eq!(config.limits.create_per_minute, defaults.create_per_minute);
+        assert_eq!(config.limits.media_per_minute, defaults.media_per_minute);
         assert_eq!(config.limits.stores_per_day, defaults.stores_per_day);
         assert_eq!(
             config.limits.rate_limit_entries,
@@ -213,5 +259,25 @@ mod tests {
             (config.sync_seconds, config.deactivate_after_days),
             (120, 7)
         );
+        assert_eq!(config.content_link_seconds, 3600);
+        assert_eq!(config.reconcile_days, 7);
+    }
+    #[test]
+    fn an_expired_order_is_looked_into_for_a_day_to_three_months() {
+        let file = |days: i64| {
+            let path = std::env::temp_dir().join(format!("stortop-config-reconcile-{days}.toml"));
+            std::fs::write(
+                &path,
+                format!(
+                    "bind=\"127.0.0.1:1\"\norigin=\"https://stor.example\"\nstore_suffix=\"stor.example\"\ndatabase=\"sqlite::memory:\"\npayroof_origins=[\"https://api.example\"]\nreconcile_days={days}\n"
+                ),
+            )
+            .unwrap();
+            let loaded = Config::load(path.to_str().unwrap());
+            std::fs::remove_file(path).unwrap();
+            loaded.is_ok()
+        };
+        assert!(file(1) && file(7) && file(90));
+        assert!(!file(0) && !file(91) && !file(-1));
     }
 }

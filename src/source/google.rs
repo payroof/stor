@@ -2,15 +2,21 @@
 //! an editor. Only fixed Google origins are called, and only with IDs, never URLs from
 //! a merchant.
 use super::{
-    Change, Failure, Fut, Source,
+    Change, Download, Failure, File, Fut, Source,
     sheet::{self, Cell, Tab},
 };
+use crate::media::valid_drive_id;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Mutex;
 use zeroize::Zeroizing;
 
 const SHEETS: &str = "https://sheets.googleapis.com/v4/spreadsheets";
+const DRIVE: &str = "https://www.googleapis.com/drive/v3/files";
+/// What the service account may do: edit the spreadsheets shared with it, and read the
+/// Drive files shared with it (to stream the media a sheet points at).
+const SCOPE: &str =
+    "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.readonly";
 /// Most tabs a source may have.
 const TABS: usize = 30;
 
@@ -23,6 +29,9 @@ pub struct Google {
     email: String,
     key: jsonwebtoken::EncodingKey,
     http: reqwest::Client,
+    /// For streaming Drive files, which take longer than any other call: no deadline on
+    /// the whole transfer, only on connecting and on each wait for more bytes.
+    media: reqwest::Client,
     /// The current access token and when it expires.
     token: Mutex<Option<(Zeroizing<String>, i64)>>,
 }
@@ -45,6 +54,12 @@ impl Google {
             email: account.client_email,
             key,
             http,
+            media: reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .read_timeout(std::time::Duration::from_secs(30))
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
             token: Mutex::new(None),
         })
     }
@@ -58,7 +73,7 @@ impl Google {
         }
         let claims = Claims {
             iss: &self.email,
-            scope: "https://www.googleapis.com/auth/spreadsheets",
+            scope: SCOPE,
             aud: "https://oauth2.googleapis.com/token",
             iat: now,
             exp: now + 3600,
@@ -90,7 +105,7 @@ impl Google {
         *self.token.lock().map_err(|_| Failure::Unavailable)? = Some((token.clone(), expires));
         Ok(token)
     }
-    /// A Sheets API call. Access errors become [`Failure`]s.
+    /// A Sheets or Drive API call. Access errors become [`Failure`]s.
     async fn call(&self, request: reqwest::RequestBuilder, write: bool) -> anyhow::Result<Value> {
         let token = self.token().await.map_err(|_| Failure::Unavailable)?;
         let response = request
@@ -110,7 +125,7 @@ impl Google {
             .ok()
             .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
             .unwrap_or_default();
-        tracing::warn!(status, reason = %reason.chars().take(300).collect::<String>(), "Google Sheets request failed");
+        tracing::warn!(status, reason = %reason.chars().take(300).collect::<String>(), "Google request failed");
         Err(match status {
             403 if write => Failure::ReadOnly,
             403 | 404 => Failure::Unreachable,
@@ -237,6 +252,62 @@ impl Source for Google {
             Ok(())
         })
     }
+    fn file<'a>(&'a self, id: &'a str) -> Fut<'a, File> {
+        Box::pin(async move {
+            // Only IDs go into the address, never anything a merchant wrote as a URL.
+            anyhow::ensure!(valid_drive_id(id), Failure::Unreachable);
+            let meta = self
+                .call(
+                    self.http
+                        .get(format!("{DRIVE}/{id}"))
+                        .query(&[("fields", "mimeType,name"), ("supportsAllDrives", "true")]),
+                    false,
+                )
+                .await?;
+            Ok(File {
+                mime: meta["mimeType"].as_str().unwrap_or_default().into(),
+                name: meta["name"].as_str().unwrap_or_default().into(),
+            })
+        })
+    }
+    fn download<'a>(&'a self, id: &'a str, range: Option<&'a str>) -> Fut<'a, Download> {
+        Box::pin(async move {
+            anyhow::ensure!(valid_drive_id(id), Failure::Unreachable);
+            let token = self.token().await.map_err(|_| Failure::Unavailable)?;
+            let mut request = self
+                .media
+                .get(format!("{DRIVE}/{id}"))
+                .query(&[("alt", "media"), ("supportsAllDrives", "true")])
+                .bearer_auth(&*token);
+            if let Some(range) = range {
+                request = request.header("range", range);
+            }
+            let response = request.send().await.map_err(|_| Failure::Unavailable)?;
+            let status = response.status().as_u16();
+            if !matches!(status, 200 | 206 | 416) {
+                tracing::warn!(status, "Google Drive download failed");
+                return Err(match status {
+                    403 | 404 => Failure::Unreachable,
+                    _ => Failure::Unavailable,
+                }
+                .into());
+            }
+            let header = |name: &str| {
+                response
+                    .headers()
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string)
+            };
+            Ok(Download {
+                status,
+                content_type: header("content-type").unwrap_or_default(),
+                length: response.content_length(),
+                range: header("content-range"),
+                body: axum::body::Body::from_stream(response.bytes_stream()),
+            })
+        })
+    }
 }
 
 fn grid(values: &Value) -> Vec<Vec<String>> {
@@ -330,7 +401,8 @@ fn quoted(title: &str) -> String {
 /// for good takes the units History lists as delivered. One with a period (`Access`
 /// is `1 month`, say) takes a unit per key whose access hasn't ended, from the Access
 /// tab. Stor never writes the merchant's Stock cell; this table follows it, every sale
-/// and every change to Access.
+/// and every change to Access. It reads the Catalog's SKU, Stock and Access by column
+/// (A, E and F, see [`sheet::CATALOG`]): the columns added after Access don't move them.
 fn stock_left(history: &str, catalog: &str, access: Option<&str>) -> String {
     let (h, c) = (quoted(history), quoted(catalog));
     let sold = format!("SUMIFS({h}!E2:E,{h}!C2:C,s,{h}!I2:I,\"delivered\")");
@@ -358,28 +430,31 @@ fn stock_left(history: &str, catalog: &str, access: Option<&str>) -> String {
 /// with its chart beside the tables: sales per day, by token, by network, and the
 /// products sold most. With the Catalog tab's title, a fifth table: the stock left.
 fn stats(tab: i64, history: &str, catalog: Option<&str>, access: Option<&str>) -> Vec<Value> {
+    // Date to Transaction (A to J). The Answers column after them is for the merchant.
+    // An order left for review (Status `manual review`) is no sale yet: when it is paid a
+    // row of its own says so.
     let source = format!("{}!A2:J", quoted(history));
     let query = |select: &str| Cell::Formula(format!("=QUERY({source},\"{select}\",0)"));
     let tables = [
         (
             0,
             "Sales per day",
-            "select toDate(A), count(B) where A is not null group by toDate(A) label toDate(A) 'Day', count(B) 'Sales'",
+            "select toDate(A), count(B) where A is not null and I <> 'manual review' group by toDate(A) label toDate(A) 'Day', count(B) 'Sales'",
         ),
         (
             3,
             "Sales by token",
-            "select G, count(B), sum(F) where G is not null group by G label G 'Token', count(B) 'Sales', sum(F) 'Amount'",
+            "select G, count(B), sum(F) where G is not null and I <> 'manual review' group by G label G 'Token', count(B) 'Sales', sum(F) 'Amount'",
         ),
         (
             7,
             "Sales by network",
-            "select H, count(B) where H is not null group by H label H 'Network', count(B) 'Sales'",
+            "select H, count(B) where H is not null and I <> 'manual review' group by H label H 'Network', count(B) 'Sales'",
         ),
         (
             10,
             "Top products",
-            "select D, sum(E) where D is not null group by D order by sum(E) desc limit 10 label D 'Product', sum(E) 'Sold'",
+            "select D, sum(E) where D is not null and I <> 'manual review' group by D order by sum(E) desc limit 10 label D 'Product', sum(E) 'Sold'",
         ),
     ];
     let mut out = Vec::new();
@@ -455,6 +530,7 @@ mod tests {
             email: String::new(),
             key: jsonwebtoken::EncodingKey::from_secret(b"unused").expect("a non-empty secret"),
             http: reqwest::Client::new(),
+            media: reqwest::Client::new(),
             token: Mutex::new(None),
         };
         let id = "1bEHabcdefghijklmnopqrstuvwxyzB88g";
@@ -474,6 +550,17 @@ mod tests {
         ] {
             assert_eq!(google.id(&input), None, "{input}");
         }
+    }
+    #[test]
+    fn the_service_account_may_edit_sheets_and_read_drive() {
+        let scopes: Vec<&str> = SCOPE.split(' ').collect();
+        assert_eq!(
+            scopes,
+            [
+                "https://www.googleapis.com/auth/spreadsheets",
+                "https://www.googleapis.com/auth/drive.readonly"
+            ]
+        );
     }
     #[test]
     fn written_text_is_never_a_formula_and_dates_are_serial_days() {
@@ -500,6 +587,8 @@ mod tests {
             .count();
         assert_eq!(charts, 4);
         let text = serde_json::to_string(&requests).unwrap();
+        // An order left for review is no sale in any of the four tables.
+        assert_eq!(text.matches("I <> 'manual review'").count(), 4);
         assert!(text.contains("'Sales ''log'''!A2:J"));
         assert!(!text.contains("Stock left"));
     }
@@ -517,6 +606,13 @@ mod tests {
                 .contains("SUMIFS('History'!E2:E,'History'!C2:C,s,'History'!I2:I,\"delivered\")")
         );
         assert!(formula.contains("access,FILTER('Shop''s catalog'!F2:F,"));
+        // The columns the formula names are those of the Catalog's header: the ones added
+        // after Access (From, Until, Ask, Images, Delivery) leave them where they were.
+        assert!(formula.contains("stock,FILTER('Shop''s catalog'!E2:E,"));
+        assert_eq!(
+            (sheet::CATALOG[0], sheet::CATALOG[4], sheet::CATALOG[5]),
+            ("SKU", "Stock", "Access")
+        );
         assert!(
             formula.contains("UNIQUE(FILTER('Access'!A2:A,'Access'!B2:B=s,'Access'!F2:F<>TRUE,")
         );

@@ -1808,13 +1808,13 @@ dialog::backdrop {
   --sheet-head: #303134;
   --sheet-grid: #444649;
 }
-.store :is(.topbar, dialog, .product-card, .price-panel, .facts, .pay-card, .cart-sheet, .cart-group, .sheet-table, .order-lines, .delivery-card) {
+.store :is(.topbar, dialog, .product-card, .price-panel, .facts, .pay-card, .cart-sheet, .cart-group, .sheet-table, .order-lines, .delivery-card, .library-item) {
   border-color: var(--store-border);
 }
-.store :is(.topbar, .product-card, .price-panel, .facts, .pay-card, .cart-sheet, .order-lines, .delivery-card, dialog) {
+.store :is(.topbar, .product-card, .price-panel, .facts, .pay-card, .cart-sheet, .order-lines, .delivery-card, .library-item, dialog) {
   background: var(--store-surface);
 }
-.store :is(dialog, .product-card, .price-panel, .facts, .pay-card, .cart-sheet, .order-lines, .delivery-card, .gallery-main, .cart-group) {
+.store :is(dialog, .product-card, .price-panel, .facts, .pay-card, .cart-sheet, .order-lines, .delivery-card, .library-item, .gallery-main, .cart-group) {
   border-radius: var(--store-radius);
 }
 .store :is(.muted, .caption, .help-content) {
@@ -2252,7 +2252,8 @@ dialog::backdrop {
 #product-status { order: 3; }
 .price-panel { order: 4; }
 .product-about { order: 5; }
-.product-action { order: 6; }
+.product-questions { order: 6; }
+.product-action { order: 7; }
 #product-status:empty {
   display: none;
 }
@@ -3248,6 +3249,74 @@ progress::-moz-progress-bar {
   padding: var(--space-4);
   border: 1px solid color-mix(in srgb, var(--color-success) 40%, var(--store-border));
 }
+/* The library: items newest first, each a card with its words and its media. */
+.library-page,
+.library-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.library-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.library-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--store-border);
+}
+.library-title {
+  font-size: 1.05rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.library-text {
+  max-width: 70ch;
+  margin: 0;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.library-text a,
+.library-link {
+  color: var(--store-accent);
+}
+.library-media {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.library-media :is(img, video) {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--store-radius);
+  background: var(--sheet-head);
+}
+.library-media audio {
+  width: 100%;
+}
+.library-link {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+.library-link .ui-icon {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+#library-more,
+.library-entry {
+  align-self: center;
+}
 .delivery-head {
   display: flex;
   align-items: center;
@@ -3384,9 +3453,20 @@ progress::-moz-progress-bar {
     padding-top: var(--space-5);
   }
   /* The buy column is a card: the price and chips, then quantity, total and Add. */
-  .store .price-panel:has(+ .product-action:not([hidden])) {
+  .store .price-panel:has(~ .product-action:not([hidden])) {
     border-bottom-left-radius: 0;
     border-bottom-right-radius: 0;
+  }
+  .product-questions {
+    margin: calc(var(--space-3) * -1) 0 0;
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--store-border);
+    border-top: 0;
+    background: var(--sheet-head);
+  }
+  .product-questions:not([hidden]) + .product-action {
+    margin-top: 0;
+    border-top: 0;
   }
   .product-action {
     position: static;
@@ -3898,4 +3978,46 @@ dialog[open] {
 }
 .product-access {
   display: block;
+}
+.product-questions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.product-questions[hidden] {
+  display: none;
+}
+.questions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.question {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.question-label {
+  font-size: 0.9rem;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.question-label small {
+  margin-left: 0.5em;
+  font-weight: 400;
+}
+.order-answers {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+  color: var(--store-muted);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.cart-note {
+  color: var(--store-muted);
 }

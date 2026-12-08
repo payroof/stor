@@ -177,6 +177,9 @@ async fn product_pages_serve_the_storefront_with_the_same_csp_and_host_rules() {
     let index = get(store, "/").await;
     assert_eq!(index.status(), StatusCode::OK);
     let index_csp = index.headers()["content-security-policy"].clone();
+    // Photos, video and audio come from the store itself or any HTTPS host.
+    let csp = index_csp.to_str().unwrap();
+    assert!(csp.contains("img-src 'self' https:") && csp.contains("media-src 'self' https:"));
     let index_body = axum::body::to_bytes(index.into_body(), 1 << 20)
         .await
         .unwrap();
@@ -196,6 +199,19 @@ async fn product_pages_serve_the_storefront_with_the_same_csp_and_host_rules() {
             .await
             .unwrap();
         assert_eq!(body, index_body);
+    }
+    // The library is the same page, on a store's host only.
+    let library = get(store, "/library").await;
+    assert_eq!(library.status(), StatusCode::OK);
+    assert_eq!(library.headers()["content-security-policy"], index_csp);
+    assert_eq!(
+        axum::body::to_bytes(library.into_body(), 1 << 20)
+            .await
+            .unwrap(),
+        index_body
+    );
+    for host in ["stor:8081", "unknown.stor.localhost:8081"] {
+        assert_eq!(get(host, "/library").await.status(), StatusCode::NOT_FOUND);
     }
     let too_long: &'static str = Box::leak(format!("/p/{}", "x".repeat(65)).into_boxed_str());
     for (host, uri) in [
@@ -239,9 +255,21 @@ fn metadata_is_exactly_five_bounded_fields_titled_by_address() {
 }
 
 #[test]
-fn product_images_are_up_to_five_https_urls() {
+fn product_images_are_up_to_five_drive_files_or_https_links() {
     use stortop::commerce::catalog::images;
     assert!(images("").unwrap().is_empty());
+    // A Drive file, in any of its link forms, is kept as `drive:<ID>`.
+    let id = "1AbCdEfGhIjKlMnOpQrStUvWxYz_-0123";
+    for form in [
+        format!("https://drive.google.com/file/d/{id}/view?usp=sharing"),
+        format!("https://drive.google.com/open?id={id}"),
+        format!("https://drive.google.com/uc?export=view&id={id}"),
+        format!("drive:{id}"),
+    ] {
+        assert_eq!(images(&form).unwrap(), [format!("drive:{id}")], "{form}");
+    }
+    assert!(images("drive:short").is_err());
+    assert!(images("https://drive.google.com/file/d/short/view").is_err());
     let five = "https://a.example/1.png https://a.example/2.png\nhttps://a.example/3.png https://a.example/4.png https://a.example/5.png";
     assert_eq!(images(five).unwrap().len(), 5);
     for invalid in [
@@ -277,6 +305,7 @@ async fn order_display_metadata_uses_its_retired_connection_not_a_new_provider()
         &StoreId("a".into()),
         &stortop::crypto::hash("customer"),
         "order",
+        "http://alpha.stor.localhost:8081",
     )
     .await
     .unwrap();
@@ -411,12 +440,9 @@ async fn webhook_negatives_and_tenant_collision() {
             .0,
         StatusCode::BAD_REQUEST
     );
-    for (field, value) in [
-        ("chain", "eip155:2"),
-        ("asset", "eip155:1/slip44:1"),
-        ("address", "0xdef"),
-        ("reference", "unknown"),
-    ] {
+    // Another address or order is none of this order's business. (The same address in
+    // another token or network is: see tests/payments.rs.)
+    for (field, value) in [("address", "0xdef"), ("reference", "unknown")] {
         let mut e = event();
         e["id"] = json!(format!("evt-{field}"));
         e[field] = json!(value);
@@ -475,17 +501,13 @@ async fn several_payments_settle_one_order() {
     let app = fixture().await;
     deliver(&app, payment("e1", "seen", "t1", "4")).await;
     let hash = stortop::crypto::hash("customer");
-    let view = stortop::commerce::order::view(&app, &StoreId("a".into()), &hash, "order")
+    let view = stortop::commerce::order::view(&app, &StoreId("a".into()), &hash, "order", "")
         .await
         .unwrap();
     assert_eq!(
         (view["paid"].as_str(), view["remaining"].as_str()),
         (Some("4"), Some("6"))
     );
-    assert_eq!(status(&app, "a").await, "partial");
-    let mut other = payment("e-other", "confirmed", "t9", "100");
-    other["asset"] = json!("eip155:1/slip44:1");
-    deliver(&app, other).await;
     assert_eq!(status(&app, "a").await, "partial");
     deliver(&app, payment("e2", "seen", "t2", "6")).await;
     assert_eq!(status(&app, "a").await, "seen");
@@ -589,7 +611,7 @@ async fn tenant_customer_and_host_boundaries() {
             .is_err()
     );
     assert!(
-        stortop::commerce::order::view(&app, &StoreId("b".into()), &hash, "order")
+        stortop::commerce::order::view(&app, &StoreId("b".into()), &hash, "order", "")
             .await
             .is_err()
     );
@@ -956,12 +978,50 @@ async fn sample_tables_download_as_csv_that_stor_recognises_as_its_tabs() {
             layout.branding,
             layout.payments,
             layout.access,
+            layout.content,
+            layout.codes,
             layout.history
         ],
-        [Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)]
+        [
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(4),
+            Some(5),
+            Some(6),
+            Some(7)
+        ]
     );
+    // Codes is offered as its header only: Stor never makes the tab itself.
+    assert!(sheet::codes(&tabs[6]).unwrap().is_empty());
+    assert_eq!(tabs[6].rows, [["Code", "SKU", "Order"]]);
     assert_eq!(sheet::catalog(&tabs[0]).unwrap().len(), 33);
+    // Some samples ask the buyer something, and none has a window that would hide it.
+    let samples = sheet::catalog(&tabs[0]).unwrap();
+    assert!(samples.iter().any(|p| !p.questions.is_empty()));
+    assert!(
+        samples
+            .iter()
+            .any(|p| p.questions.iter().any(|q| !q.required))
+    );
+    assert!(
+        samples
+            .iter()
+            .all(|p| p.from.is_none() && p.until.is_none())
+    );
     assert!(sheet::access(&tabs[4]).unwrap().is_empty());
+    // A note for everyone, and one for whoever holds a product with an access period.
+    let content = sheet::content(&tabs[5]).unwrap();
+    assert_eq!(content.len(), 2);
+    assert!(content[0].requires.is_empty());
+    let sku = &content[1].requires[0];
+    assert!(
+        sheet::catalog(&tabs[0])
+            .unwrap()
+            .iter()
+            .any(|p| &p.sku == sku && p.access.is_some_and(|a| a.is_period()))
+    );
     // Only what exists, and only on Stor's own host.
     for (host, uri) in [
         ("stor:8081", "/v1/templates/Stats.csv"),
