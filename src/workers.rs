@@ -1,9 +1,12 @@
+//! The background workers `main` starts: payment windows and retention (`start`), source
+//! syncs and outboxes (`start_sync`), payment reconciliation (`start_reconcile`) and events
+//! (`start_events`). Each is a loop of bounded ticks that logs a failure and goes on.
 use crate::{App, stores::StoreId};
 use sqlx::Row;
 
-/// Every second: expired payment windows, orders whose payment address is still being
-/// created, and expired anti-abuse records.
-async fn commerce_tick(app: &App) -> anyhow::Result<()> {
+/// Every second: expired payment windows and orders whose payment address is still being
+/// created. Once a minute: what is forgotten (see [`crate::retention`]).
+async fn commerce_tick(app: &App, last_retention: &mut i64) -> anyhow::Result<()> {
     crate::commerce::inventory::expire(app).await?;
     let rows = sqlx::query(
         "SELECT store_id,id,connection_id FROM orders WHERE status='creating' AND created_at<? LIMIT 10",
@@ -26,21 +29,21 @@ async fn commerce_tick(app: &App) -> anyhow::Result<()> {
             );
         }
     }
-    sqlx::query("DELETE FROM altcha_replay WHERE expires_at<?")
-        .bind(crate::time::now() - 300)
-        .execute(&app.db)
-        .await?;
-    sqlx::query("DELETE FROM rate_limits WHERE expires_at<?")
-        .bind(crate::time::now() - 300)
-        .execute(&app.db)
-        .await?;
+    let now = crate::time::now();
+    if now - *last_retention >= RETENTION_SECONDS {
+        *last_retention = now;
+        crate::retention::tick(app).await?;
+    }
     Ok(())
 }
+/// Seconds between passes of the retention rules.
+const RETENTION_SECONDS: i64 = 60;
 pub fn start(app: App) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut last_retention = 0;
         loop {
-            if commerce_tick(&app).await.is_err() {
-                tracing::error!(worker = "commerce", "worker tick unavailable");
+            if let Err(error) = commerce_tick(&app, &mut last_retention).await {
+                tracing::error!(worker = "commerce", %error, "worker tick unavailable");
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
@@ -82,8 +85,8 @@ async fn sync_tick(app: &App) -> anyhow::Result<()> {
 pub fn start_sync(app: App) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            if sync_tick(&app).await.is_err() {
-                tracing::error!(worker = "sync", "worker tick unavailable");
+            if let Err(error) = sync_tick(&app).await {
+                tracing::error!(worker = "sync", %error, "worker tick unavailable");
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
@@ -95,8 +98,8 @@ pub fn start_sync(app: App) -> tokio::task::JoinHandle<()> {
 pub fn start_reconcile(app: App) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            if crate::payroof::reconcile::tick(&app).await.is_err() {
-                tracing::error!(worker = "reconcile", "worker tick unavailable");
+            if let Err(error) = crate::payroof::reconcile::tick(&app).await {
+                tracing::error!(worker = "reconcile", %error, "worker tick unavailable");
             }
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
@@ -108,8 +111,8 @@ pub fn start_reconcile(app: App) -> tokio::task::JoinHandle<()> {
 pub fn start_events(app: App) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            if crate::events::tick(&app).await.is_err() {
-                tracing::error!(worker = "events", "worker tick unavailable");
+            if let Err(error) = crate::events::tick(&app).await {
+                tracing::error!(worker = "events", %error, "worker tick unavailable");
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }

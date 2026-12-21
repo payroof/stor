@@ -1,3 +1,4 @@
+//! The `stortop` binary: `stortop <config.toml>` serves, `stortop healthcheck [URL]` probes.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);

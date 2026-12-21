@@ -241,11 +241,13 @@ What reaches the address in another token, or on another network, than the order
 for counts toward nothing. The order lists it as `stray`, exactly as `paid` is, with the
 token's display metadata when the connection knows it:
 `[{"chain":"eip155:8453","asset":"eip155:8453/erc20:0x...","amount":"2500000","confirmed":true,"asset_display":{...}|null}]`
-(`[]` when none). Once a stray transfer is confirmed, an order that isn't delivered becomes
-`manual_review` and is never delivered automatically: the storefront tells the buyer what
-arrived and that the seller will sort it out, and the seller finds the order in History
-(Status `manual review`) and in its `order.manual_review` [event](events.md). Its held
-stock goes back on sale.
+(`[]` when none). A stray transfer never blocks the order: it stays payable, and a correct payment
+confirmed afterwards (even after the window, while stock lasts) delivers it. Once a stray
+transfer is confirmed the storefront tells the buyer what arrived and that the seller will sort
+it out, and the seller is told to refund it: a History row (Status `stray payment`, with the
+transaction) and an `order.stray_payment` [event](events.md), one for each stray transfer. An
+order that expires, or is already expired, with a confirmed stray payment goes to `manual_review`
+like one that expires part-paid.
 There is no cross-customer or cross-tenant order lookup.
 
 Catalog products and cart items carry `access` and `renewal` (the bag's key holds the
@@ -267,6 +269,10 @@ invalid_event`) and logged: a payment server halts instead of orphaning what it 
 Transfers to the order's address in another token or network are recorded and, once
 confirmed, leave the order to the merchant (see above).
 
+The body is the transfer: `id`, `event`, `project`, `reference`, `chain`, `asset`,
+`address`, `from` (the payer, when the server says), `transfer`, `transaction`, `amount` and
+`block`. Unknown fields are ignored.
+
 Signature is HMAC-SHA256 over `timestamp + "." + exact_raw_body` using the
 subscription secret. Valid accepted/idempotent callbacks return 204.
 
@@ -274,13 +280,16 @@ Webhooks are not the only way Stor learns of a payment: they stop being retried 
 a while, and a server can be down when one is sent. A worker asks the payment server
 (`GET /v1/projects/{project}/references/{reference}/transfers`, with the connection's
 own key, retired connections included) what each order's address received, every minute
-for orders awaiting payment, partly paid or seen, and every 15 minutes for orders that
-expired or are in `manual_review`, until `reconcile_days` (default 7) after their window
-ended, so a payment sent late is found. The answer must be about the order (its project,
-reference and address, in Payroof's exact shape) or it is refused whole. It goes through
-the same code as the webhooks, once per transfer, so a webhook and a poll racing over a
-transfer change nothing twice. A `429` leaves that connection alone for as long as it
-asks (a minute at least, an hour at most). At most 60 orders are asked about per tick.
+for orders awaiting payment, partly paid or seen, and for orders that expired or are in
+`manual_review` at half their age (every 15 minutes at first, at most once a day), until
+`reconcile_days` (default 7) after their window ended, so a payment sent late is found.
+The answer must be about the order (its project, reference and address) and its transfers
+well formed, or it is refused whole; fields Stor doesn't know (a newer server adds some,
+such as a transfer's `from`) are ignored. It goes through the same code as the webhooks,
+once per transfer, so a webhook and a poll racing over a transfer change nothing twice.
+A `429` leaves that connection alone for as long as it asks (a minute at least, an hour at
+most). A tick asks 8 connections, at most 60 orders each, the longest-waiting first, so a
+backlog never grows the work of a tick.
 
 `store.library` tells whether the store has any content, so a client can offer the
 library only when it makes sense. `images` (and an order item's `image`, its first

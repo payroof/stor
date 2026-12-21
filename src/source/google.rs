@@ -431,30 +431,30 @@ fn stock_left(history: &str, catalog: &str, access: Option<&str>) -> String {
 /// products sold most. With the Catalog tab's title, a fifth table: the stock left.
 fn stats(tab: i64, history: &str, catalog: Option<&str>, access: Option<&str>) -> Vec<Value> {
     // Date to Transaction (A to J). The Answers column after them is for the merchant.
-    // An order left for review (Status `manual review`) is no sale yet: when it is paid a
-    // row of its own says so.
+    // An order left for review (Status `manual review`) is no sale yet (when it is paid a
+    // row of its own says so), and a stray payment (Status `stray payment`) is none at all.
     let source = format!("{}!A2:J", quoted(history));
     let query = |select: &str| Cell::Formula(format!("=QUERY({source},\"{select}\",0)"));
     let tables = [
         (
             0,
             "Sales per day",
-            "select toDate(A), count(B) where A is not null and I <> 'manual review' group by toDate(A) label toDate(A) 'Day', count(B) 'Sales'",
+            "select toDate(A), count(B) where A is not null and I <> 'manual review' and I <> 'stray payment' group by toDate(A) label toDate(A) 'Day', count(B) 'Sales'",
         ),
         (
             3,
             "Sales by token",
-            "select G, count(B), sum(F) where G is not null and I <> 'manual review' group by G label G 'Token', count(B) 'Sales', sum(F) 'Amount'",
+            "select G, count(B), sum(F) where G is not null and I <> 'manual review' and I <> 'stray payment' group by G label G 'Token', count(B) 'Sales', sum(F) 'Amount'",
         ),
         (
             7,
             "Sales by network",
-            "select H, count(B) where H is not null and I <> 'manual review' group by H label H 'Network', count(B) 'Sales'",
+            "select H, count(B) where H is not null and I <> 'manual review' and I <> 'stray payment' group by H label H 'Network', count(B) 'Sales'",
         ),
         (
             10,
             "Top products",
-            "select D, sum(E) where D is not null and I <> 'manual review' group by D order by sum(E) desc limit 10 label D 'Product', sum(E) 'Sold'",
+            "select D, sum(E) where D is not null and I <> 'manual review' and I <> 'stray payment' group by D order by sum(E) desc limit 10 label D 'Product', sum(E) 'Sold'",
         ),
     ];
     let mut out = Vec::new();
@@ -587,8 +587,12 @@ mod tests {
             .count();
         assert_eq!(charts, 4);
         let text = serde_json::to_string(&requests).unwrap();
-        // An order left for review is no sale in any of the four tables.
-        assert_eq!(text.matches("I <> 'manual review'").count(), 4);
+        // An order left for review and a stray payment are no sale in any of the four tables.
+        assert_eq!(
+            text.matches("I <> 'manual review' and I <> 'stray payment'")
+                .count(),
+            4
+        );
         assert!(text.contains("'Sales ''log'''!A2:J"));
         assert!(!text.contains("Stock left"));
     }

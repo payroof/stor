@@ -112,18 +112,27 @@ pub async fn missing(app: &App, store: &StoreId) -> anyhow::Result<i64> {
     )
 }
 
+/// Stores served per tick, and codes written per store.
+const STORES: i64 = 20;
+const BATCH: i64 = 100;
+/// Seconds before a failed write is tried again.
+const RETRY: i64 = 300;
+
 /// Writes the order of each code assigned since into its row's Order cell, a batch per
 /// store. The row is found by its code when writing, since rows move: the tab is read
 /// whole first. A code no longer in the tab has nothing to write. A row someone else
-/// already gave another order is left as it is.
+/// already gave another order is left as it is. A store whose tab can't be written delays
+/// only itself.
 pub async fn tick(app: &App) -> anyhow::Result<()> {
     let stores = sqlx::query(
-        "SELECT DISTINCT s.id,s.source_kind,s.source_id,s.codes_tab FROM code_outbox o
-         JOIN stores s ON s.id=o.store_id
-         WHERE o.written_at IS NULL AND o.next_attempt<=? AND s.status='active'
-           AND s.codes_tab IS NOT NULL LIMIT 20",
+        "SELECT s.id,s.source_kind,s.source_id,s.codes_tab FROM stores s
+         WHERE s.status='active' AND s.codes_tab IS NOT NULL
+           AND EXISTS(SELECT 1 FROM code_outbox o
+                      WHERE o.store_id=s.id AND o.written_at IS NULL AND o.next_attempt<=?)
+         LIMIT ?",
     )
     .bind(now())
+    .bind(STORES)
     .fetch_all(&app.db)
     .await?;
     for r in stores {
@@ -136,16 +145,17 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
             "SELECT o.hash,o.order_id FROM code_outbox o JOIN orders d
                ON d.store_id=o.store_id AND d.id=o.order_id
              WHERE o.store_id=? AND o.written_at IS NULL AND o.next_attempt<=?
-             ORDER BY d.created_at,o.sku LIMIT 100",
+             ORDER BY d.created_at,o.sku LIMIT ?",
         )
         .bind(&store.0)
         .bind(now())
+        .bind(BATCH)
         .fetch_all(&app.db)
         .await?;
         let written = match write(app, source, &id, tab, &store, &waiting).await {
             Ok(()) => true,
-            Err(_) => {
-                tracing::warn!(worker = "sync", operation = "codes", "codes write pending");
+            Err(error) => {
+                tracing::warn!(worker = "sync", operation = "codes", %error, "codes write pending");
                 false
             }
         };
@@ -160,7 +170,7 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
                 sqlx::query(
                     "UPDATE code_outbox SET next_attempt=? WHERE store_id=? AND hash=? AND written_at IS NULL",
                 )
-                .bind(now() + 300)
+                .bind(now() + RETRY)
             };
             query.bind(&store.0).bind(hash).execute(&app.db).await?;
         }

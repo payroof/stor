@@ -1,3 +1,5 @@
+//! Stock: holding it for an order in checkout, selling it when the payment confirms and
+//! putting it back when the window ends.
 use crate::{App, stores::StoreId};
 use sqlx::Row;
 pub async fn transition(
@@ -116,9 +118,34 @@ pub async fn take(
     }
     Ok(true)
 }
+/// Most orders closed in one pass.
+const EXPIRE_BATCH: i64 = 100;
+
+/// Ends the payment window of the orders whose time is up: their stock goes back on sale,
+/// and the order is `expired`, or left to the merchant (`manual_review`) when something was
+/// paid into it, even in another token or on another network. A correct payment that
+/// arrives later still pays it. Looks without taking the writer first, so a quiet second costs a read.
 pub async fn expire(app: &App) -> anyhow::Result<()> {
+    let due: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM orders
+         WHERE status IN ('creating','awaiting_payment','partial','seen') AND expires_at<=?)",
+    )
+    .bind(crate::time::now())
+    .fetch_one(&app.db)
+    .await?;
+    if !due {
+        return Ok(());
+    }
     let mut tx = crate::db::write(&app.db).await?;
-    let orders=sqlx::query("SELECT store_id,id FROM orders WHERE status IN ('creating','awaiting_payment','partial','seen') AND expires_at<=? LIMIT 100").bind(crate::time::now()).fetch_all(&mut *tx).await?;
+    let orders = sqlx::query(
+        "SELECT store_id,id FROM orders
+         WHERE status IN ('creating','awaiting_payment','partial','seen') AND expires_at<=?
+         ORDER BY expires_at LIMIT ?",
+    )
+    .bind(crate::time::now())
+    .bind(EXPIRE_BATCH)
+    .fetch_all(&mut *tx)
+    .await?;
     for r in orders {
         let store = StoreId(r.get("store_id"));
         let id: String = r.get("id");
@@ -126,12 +153,18 @@ pub async fn expire(app: &App) -> anyhow::Result<()> {
         sqlx::query(
             "UPDATE orders SET status=CASE WHEN EXISTS(
                  SELECT 1 FROM payments WHERE store_id=orders.store_id AND order_id=orders.id)
+             OR EXISTS(
+                 SELECT 1 FROM stray_payments
+                 WHERE store_id=orders.store_id AND order_id=orders.id AND confirmed=1)
              THEN 'manual_review' ELSE 'expired' END WHERE store_id=? AND id=?",
         )
         .bind(&store.0)
-        .bind(id)
+        .bind(&id)
         .execute(&mut *tx)
         .await?;
+        // An expired order is still asked about for a while: the buyer may pay late.
+        crate::payroof::reconcile::schedule(&mut *tx, &store, &id, app.config.reconcile_days)
+            .await?;
     }
     tx.commit().await?;
     Ok(())

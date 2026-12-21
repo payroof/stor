@@ -118,15 +118,26 @@ pub async fn known(app: &App, store: &StoreId) -> anyhow::Result<Vec<Vec<Cell>>>
     Ok(rows)
 }
 
-/// Appends the grants waiting for each store's Access tab, a batch per store.
+/// Stores served per tick, and orders appended per store.
+const STORES: i64 = 20;
+const BATCH: i64 = 100;
+/// Seconds before a failed append is tried again, and before an order that can't be
+/// written at all (it is logged) is tried again.
+const RETRY: i64 = 300;
+const POISON_RETRY: i64 = 3600;
+
+/// Appends the grants waiting for each store's Access tab, a batch per store. A store whose
+/// tab can't be written, or an order that can't be turned into rows, delays only itself.
 pub async fn tick(app: &App) -> anyhow::Result<()> {
     let stores = sqlx::query(
-        "SELECT DISTINCT s.id,s.source_kind,s.source_id,s.access_tab FROM access_outbox a
-         JOIN stores s ON s.id=a.store_id
-         WHERE a.appended_at IS NULL AND a.next_attempt<=? AND s.status='active'
-           AND s.access_tab IS NOT NULL LIMIT 20",
+        "SELECT s.id,s.source_kind,s.source_id,s.access_tab FROM stores s
+         WHERE s.status='active' AND s.access_tab IS NOT NULL
+           AND EXISTS(SELECT 1 FROM access_outbox a
+                      WHERE a.store_id=s.id AND a.appended_at IS NULL AND a.next_attempt<=?)
+         LIMIT ?",
     )
     .bind(now())
+    .bind(STORES)
     .fetch_all(&app.db)
     .await?;
     for r in stores {
@@ -134,56 +145,77 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
         let Some(source) = app.source(r.get("source_kind")) else {
             continue;
         };
-        let orders: Vec<String> = sqlx::query_scalar(
-            "SELECT a.order_id FROM access_outbox a
-             JOIN orders o ON o.store_id=a.store_id AND o.id=a.order_id
-             WHERE a.store_id=? AND a.appended_at IS NULL AND a.next_attempt<=?
-             GROUP BY a.order_id ORDER BY MIN(o.created_at) LIMIT 100",
-        )
-        .bind(&store.0)
-        .bind(now())
-        .fetch_all(&app.db)
-        .await?;
-        let mut rows = Vec::new();
-        for order in &orders {
-            rows.extend(order_rows(app, &store, order, false).await?);
-        }
-        let change = Change::Append {
-            tab: r.get("access_tab"),
-            rows,
-        };
-        let id: String = r.get("source_id");
-        let appended = source
-            .apply(&id, std::slice::from_ref(&change))
-            .await
-            .is_ok();
-        // Recorded once the append is done, so only a read that began later counts it.
-        let query = if appended {
-            sqlx::query(
-                "UPDATE access_outbox SET appended_at=?
-                 WHERE store_id=? AND order_id IN (SELECT value FROM json_each(?)) AND appended_at IS NULL",
-            )
-            .bind(now())
-        } else {
+        let (id, tab): (String, i64) = (r.get("source_id"), r.get("access_tab"));
+        if let Err(error) = append(app, source, &store, &id, tab).await {
+            tracing::warn!(worker = "sync", operation = "access", %error, "access append pending");
             sqlx::query(
                 "UPDATE access_outbox SET next_attempt=?
-                 WHERE store_id=? AND order_id IN (SELECT value FROM json_each(?)) AND appended_at IS NULL",
+                 WHERE store_id=? AND appended_at IS NULL AND next_attempt<=?",
             )
-            .bind(now() + 300)
-        };
-        query
+            .bind(now() + RETRY)
             .bind(&store.0)
-            .bind(serde_json::to_string(&orders)?)
+            .bind(now())
             .execute(&app.db)
             .await?;
-        if !appended {
-            tracing::warn!(
-                worker = "sync",
-                operation = "access",
-                "access append pending"
-            );
         }
     }
+    Ok(())
+}
+
+/// One store's batch: the oldest orders waiting, appended in one change.
+async fn append(
+    app: &App,
+    source: &dyn super::Source,
+    store: &StoreId,
+    id: &str,
+    tab: i64,
+) -> anyhow::Result<()> {
+    let waiting: Vec<String> = sqlx::query_scalar(
+        "SELECT a.order_id FROM access_outbox a
+         JOIN orders o ON o.store_id=a.store_id AND o.id=a.order_id
+         WHERE a.store_id=? AND a.appended_at IS NULL AND a.next_attempt<=?
+         GROUP BY a.order_id ORDER BY MIN(o.created_at) LIMIT ?",
+    )
+    .bind(&store.0)
+    .bind(now())
+    .bind(BATCH)
+    .fetch_all(&app.db)
+    .await?;
+    let (mut rows, mut orders) = (Vec::new(), Vec::new());
+    for order in waiting {
+        match order_rows(app, store, &order, false).await {
+            Ok(own) => {
+                rows.extend(own);
+                orders.push(order);
+            }
+            Err(error) => {
+                tracing::error!(worker = "sync", operation = "access", %error, "order can't be written");
+                sqlx::query(
+                    "UPDATE access_outbox SET next_attempt=? WHERE store_id=? AND order_id=? AND appended_at IS NULL",
+                )
+                .bind(now() + POISON_RETRY)
+                .bind(&store.0)
+                .bind(&order)
+                .execute(&app.db)
+                .await?;
+            }
+        }
+    }
+    if orders.is_empty() {
+        return Ok(());
+    }
+    let change = Change::Append { tab, rows };
+    source.apply(id, std::slice::from_ref(&change)).await?;
+    // Recorded once the append is done, so only a read that began later counts it.
+    sqlx::query(
+        "UPDATE access_outbox SET appended_at=?
+         WHERE store_id=? AND order_id IN (SELECT value FROM json_each(?)) AND appended_at IS NULL",
+    )
+    .bind(now())
+    .bind(&store.0)
+    .bind(serde_json::to_string(&orders)?)
+    .execute(&app.db)
+    .await?;
     Ok(())
 }
 

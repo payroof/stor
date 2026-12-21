@@ -1,3 +1,4 @@
+//! Exact amounts: integers in a token's smallest unit, never floating point.
 use num_bigint::BigUint;
 pub fn atomic(s: &str) -> anyhow::Result<BigUint> {
     anyhow::ensure!(

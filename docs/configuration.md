@@ -18,11 +18,11 @@ every key and its default.
 | `sync_seconds` | How often each sheet is read (30-3600, default 120) |
 | `deactivate_after_days` | A sheet unreadable this long ends its store (default 7) |
 | `content_link_seconds` | How long the media links of gated content last (60-86400, default 3600). Links to public catalog images last until the end of the next UTC day, whatever this says |
-| `reconcile_days` | How long after its window ends an order is still asked about at the payment server, so a payment sent late (or whose webhook never came) still reaches it (1-90, default 7) |
+| `reconcile_days` | How long after its window ends an order is still asked about at the payment server, so a payment sent late (or whose webhook never came) still reaches it (1-90, default 7). An order that expired unpaid is forgotten 30 days after that |
 | `development` | Allows HTTP origins. Events may also go to HTTP, other ports and private addresses. **Never in production** |
 | `trusted_proxies` | CIDRs whose forwarding headers set the client IP |
 | `reserved_names`, `blocked_words` | Store names refused whole (brands, phishing bait) and words refused in any name (sexual content, abuse, hate, illegal trade, fraud). The example file lists the defaults. Stor's technical names (`www`, `api`, `mail`, `login`, ...) are always reserved |
-| `[limits]` | Body, rate, concurrency, stores per client per day, customers per store, and `media_per_minute` (media files per client per minute, default 600: a video is read in many range requests). See the example file for every key and default |
+| `[limits]` | Body, rate, concurrency, stores per client per day, customers per store, `media_per_minute` (media files per client per minute, default 600: a video is read in many range requests) and `webhook_per_minute` (signed webhooks per payment server address per minute, default 6000). See the example file for every key and default |
 
 ## Environment
 

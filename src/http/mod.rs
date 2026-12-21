@@ -1,3 +1,5 @@
+//! The HTTP interface: routes, and the guard every request passes (limits, origin checks,
+//! the customer cookie, body and time bounds, security headers).
 pub mod access;
 pub mod create;
 pub mod error;
@@ -145,7 +147,9 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
             crate::stores::management_host(&app, req.headers())?;
         }
         let is_media = path.starts_with("/media/");
-        let limit = if path.ends_with("altcha") {
+        let limit = if is_hook {
+            app.config.limits.webhook_per_minute
+        } else if path.ends_with("altcha") {
             app.config.limits.proof_per_minute
         } else if is_media {
             app.config.limits.media_per_minute

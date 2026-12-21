@@ -1,3 +1,4 @@
+//! Errors as the API answers them: a status and a stable lowercase code.
 use axum::{
     Json,
     http::StatusCode,

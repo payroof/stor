@@ -1,3 +1,5 @@
+//! Proof of work (ALTCHA) that guards store creation and checkout against abuse: a signed
+//! challenge, a solution that costs the client about a second, and a replay record.
 use crate::http::error::{Error, Result};
 use crate::{App, crypto::hash, time::now};
 use altcha::{CreateChallengeOptions, Payload, VerifySolutionOptions};

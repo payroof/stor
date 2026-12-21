@@ -13,6 +13,8 @@ use stortop::{App, State as StorState, stores::StoreId};
 use zeroize::Zeroizing;
 
 const ETH: &str = "eip155:1/slip44:60";
+/// Whom the fake server says transfers came from.
+const PAYER: &str = "0xfeed";
 
 /// What the fake payment server answers, and what it was asked.
 struct Fake {
@@ -67,7 +69,7 @@ async fn payroof() -> (String, Arc<Fake>) {
 /// What the server lists for the fixture's order: one transfer of `amount` (in ETH, to its
 /// address) in the `state`.
 fn transfer(id: &str, state: &str, amount: &str) -> Value {
-    json!({"transfer":id,"chain":"eip155:1","asset":ETH,"address":"0xabc",
+    json!({"transfer":id,"chain":"eip155:1","asset":ETH,"address":"0xabc","from":PAYER,
         "transaction":format!("tx-{id}"),"amount":amount,"state":state,
         "block":{"height":"1","hash":"hash"}})
 }
@@ -162,9 +164,12 @@ async fn hook_on(
         "evt-{}",
         SENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
-    let body = serde_json::to_vec(&json!({"id":id,"event":event,"project":"project","reference":"ref",
-        "chain":chain,"asset":asset,"address":"0xabc","transfer":transfer,
-        "transaction":format!("tx-{transfer}"),"amount":amount,"block":{"height":"1","hash":"hash"}}))
+    let body = serde_json::to_vec(
+        &json!({"id":id,"event":event,"project":"project","reference":"ref",
+        "chain":chain,"asset":asset,"address":"0xabc","from":PAYER,"transfer":transfer,
+        "transaction":format!("tx-{transfer}"),"amount":amount,
+        "block":{"height":"1","hash":"hash","time":"later"},"future":{"field":1}}),
+    )
     .unwrap();
     let now = stortop::time::now();
     let mut h = HeaderMap::new();
@@ -207,7 +212,7 @@ async fn count(app: &App, sql: &'static str) -> i64 {
 }
 /// Makes store `b`'s order due now, and keeps `a`'s from being asked.
 async fn poll_b_only(app: &App) {
-    sqlx::query("UPDATE orders SET checked_at=CASE WHEN store_id='b' THEN 0 ELSE ? END")
+    sqlx::query("UPDATE orders SET next_check=CASE WHEN store_id='b' THEN 0 ELSE ? END")
         .bind(stortop::time::now() + 1_000_000)
         .execute(&app.db)
         .await
@@ -266,7 +271,7 @@ async fn a_webhook_and_a_poll_reach_the_same_state_at_every_step() {
     );
     // A delivered order is no longer asked about.
     let asked = fake.calls();
-    sqlx::query("UPDATE orders SET checked_at=0")
+    sqlx::query("UPDATE orders SET next_check=0")
         .execute(&app.db)
         .await
         .unwrap();
@@ -279,11 +284,11 @@ async fn a_webhook_racing_a_poll_over_one_transfer_changes_nothing_twice() {
     let (origin, fake) = payroof().await;
     let app = fixture(&origin).await;
     fake.say(200, listing(&[transfer("t1", "confirmed", "10")]));
-    sqlx::query("UPDATE orders SET checked_at=0 WHERE store_id='a'")
+    sqlx::query("UPDATE orders SET next_check=0 WHERE store_id='a'")
         .execute(&app.db)
         .await
         .unwrap();
-    sqlx::query("UPDATE orders SET checked_at=? WHERE store_id='b'")
+    sqlx::query("UPDATE orders SET next_check=? WHERE store_id='b'")
         .bind(stortop::time::now() + 1_000_000)
         .execute(&app.db)
         .await
@@ -296,7 +301,7 @@ async fn a_webhook_racing_a_poll_over_one_transfer_changes_nothing_twice() {
     polled.unwrap();
     // Again, in both orders: the same transfer is the same row.
     hook(&app, "seen", "t1", ETH, "10").await.unwrap();
-    sqlx::query("UPDATE orders SET checked_at=0 WHERE store_id='a'")
+    sqlx::query("UPDATE orders SET next_check=0 WHERE store_id='a'")
         .execute(&app.db)
         .await
         .unwrap();
@@ -367,13 +372,27 @@ async fn an_orphaned_transfer_is_taken_back_unless_it_is_confirmed() {
     assert_eq!(status(&app, "b").await, "seen");
 }
 
-#[tokio::test]
-async fn a_transfer_of_another_token_or_network_leaves_the_order_to_the_merchant() {
-    let (origin, _fake) = payroof().await;
-    let app = fixture(&origin).await;
-    let hash = stortop::crypto::hash("customer");
-    let store = StoreId("a".into());
-    // A unit held for the order.
+/// What the seller is waiting to be told about stray payments: `transfer`s in the History outbox.
+async fn flagged(app: &App, store: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT transfer FROM history_outbox WHERE store_id=? AND status='stray_payment' ORDER BY transfer",
+    )
+    .bind(store)
+    .fetch_all(&app.db)
+    .await
+    .unwrap()
+}
+
+/// Every History row waiting for store `a`, as `status`, sorted.
+async fn history(app: &App) -> Vec<String> {
+    sqlx::query_scalar("SELECT status FROM history_outbox WHERE store_id='a' ORDER BY status")
+        .fetch_all(&app.db)
+        .await
+        .unwrap()
+}
+
+/// A unit of stock held for the order of store `a`.
+async fn with_a_held_unit(app: &App) {
     sqlx::query("INSERT INTO products(store_id,sku,title,description,payments_json,capacity,reserved,delivery_ciphertext,source_revision) VALUES('a','sku','Title','','[]',1,1,'unused',1)")
         .execute(&app.db)
         .await
@@ -382,7 +401,16 @@ async fn a_transfer_of_another_token_or_network_leaves_the_order_to_the_merchant
         .execute(&app.db)
         .await
         .unwrap();
-    // Seen only: recorded, and nothing changes. Taken back, it is gone.
+}
+
+#[tokio::test]
+async fn a_transfer_of_another_token_or_network_is_flagged_and_never_blocks_a_correct_payment() {
+    let (origin, _fake) = payroof().await;
+    let app = fixture(&origin).await;
+    let hash = stortop::crypto::hash("customer");
+    let store = StoreId("a".into());
+    with_a_held_unit(&app).await;
+    // Seen only: recorded, and nothing else happens. Taken back, it is gone.
     hook(&app, "seen", "w1", "eip155:1/slip44:1", "100")
         .await
         .unwrap();
@@ -395,57 +423,119 @@ async fn a_transfer_of_another_token_or_network_leaves_the_order_to_the_merchant
         .await,
         1
     );
+    assert!(flagged(&app, "a").await.is_empty());
     hook(&app, "orphaned", "w1", "eip155:1/slip44:1", "100")
         .await
         .unwrap();
     assert_eq!(count(&app, "SELECT COUNT(*) FROM stray_payments").await, 0);
-    // Confirmed, on another network (the same token).
+    // Confirmed, on another network (the same token): the seller is told, the order is not
+    // touched: still payable, its unit still held for the buyer.
     let base = ("eip155:8453", "eip155:8453/slip44:60");
+    hook_on(&app, "seen", "w2", base, "7").await.unwrap();
+    assert!(
+        flagged(&app, "a").await.is_empty(),
+        "not before it confirms"
+    );
     hook_on(&app, "confirmed", "w2", base, "7").await.unwrap();
-    assert_eq!(status(&app, "a").await, "manual_review");
-    // Its unit is back on sale, and the order waits in History, with an event for the seller.
-    assert_eq!(count(&app, "SELECT reserved FROM products").await, 0);
-    assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT state FROM allocations")
-            .fetch_one(&app.db)
-            .await
-            .unwrap(),
-        "released"
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT status FROM history_outbox WHERE store_id='a'")
-            .fetch_all(&app.db)
-            .await
-            .unwrap(),
-        ["manual_review"]
-    );
+    assert_eq!(status(&app, "a").await, "awaiting_payment");
+    assert_eq!(count(&app, "SELECT reserved FROM products").await, 1);
+    assert_eq!(flagged(&app, "a").await, ["w2"]);
+    assert!(flagged(&app, "b").await.is_empty());
+    assert_eq!(history(&app).await, ["stray_payment"]);
     // The buyer is shown what arrived, exactly, and that nothing was paid toward the order.
     let view = stortop::commerce::order::view(&app, &store, &hash, "order", "")
         .await
         .unwrap();
-    assert_eq!(view["status"], "manual_review");
+    assert_eq!(view["status"], "awaiting_payment");
     assert_eq!(view["paid"], "0");
+    assert_eq!(view["remaining"], "10");
     assert_eq!(
         view["stray"],
         json!([{"chain":"eip155:8453","asset":"eip155:8453/slip44:60","amount":"7","confirmed":true,"asset_display":null}])
     );
-    // A confirmed transfer can't be taken back.
+    // A confirmed transfer can't be taken back; reporting it again flags nothing twice.
     let refused = hook_on(&app, "orphaned", "w2", base, "7")
         .await
         .err()
         .unwrap();
     assert_eq!(refused.1, "invalid_event");
+    hook_on(&app, "confirmed", "w2", base, "7").await.unwrap();
     assert_eq!(count(&app, "SELECT COUNT(*) FROM stray_payments").await, 1);
-    // A full payment in the right token afterwards is recorded and never fulfils the order.
+    assert_eq!(flagged(&app, "a").await, ["w2"]);
+    // A second stray is flagged of its own.
+    hook(&app, "confirmed", "w3", "eip155:1/slip44:1", "3")
+        .await
+        .unwrap();
+    assert_eq!(flagged(&app, "a").await, ["w2", "w3"]);
+    // The buyer then pays correctly: the order is delivered, the strays stay for the seller.
     hook(&app, "confirmed", "t1", ETH, "10").await.unwrap();
-    assert_eq!(status(&app, "a").await, "manual_review");
+    assert_eq!(status(&app, "a").await, "delivered");
     assert_eq!(payments(&app, "a").await, ["t1:10:1"]);
-    assert_eq!(count(&app, "SELECT COUNT(*) FROM history_outbox").await, 1);
-    assert_eq!(count(&app, "SELECT sold FROM products").await, 0);
+    assert_eq!(count(&app, "SELECT sold FROM products").await, 1);
+    assert_eq!(count(&app, "SELECT reserved FROM products").await, 0);
+    assert_eq!(
+        history(&app).await,
+        ["delivered", "stray_payment", "stray_payment"]
+    );
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM stray_payments").await, 2);
 }
 
 #[tokio::test]
-async fn a_stray_transfer_to_a_delivered_order_is_recorded_and_changes_nothing() {
+async fn a_stray_payment_does_not_stop_a_partial_order_from_being_completed_after_review() {
+    let (origin, _fake) = payroof().await;
+    let app = fixture(&origin).await;
+    with_a_held_unit(&app).await;
+    // Wrong token first, then part of the right one: still payable, the parts add up.
+    hook(&app, "confirmed", "w1", "eip155:1/slip44:1", "100")
+        .await
+        .unwrap();
+    hook(&app, "confirmed", "t1", ETH, "4").await.unwrap();
+    assert_eq!(status(&app, "a").await, "partial");
+    // The window ends with the correct payment incomplete: review, as ever.
+    sqlx::query("UPDATE orders SET expires_at=0")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    stortop::commerce::inventory::expire(&app).await.unwrap();
+    assert_eq!(status(&app, "a").await, "manual_review");
+    assert_eq!(count(&app, "SELECT reserved FROM products").await, 0);
+    // The rest arrives late: delivered (the unit is still in stock), despite the stray.
+    hook(&app, "confirmed", "t2", ETH, "6").await.unwrap();
+    assert_eq!(status(&app, "a").await, "delivered");
+    assert_eq!(count(&app, "SELECT sold FROM products").await, 1);
+    assert_eq!(
+        history(&app).await,
+        ["delivered", "manual_review", "stray_payment"]
+    );
+}
+
+#[tokio::test]
+async fn an_order_that_expires_with_only_a_confirmed_stray_payment_goes_to_review() {
+    let (origin, _fake) = payroof().await;
+    let app = fixture(&origin).await;
+    with_a_held_unit(&app).await;
+    hook(&app, "confirmed", "w1", "eip155:1/slip44:1", "100")
+        .await
+        .unwrap();
+    // A stray that is only seen doesn't count: store b's order has one, and expires.
+    sqlx::query("INSERT INTO stray_payments(store_id,order_id,transfer,chain,asset,amount,transaction_id,confirmed) VALUES('b','order','s','eip155:1','x','1','tx',0)")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE orders SET expires_at=0")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    stortop::commerce::inventory::expire(&app).await.unwrap();
+    assert_eq!(status(&app, "a").await, "manual_review");
+    assert_eq!(status(&app, "b").await, "expired");
+    // Paid in full afterwards, it is delivered.
+    hook(&app, "confirmed", "t1", ETH, "10").await.unwrap();
+    assert_eq!(status(&app, "a").await, "delivered");
+}
+
+#[tokio::test]
+async fn a_stray_transfer_to_a_delivered_order_is_flagged_without_changing_it() {
     let (origin, _fake) = payroof().await;
     let app = fixture(&origin).await;
     hook(&app, "confirmed", "t1", ETH, "10").await.unwrap();
@@ -455,6 +545,7 @@ async fn a_stray_transfer_to_a_delivered_order_is_recorded_and_changes_nothing()
         .unwrap();
     assert_eq!(status(&app, "a").await, "delivered");
     assert_eq!(count(&app, "SELECT COUNT(*) FROM stray_payments").await, 1);
+    assert_eq!(flagged(&app, "a").await, ["w1"]);
 }
 
 #[tokio::test]
@@ -476,7 +567,7 @@ async fn a_stray_transfer_found_by_a_poll_reviews_an_expired_order_and_a_late_pa
         .unwrap();
     // a: the buyer paid the full amount late, and the poll finds it.
     fake.say(200, listing(&[transfer("t1", "confirmed", "10")]));
-    sqlx::query("UPDATE orders SET checked_at=CASE WHEN store_id='a' THEN 0 ELSE ? END")
+    sqlx::query("UPDATE orders SET next_check=CASE WHEN store_id='a' THEN 0 ELSE ? END")
         .bind(stortop::time::now() + 1_000_000)
         .execute(&app.db)
         .await
@@ -504,6 +595,7 @@ async fn a_stray_transfer_found_by_a_poll_reviews_an_expired_order_and_a_late_pa
         .await,
         1
     );
+    assert_eq!(flagged(&app, "b").await, ["w1"]);
 }
 
 #[tokio::test]
@@ -517,10 +609,8 @@ async fn a_list_is_applied_only_when_it_is_about_this_order() {
     wrong_reference["reference"] = json!("another");
     let mut wrong_address = good.clone();
     wrong_address["address"] = json!("0xdef");
-    let mut unknown_field = good.clone();
-    unknown_field["extra"] = json!(1);
-    let mut unknown_transfer_field = good.clone();
-    unknown_transfer_field["transfers"][0]["extra"] = json!(1);
+    let mut no_payer = good.clone();
+    no_payer["transfers"][0]["from"] = json!("a\u{7}b");
     let mut bad_amount = good.clone();
     bad_amount["transfers"][0]["amount"] = json!("04");
     let mut bad_state = good.clone();
@@ -535,8 +625,7 @@ async fn a_list_is_applied_only_when_it_is_about_this_order() {
         ("project", wrong_project),
         ("reference", wrong_reference),
         ("address", wrong_address),
-        ("field", unknown_field),
-        ("transfer field", unknown_transfer_field),
+        ("payer", no_payer),
         ("amount", bad_amount),
         ("state", bad_state),
         ("height", bad_height),
@@ -549,6 +638,31 @@ async fn a_list_is_applied_only_when_it_is_about_this_order() {
         assert_eq!(status(&app, "b").await, "awaiting_payment", "{name}");
         assert!(payments(&app, "b").await.is_empty(), "{name}");
     }
+    // What a newer server adds is ignored, not refused: a field of the list, of a
+    // transfer or of its block.
+    let mut newer = listing(&[transfer("t1", "seen", "4")]);
+    newer["extra"] = json!(1);
+    newer["transfers"][0]["extra"] = json!({"nested": [1]});
+    newer["transfers"][0]["block"]["time"] = json!("2026-12-21T00:00:00Z");
+    fake.say(200, newer);
+    poll_b_only(&app).await;
+    assert_eq!(
+        (status(&app, "b").await, payments(&app, "b").await),
+        ("partial".into(), vec!["t1:4:0".into()])
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, Option<String>>("SELECT payer FROM payments WHERE store_id='b'")
+            .fetch_one(&app.db)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(PAYER)
+    );
+    // The same order is the same again once the transfer is taken back.
+    fake.say(200, listing(&[transfer("t1", "orphaned", "4")]));
+    poll_b_only(&app).await;
+    assert_eq!(status(&app, "b").await, "awaiting_payment");
+    assert!(payments(&app, "b").await.is_empty());
     // Errors from the server are no list.
     for refusal in [401, 404, 500] {
         fake.say(refusal, json!({"error":"x"}));
@@ -584,7 +698,7 @@ async fn a_rate_limited_connection_is_left_alone_for_as_long_as_it_asks() {
         .await
         .unwrap();
     assert!(waits.iter().all(|w| (58..=60).contains(w)), "{waits:?}");
-    sqlx::query("UPDATE orders SET checked_at=0")
+    sqlx::query("UPDATE orders SET next_check=0")
         .execute(&app.db)
         .await
         .unwrap();
@@ -609,7 +723,7 @@ async fn a_rate_limited_connection_is_left_alone_for_as_long_as_it_asks() {
         .execute(&app.db)
         .await
         .unwrap();
-    sqlx::query("UPDATE orders SET checked_at=0")
+    sqlx::query("UPDATE orders SET next_check=0")
         .execute(&app.db)
         .await
         .unwrap();
@@ -628,19 +742,19 @@ async fn orders_are_asked_about_while_they_can_change_and_for_a_bounded_time_aft
     let now = stortop::time::now();
     let day = 86400;
     // b is out of the picture. a's order goes through its life.
-    sqlx::query("UPDATE orders SET checked_at=? WHERE store_id='b'")
+    sqlx::query("UPDATE orders SET next_check=? WHERE store_id='b'")
         .bind(now + day)
         .execute(&app.db)
         .await
         .unwrap();
-    let asked = |status: &'static str, expires: i64, checked: i64| {
+    let asked = |status: &'static str, expires: i64, due: i64| {
         let app = app.clone();
         let fake = fake.clone();
         async move {
-            sqlx::query("UPDATE orders SET status=?,expires_at=?,checked_at=? WHERE store_id='a'")
+            sqlx::query("UPDATE orders SET status=?,expires_at=?,next_check=? WHERE store_id='a'")
                 .bind(status)
                 .bind(expires)
-                .bind(checked)
+                .bind(due)
                 .execute(&app.db)
                 .await
                 .unwrap();
@@ -649,21 +763,54 @@ async fn orders_are_asked_about_while_they_can_change_and_for_a_bounded_time_aft
             fake.calls() - before
         }
     };
-    // Open orders: every minute.
+    let next_check = || async {
+        sqlx::query_scalar::<_, Option<i64>>("SELECT next_check FROM orders WHERE store_id='a'")
+            .fetch_one(&app.db)
+            .await
+            .unwrap()
+    };
+    // Open orders are asked when due, and again a minute after.
     for open in ["awaiting_payment", "partial", "seen"] {
-        assert_eq!(asked(open, now + 600, now - 61).await, 1, "{open}");
-        assert_eq!(asked(open, now + 600, now - 30).await, 0, "{open}");
+        assert_eq!(asked(open, now + 600, now - 1).await, 1, "{open}");
+        let next = next_check().await.unwrap();
+        assert!(
+            (now + 59..=now + 62).contains(&next),
+            "{open} {}",
+            next - now
+        );
+        assert_eq!(asked(open, now + 600, now + 30).await, 0, "{open}");
     }
     // Orders that can't change, or that never had an address, never.
     for settled in ["delivered", "late_payment", "failed"] {
         assert_eq!(asked(settled, now - 60, 0).await, 0, "{settled}");
     }
-    // Expired orders: every quarter hour, until the configured days after they expired.
+    // Expired orders: at half their age (at least a quarter hour, at most a day), until
+    // the configured days after they expired, and then never.
     for late in ["expired", "manual_review"] {
-        assert_eq!(asked(late, now - 3600, now - 901).await, 1, "{late}");
-        assert_eq!(asked(late, now - 3600, now - 600).await, 0, "{late}");
-        assert_eq!(asked(late, now - 6 * day, now - 901).await, 1, "{late}");
-        assert_eq!(asked(late, now - 8 * day, now - 901).await, 0, "{late}");
+        assert_eq!(asked(late, now - 3600, now - 1).await, 1, "{late}");
+        let wait = next_check().await.unwrap() - now;
+        assert!((1799..=1802).contains(&wait), "{late} an hour old: {wait}");
+        assert_eq!(asked(late, now - 3600, now + 300).await, 0, "{late}");
+        assert_eq!(asked(late, now - 6 * day, now - 1).await, 1, "{late}");
+        let wait = next_check().await.unwrap() - now;
+        assert!(
+            (86399..=86402).contains(&wait),
+            "{late} six days old: {wait}"
+        );
+        assert_eq!(asked(late, now - 600, now - 1).await, 1, "{late}");
+        let wait = next_check().await.unwrap() - now;
+        assert!(
+            (899..=902).contains(&wait),
+            "{late} ten minutes old: {wait}"
+        );
+        // Past the window the order is not asked, and an answer clears its schedule.
+        assert_eq!(asked(late, now - 8 * day, now - 1).await, 0, "{late}");
+        assert_eq!(asked(late, now - 7 * day + 5, now - 1).await, 1, "{late}");
+        assert!(
+            next_check().await.is_some(),
+            "{late} still inside the window"
+        );
+        assert_eq!(asked(late, now - 7 * day - 5, now - 1).await, 0, "{late}");
     }
     // An order without an address (not yet made) isn't asked.
     sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,items_json,delivery_ciphertext,created_at,expires_at) VALUES('b','bare',?,'conn','bare','awaiting_payment','eip155:1',?,'10','[]','unused',0,?)")
@@ -691,12 +838,12 @@ async fn orders_are_asked_about_while_they_can_change_and_for_a_bounded_time_aft
 }
 
 #[tokio::test]
-async fn a_tick_asks_about_a_bounded_number_of_orders_oldest_check_first() {
+async fn a_tick_asks_about_a_bounded_number_of_orders_of_a_connection_oldest_check_first() {
     let (origin, fake) = payroof().await;
     let app = fixture(&origin).await;
     fake.say(200, listing(&[]));
     for n in 0..80 {
-        sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,address,items_json,delivery_ciphertext,created_at,expires_at,checked_at) VALUES('a',?,?,'conn',?,'awaiting_payment','eip155:1',?,'10','0xabc','[]','unused',0,?,?)")
+        sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,address,items_json,delivery_ciphertext,created_at,expires_at,next_check) VALUES('a',?,?,'conn',?,'awaiting_payment','eip155:1',?,'10','0xabc','[]','unused',0,?,?)")
             .bind(format!("o{n}"))
             .bind(stortop::crypto::hash("customer"))
             .bind(format!("r{n}"))
@@ -707,9 +854,13 @@ async fn a_tick_asks_about_a_bounded_number_of_orders_oldest_check_first() {
             .await
             .unwrap();
     }
+    // The busy connection (81 orders) is asked about 60 of them, the oldest first, and the
+    // other store's single order is not held back by it.
     stortop::payroof::reconcile::tick(&app).await.unwrap();
-    assert_eq!(fake.calls(), 60);
-    // The ones asked about were marked, so the rest follow.
+    assert_eq!(fake.calls(), 60 + 1);
+    // The ones asked about were scheduled again, so the rest follow, and nothing is asked twice.
     stortop::payroof::reconcile::tick(&app).await.unwrap();
-    assert_eq!(fake.calls(), 60 + 22);
+    assert_eq!(fake.calls(), 60 + 1 + 21);
+    stortop::payroof::reconcile::tick(&app).await.unwrap();
+    assert_eq!(fake.calls(), 60 + 1 + 21);
 }

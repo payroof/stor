@@ -453,6 +453,8 @@ pub async fn sync(app: &App, store: &StoreId) -> anyhow::Result<()> {
             .await?;
             if ended {
                 tracing::warn!(worker = "sync", "store deactivated: source unreachable");
+                // Nothing more is sent for a store that ended.
+                crate::events::disable(app, store).await?;
             }
             return Err(error);
         }

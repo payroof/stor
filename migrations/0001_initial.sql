@@ -1,5 +1,10 @@
--- A store is one permanent mapping: subdomain = source (a Google Sheet). Everything the
--- merchant edits lives in the source; this database keeps only what checkout needs.
+-- Stor's database. A store is one permanent mapping: subdomain = source (a Google Sheet).
+-- Everything the merchant edits lives in the source; this database keeps only what
+-- checkout needs, so it stays small however long Stor runs.
+--
+-- Every query a worker or a request runs often is served by an index named here, and every
+-- table that grows with sales or visitors has a retention rule (see `src/retention.rs`).
+-- `tests/indexes.rs` asserts the plans of the hot ones.
 CREATE TABLE stores (
   id TEXT PRIMARY KEY,
   slug TEXT NOT NULL UNIQUE,
@@ -28,6 +33,9 @@ CREATE TABLE stores (
   -- neither, no event is queued.
   events_url TEXT,
   events_secret_ciphertext TEXT,
+  -- Not before when the store's events are tried again: a failing endpoint is left alone
+  -- for a while whatever its queue holds, and one store never delays another's.
+  events_after INTEGER NOT NULL DEFAULT 0,
   -- The last status written to the source, so an unchanged one is not written again.
   status_text TEXT,
   -- Since when the source can't be read; the store is deactivated after a while.
@@ -38,6 +46,7 @@ CREATE TABLE stores (
 );
 CREATE UNIQUE INDEX one_store_per_source ON stores(source_kind, source_id) WHERE status='active';
 CREATE INDEX store_sync ON stores(next_sync) WHERE status='active';
+CREATE INDEX store_events ON stores(events_after) WHERE status='active' AND events_url IS NOT NULL;
 CREATE TRIGGER immutable_store BEFORE UPDATE OF id,slug,source_kind,source_id ON stores
 BEGIN SELECT RAISE(ABORT,'immutable_store'); END;
 
@@ -78,6 +87,9 @@ CREATE TABLE customers (
   store_id TEXT NOT NULL REFERENCES stores(id),
   id_hash BLOB NOT NULL,
   created_at INTEGER NOT NULL,
+  -- When the customer last came back (refreshed once a day at most): a customer nobody
+  -- has seen for a while, with no order, is forgotten along with the bag.
+  seen_at INTEGER NOT NULL DEFAULT (unixepoch()),
   -- The access key the customer's bag buys for (from a seller's link, or the last one
   -- Stor issued them): its hash, and the key sealed to this customer.
   access_hash BLOB,
@@ -85,6 +97,7 @@ CREATE TABLE customers (
   PRIMARY KEY(store_id,id_hash),
   CHECK((access_hash IS NULL)=(access_ciphertext IS NULL))
 );
+CREATE INDEX customer_seen ON customers(seen_at);
 
 CREATE TABLE carts (
   store_id TEXT NOT NULL,
@@ -116,6 +129,9 @@ CREATE TABLE connections (
   status TEXT NOT NULL CHECK(status IN ('active','retired')),
   view_json TEXT NOT NULL,
   created_at INTEGER NOT NULL,
+  -- When `view_json` was read from the server: it is read again after a while, not at
+  -- every sync of every store.
+  viewed_at INTEGER NOT NULL DEFAULT 0,
   -- Until when the server asked not to be polled (a 429): no order of this connection is
   -- reconciled before it.
   poll_after INTEGER NOT NULL DEFAULT 0,
@@ -146,16 +162,28 @@ CREATE TABLE orders (
   answers_ciphertext TEXT,
   -- The codes taken from the products' pools when the payment confirmed, sealed.
   codes_ciphertext TEXT,
-  -- When the payment server was last asked what the order's address received. Changes
-  -- with every poll, so it is not among the immutable columns.
-  checked_at INTEGER NOT NULL DEFAULT 0,
+  -- When the payment server is next asked what the order's address received (see
+  -- `src/payroof/reconcile.rs`): NULL when there is nothing left to ask, which keeps the
+  -- order out of `order_due`. Changes with every poll, so it is not among the immutable
+  -- columns. An order is made without one (`creating`), and gets one when it has an address.
+  next_check INTEGER DEFAULT 0,
   PRIMARY KEY(store_id,id),
   CHECK((access_hash IS NULL)=(access_ciphertext IS NULL)),
   UNIQUE(store_id,connection_id,reference),
   FOREIGN KEY(store_id,customer_hash) REFERENCES customers(store_id,id_hash),
   FOREIGN KEY(store_id,connection_id) REFERENCES connections(store_id,id)
 );
-CREATE INDEX order_reconcile ON orders(checked_at) WHERE status IN ('awaiting_payment','partial','seen','expired','manual_review');
+-- What each worker or request looks orders up by.
+CREATE INDEX order_due ON orders(store_id,connection_id,next_check) WHERE next_check IS NOT NULL;
+CREATE INDEX order_window ON orders(expires_at) WHERE status IN ('creating','awaiting_payment','partial','seen');
+CREATE INDEX order_mapping ON orders(created_at) WHERE status='creating';
+CREATE INDEX order_dead ON orders(expires_at) WHERE status IN ('expired','failed');
+CREATE INDEX order_customer ON orders(store_id,customer_hash);
+CREATE INDEX order_access ON orders(store_id,access_hash) WHERE access_hash IS NOT NULL;
+-- An order that can't change any more is no longer asked about.
+CREATE TRIGGER order_settled AFTER UPDATE OF status ON orders
+WHEN NEW.status IN ('delivered','late_payment','failed')
+BEGIN UPDATE orders SET next_check=NULL WHERE store_id=NEW.store_id AND id=NEW.id; END;
 CREATE TRIGGER immutable_order BEFORE UPDATE OF store_id,id,customer_hash,connection_id,reference,chain,asset,expected_amount,items_json,delivery_ciphertext,access_hash,access_ciphertext,answers_ciphertext ON orders
 BEGIN SELECT RAISE(ABORT,'immutable_order'); END;
 CREATE TRIGGER immutable_codes BEFORE UPDATE OF codes_ciphertext ON orders
@@ -170,14 +198,17 @@ CREATE TABLE payments (
   order_id TEXT NOT NULL,
   transfer TEXT NOT NULL,
   amount TEXT NOT NULL,
+  -- The payer's address, when the payment server says whom the transfer came from.
+  payer TEXT,
   confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1)),
   PRIMARY KEY(store_id,order_id,transfer),
   FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
 );
 
 -- What reached an order's address in another token or on another network than the order
--- asked for. It counts toward nothing: once one is confirmed the order waits for the
--- merchant (`manual_review`). Kept apart from `payments` so no total can add it up.
+-- asked for. It counts toward nothing and never blocks the order: a correct payment still
+-- pays it. Once one is confirmed the seller is told (History row and `order.stray_payment`
+-- event, see the triggers below) to refund it. Kept apart from `payments` so no total can add it up.
 CREATE TABLE stray_payments (
   store_id TEXT NOT NULL,
   order_id TEXT NOT NULL,
@@ -185,6 +216,9 @@ CREATE TABLE stray_payments (
   chain TEXT NOT NULL,
   asset TEXT NOT NULL,
   amount TEXT NOT NULL,
+  -- The transaction that carried it, for the seller's refund.
+  transaction_id TEXT NOT NULL,
+  payer TEXT,
   confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1)),
   PRIMARY KEY(store_id,order_id,transfer),
   FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
@@ -207,6 +241,8 @@ CREATE TABLE allocations (
   CHECK(quantity>0 OR codes>0)
 );
 
+-- Webhooks taken in, to answer a repeat without doing anything twice. Applying a transfer
+-- is idempotent anyway, so a row is forgotten once the server has stopped retrying.
 CREATE TABLE received_events (
   store_id TEXT NOT NULL,
   connection_id TEXT NOT NULL,
@@ -216,48 +252,79 @@ CREATE TABLE received_events (
   PRIMARY KEY(store_id,connection_id,id),
   FOREIGN KEY(store_id,connection_id) REFERENCES connections(store_id,id)
 );
+CREATE INDEX received_age ON received_events(received_at);
 
 -- Orders waiting to be appended to the source's History tab, one row for each status
--- worth a line there: paid, paid late, or waiting for the merchant.
+-- worth a line there: paid, paid late, or waiting for the merchant; and one for each
+-- confirmed stray payment (`transfer` names it, empty for the statuses).
 CREATE TABLE history_outbox (
   store_id TEXT NOT NULL,
   order_id TEXT NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('delivered','late_payment','manual_review')),
+  status TEXT NOT NULL CHECK(status IN ('delivered','late_payment','manual_review','stray_payment')),
+  transfer TEXT NOT NULL DEFAULT '',
   next_attempt INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY(store_id,order_id,status),
+  PRIMARY KEY(store_id,order_id,status,transfer),
   FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
 );
+CREATE INDEX history_due ON history_outbox(store_id,next_attempt);
 CREATE TRIGGER history_order_status AFTER UPDATE OF status ON orders
 WHEN NEW.status IN ('delivered','late_payment','manual_review') AND NEW.status<>OLD.status
 BEGIN
   INSERT INTO history_outbox(store_id,order_id,status) VALUES(NEW.store_id,NEW.id,NEW.status) ON CONFLICT DO NOTHING;
 END;
+-- A stray payment is flagged once, when it confirms (a transfer that is only seen can still be taken back).
+CREATE TRIGGER history_stray_new AFTER INSERT ON stray_payments WHEN NEW.confirmed=1
+BEGIN
+  INSERT INTO history_outbox(store_id,order_id,status,transfer) VALUES(NEW.store_id,NEW.order_id,'stray_payment',NEW.transfer) ON CONFLICT DO NOTHING;
+END;
+CREATE TRIGGER history_stray_confirmed AFTER UPDATE OF confirmed ON stray_payments WHEN NEW.confirmed=1 AND OLD.confirmed=0
+BEGIN
+  INSERT INTO history_outbox(store_id,order_id,status,transfer) VALUES(NEW.store_id,NEW.order_id,'stray_payment',NEW.transfer) ON CONFLICT DO NOTHING;
+END;
 
 -- What the store's own systems are told, in the order it happened: queued with the status
 -- change, and only for a store that has an events URL then. The payload is made when it is
 -- sent, from the order. A row that can't be delivered within a day, or can't be read, is
--- kept as `failed`.
+-- kept as `failed` for a while, then forgotten. When to try again is the store's
+-- (`stores.events_after`), not each row's: one failing endpoint costs one attempt a
+-- backoff, however long its queue.
 CREATE TABLE event_outbox (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE DEFAULT ('evt_'||lower(hex(randomblob(16)))),
   store_id TEXT NOT NULL,
   order_id TEXT NOT NULL,
-  type TEXT NOT NULL CHECK(type IN ('order.paid','order.late_payment','order.manual_review')),
+  type TEXT NOT NULL CHECK(type IN ('order.paid','order.late_payment','order.manual_review','order.stray_payment')),
+  -- The stray payment an `order.stray_payment` is about, empty for the others.
+  transfer TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
   attempts INTEGER NOT NULL DEFAULT 0,
-  next_attempt INTEGER NOT NULL DEFAULT 0,
   -- The HTTP status of the last attempt (NULL: none, or no answer).
   last_status INTEGER,
   failed_at INTEGER,
-  UNIQUE(store_id,order_id,type),
+  UNIQUE(store_id,order_id,type,transfer),
   FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
 );
-CREATE INDEX event_due ON event_outbox(next_attempt) WHERE failed_at IS NULL;
+CREATE INDEX event_queue ON event_outbox(store_id,seq) WHERE failed_at IS NULL;
+CREATE INDEX event_failed ON event_outbox(failed_at) WHERE failed_at IS NOT NULL;
 CREATE TRIGGER event_order_status AFTER UPDATE OF status ON orders
 WHEN NEW.status IN ('delivered','late_payment','manual_review') AND NEW.status<>OLD.status
 BEGIN
   INSERT INTO event_outbox(store_id,order_id,type)
   SELECT NEW.store_id,NEW.id,CASE NEW.status WHEN 'delivered' THEN 'order.paid' ELSE 'order.'||NEW.status END
+  FROM stores WHERE id=NEW.store_id AND events_url IS NOT NULL
+  ON CONFLICT DO NOTHING;
+END;
+CREATE TRIGGER event_stray_new AFTER INSERT ON stray_payments WHEN NEW.confirmed=1
+BEGIN
+  INSERT INTO event_outbox(store_id,order_id,type,transfer)
+  SELECT NEW.store_id,NEW.order_id,'order.stray_payment',NEW.transfer
+  FROM stores WHERE id=NEW.store_id AND events_url IS NOT NULL
+  ON CONFLICT DO NOTHING;
+END;
+CREATE TRIGGER event_stray_confirmed AFTER UPDATE OF confirmed ON stray_payments WHEN NEW.confirmed=1 AND OLD.confirmed=0
+BEGIN
+  INSERT INTO event_outbox(store_id,order_id,type,transfer)
+  SELECT NEW.store_id,NEW.order_id,'order.stray_payment',NEW.transfer
   FROM stores WHERE id=NEW.store_id AND events_url IS NOT NULL
   ON CONFLICT DO NOTHING;
 END;
@@ -296,6 +363,7 @@ CREATE TABLE access_outbox (
   CHECK(ends_at IS NULL OR ends_at>starts_at)
 );
 CREATE INDEX access_outbox_key ON access_outbox(store_id,key_hash,sku);
+CREATE INDEX access_outbox_due ON access_outbox(store_id,next_attempt) WHERE appended_at IS NULL;
 
 -- Every grant in effect: the tab as last read, and what paid orders granted since.
 CREATE VIEW access_effective AS
@@ -327,7 +395,8 @@ CREATE TABLE codes (
   order_id TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(store_id,hash)
 );
-CREATE INDEX code_sku ON codes(store_id,sku,row);
+-- Covers both the free codes in the order they go out and their count.
+CREATE INDEX code_sku ON codes(store_id,sku,order_id,row);
 
 -- Codes assigned to paid orders, to be written into the tab's Order cell. Until a read
 -- that began after the write (see stores.codes_read_at) has seen it, the code stays taken
@@ -343,6 +412,7 @@ CREATE TABLE code_outbox (
   FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
 );
 CREATE INDEX code_outbox_order ON code_outbox(store_id,order_id);
+CREATE INDEX code_outbox_due ON code_outbox(store_id,next_attempt) WHERE written_at IS NULL;
 
 -- The free codes of each product that has any, used or not: those the tab lists with no
 -- order, less the ones Stor assigned that the tab doesn't show yet, and less the ones held
@@ -398,6 +468,19 @@ CREATE TABLE content_requirements (
   FOREIGN KEY(store_id,item_id) REFERENCES content(store_id,id) ON DELETE CASCADE
 );
 
-CREATE TABLE altcha_replay (fingerprint BLOB PRIMARY KEY, purpose TEXT NOT NULL, expires_at INTEGER NOT NULL);
-CREATE TABLE rate_limits (identity BLOB NOT NULL, bucket TEXT NOT NULL, window INTEGER NOT NULL, count INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(identity,bucket,window));
+-- Anti-abuse records, forgotten once they expire.
+CREATE TABLE altcha_replay (
+  fingerprint BLOB PRIMARY KEY,
+  purpose TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX altcha_expiry ON altcha_replay(expires_at);
+CREATE TABLE rate_limits (
+  identity BLOB NOT NULL,
+  bucket TEXT NOT NULL,
+  window INTEGER NOT NULL,
+  count INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY(identity,bucket,window)
+);
 CREATE INDEX rate_limit_expiry ON rate_limits(expires_at);

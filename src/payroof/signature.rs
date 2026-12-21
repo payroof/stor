@@ -1,3 +1,4 @@
+//! Webhook secrets and signatures, as Payroof signs them (and Stor signs its own events).
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;

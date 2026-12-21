@@ -669,7 +669,9 @@ export function orderAssets(order) {
 }
 // What a buyer is told when what reached the order's address isn't what it asked for (the
 // wrong token, or the right one on another network): each confirmed transfer, exactly, in
-// its own token and network, and that the seller sorts it out. Null when none is confirmed.
+// its own token and network, and that the seller sorts it out. An order that can still be
+// paid is told it still needs its own payment; one that can't is told not to pay again.
+// Null when none is confirmed.
 export function strayNotice(order) {
   const arrived = (order.stray || [])
     .filter((transfer) => transfer.confirmed)
@@ -681,7 +683,11 @@ export function strayNotice(order) {
   if (!arrived.length) return null;
   const assets = orderAssets(order);
   const asked = assetInfo(order.asset, assets).network || chainOf(order.asset);
-  return `${arrived.join(" and ")} arrived, not the ${price(order, assets)} on ${asked} this order asked for. The seller will sort it out with you. Don't pay again.`;
+  return `${arrived.join(" and ")} arrived, not the ${price(order, assets)} on ${asked} this order asked for. The seller will sort it out with you. ${
+    ["awaiting_payment", "partial"].includes(order.status)
+      ? "This order still needs its own payment."
+      : "Don't pay again."
+  }`;
 }
 export function canonicalOrders(value) {
   if (!Array.isArray(value)) return [];

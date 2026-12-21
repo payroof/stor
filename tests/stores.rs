@@ -3427,13 +3427,14 @@ async fn a_paid_order_is_sent_to_the_sellers_endpoint_signed_and_as_bought() {
     assert_eq!(
         order["payment"],
         json!({"chain":"eip155:1","asset":USDC,"token":"USDC","amount":"7",
-               "amount_atomic":"7000000","transaction":"0xtx"})
+               "amount_atomic":"7000000","transaction":"0xtx","payers":[]})
     );
     assert_eq!(order["access_key"], key_issued);
     assert!(!raw.contains("Door code") && !raw.contains("Welcome") && !raw.contains("delivery"));
 
-    // A payment of another token leaves an order to review: told too, with no key and no
-    // transaction, and it has its History row.
+    // A payment of another token is told too, as a stray payment to refund: with no key,
+    // the order as it is (still waiting for its own payment) and what arrived in its own
+    // token. It has its History row.
     put("ticket", json!({"quantity": 1, "answers": ["Hopper"]})).await;
     let (_, third) = buyer.checkout(&app, &shop).await;
     report(
@@ -3445,16 +3446,21 @@ async fn a_paid_order_is_sent_to_the_sellers_endpoint_signed_and_as_bought() {
     )
     .await;
     let view = order_view(&app, &buyer, &third).await;
-    assert_eq!(view["status"], "manual_review");
+    assert_eq!(view["status"], "awaiting_payment");
     assert_eq!(view["stray"][0]["amount"], "5");
     stortop::events::tick(&app).await.unwrap();
     assert_eq!(endpoint.hits(), 2);
-    let review = endpoint.body(1);
-    assert_eq!(review["type"], "order.manual_review");
-    assert_eq!(review["order"]["status"], "manual_review");
-    assert_eq!(review["order"]["id"], third["id"]);
-    assert_eq!(review["order"]["access_key"], Value::Null);
-    assert_eq!(review["order"]["payment"]["transaction"], Value::Null);
+    let stray = endpoint.body(1);
+    assert_eq!(stray["type"], "order.stray_payment");
+    assert_eq!(stray["order"]["status"], "awaiting_payment");
+    assert_eq!(stray["order"]["id"], third["id"]);
+    assert_eq!(stray["order"]["access_key"], Value::Null);
+    assert_eq!(stray["order"]["payment"]["transaction"], Value::Null);
+    assert_eq!(
+        stray["order"]["stray_payment"],
+        json!({"chain":"eip155:1","asset":"eip155:1/slip44:60","token":"ETH",
+               "amount":"0.000000000000000005","amount_atomic":"5","transaction":"0xtx","payer":null})
+    );
     stortop::source::history::tick(&app).await.unwrap();
     let history = memory.tab("sheet", "History").rows;
     let row = history
@@ -3462,8 +3468,28 @@ async fn a_paid_order_is_sent_to_the_sellers_endpoint_signed_and_as_bought() {
         .find(|r| r[1] == third["id"].as_str().unwrap())
         .unwrap();
     assert_eq!(
-        (row[8].as_str(), row[10].as_str()),
-        ("manual review", "Name on the ticket: Hopper")
+        (row[8].as_str(), row[9].as_str(), row[10].as_str()),
+        ("stray payment", "0xtx", "")
+    );
+    // The buyer then pays correctly: delivered, and told as any paid order.
+    confirm(&app, &shop, &third).await;
+    let delivered = order_view(&app, &buyer, &third).await;
+    assert_eq!(delivered["status"], "delivered");
+    stortop::events::tick(&app).await.unwrap();
+    assert_eq!(endpoint.hits(), 3);
+    assert_eq!(endpoint.body(2)["type"], "order.paid");
+    stortop::source::history::tick(&app).await.unwrap();
+    let statuses: Vec<String> = memory
+        .tab("sheet", "History")
+        .rows
+        .iter()
+        .filter(|r| r[1] == third["id"].as_str().unwrap())
+        .map(|r| r[8].to_string())
+        .collect();
+    assert_eq!(statuses.len(), 2, "{statuses:?}");
+    assert!(
+        statuses.contains(&"delivered".to_string())
+            && statuses.contains(&"stray payment".to_string())
     );
 }
 
@@ -3643,7 +3669,8 @@ async fn an_event_is_retried_with_growing_delays_and_given_up_on_after_a_day() {
     set_status(&app, &shop, "ord_1", "delivered").await;
     let state = || async {
         sqlx::query_as::<_, (i64, Option<i64>, i64, Option<i64>)>(
-            "SELECT attempts,last_status,next_attempt,failed_at FROM event_outbox",
+            "SELECT attempts,last_status,(SELECT events_after FROM stores WHERE id='shop'),failed_at
+             FROM event_outbox",
         )
         .fetch_one(&app.db)
         .await
@@ -3664,7 +3691,7 @@ async fn an_event_is_retried_with_growing_delays_and_given_up_on_after_a_day() {
         // Not again before its time.
         stortop::events::tick(&app).await.unwrap();
         assert_eq!(endpoint.hits(), n as usize);
-        sqlx::query("UPDATE event_outbox SET next_attempt=0")
+        sqlx::query("UPDATE stores SET events_after=0")
             .execute(&app.db)
             .await
             .unwrap();
@@ -3691,7 +3718,7 @@ async fn an_event_is_retried_with_growing_delays_and_given_up_on_after_a_day() {
     assert_eq!(state().await.1, Some(302));
     // The endpoint recovers: delivered, and gone from the queue.
     endpoint.answer(204);
-    sqlx::query("UPDATE event_outbox SET next_attempt=0")
+    sqlx::query("UPDATE stores SET events_after=0")
         .execute(&app.db)
         .await
         .unwrap();
@@ -3705,7 +3732,11 @@ async fn an_event_is_retried_with_growing_delays_and_given_up_on_after_a_day() {
     endpoint.answer(503);
     stortop::events::tick(&app).await.unwrap();
     assert_eq!(endpoint.hits(), hits + 1);
-    sqlx::query("UPDATE event_outbox SET next_attempt=0,created_at=?")
+    sqlx::query("UPDATE stores SET events_after=0")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE event_outbox SET created_at=?")
         .bind(now - 86_400)
         .execute(&app.db)
         .await
@@ -3724,7 +3755,7 @@ async fn an_event_is_retried_with_growing_delays_and_given_up_on_after_a_day() {
         .execute(&app.db)
         .await
         .unwrap();
-    stortop::events::tick(&app).await.unwrap();
+    assert_eq!(stortop::events::prune(&app).await.unwrap(), 1);
     assert_eq!(count(&app, "SELECT COUNT(*) FROM event_outbox").await, 0);
 }
 
@@ -3762,7 +3793,7 @@ async fn one_stores_endpoint_failing_stops_only_its_own_events() {
 
     // An event that can't be read is marked failed and blocks no one behind it.
     down.answer(200);
-    sqlx::query("UPDATE event_outbox SET next_attempt=0")
+    sqlx::query("UPDATE stores SET events_after=0")
         .execute(&app.db)
         .await
         .unwrap();
@@ -3774,12 +3805,10 @@ async fn one_stores_endpoint_failing_stops_only_its_own_events() {
         .await
         .unwrap();
     set_status(&app, &first, "ord_bad", "delivered").await;
-    sqlx::query(
-        "UPDATE event_outbox SET next_attempt=0,created_at=created_at-1 WHERE order_id!='ord_bad'",
-    )
-    .execute(&app.db)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE event_outbox SET created_at=created_at-1 WHERE order_id!='ord_bad'")
+        .execute(&app.db)
+        .await
+        .unwrap();
     let before = down.hits();
     stortop::events::tick(&app).await.unwrap();
     assert_eq!(down.hits(), before + 2, "the two readable events went out");
@@ -3856,4 +3885,86 @@ async fn events_never_reach_a_private_address_outside_development() {
     set_status(&dev, &shop, "ord_1", "delivered").await;
     stortop::events::tick(&dev).await.unwrap();
     assert_eq!(endpoint.hits(), 1);
+}
+
+#[tokio::test]
+async fn a_failing_endpoint_with_a_long_queue_costs_one_attempt_a_backoff_and_starves_no_one() {
+    let (api, _) = payment_server().await;
+    let (app, _) = stor(&api).await;
+    let (down, up) = (Receiver::new(500).await, Receiver::new(200).await);
+    let big = direct_store(&app, "big", Some(&down.url)).await;
+    let small = direct_store(&app, "small", Some(&up.url)).await;
+    for n in 0..40 {
+        let order = format!("ord_{n}");
+        direct_order(&app, &big, &order, GUIDES).await;
+        set_status(&app, &big, &order, "delivered").await;
+    }
+    direct_order(&app, &small, "ord_1", GUIDES).await;
+    set_status(&app, &small, "ord_1", "delivered").await;
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM event_outbox").await, 41);
+    // Many ticks: the other store is served at once, the failing one is tried once and
+    // then left alone, whatever it has waiting.
+    for _ in 0..5 {
+        stortop::events::tick(&app).await.unwrap();
+    }
+    assert_eq!((down.hits(), up.hits()), (1, 1));
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM event_outbox WHERE store_id='big'"
+        )
+        .await,
+        40
+    );
+    // Once it recovers, its queue drains in order, a few a tick.
+    down.answer(200);
+    sqlx::query("UPDATE stores SET events_after=0")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    stortop::events::tick(&app).await.unwrap();
+    assert_eq!(down.hits(), 1 + 10);
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM event_outbox WHERE store_id='big'"
+        )
+        .await,
+        30
+    );
+    for _ in 0..3 {
+        stortop::events::tick(&app).await.unwrap();
+    }
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM event_outbox").await, 0);
+    assert_eq!(down.body(1)["order"]["id"], "ord_0", "oldest first");
+}
+
+#[tokio::test]
+async fn an_event_names_who_paid_when_the_payment_server_said() {
+    let (api, _) = payment_server().await;
+    let (app, _) = stor(&api).await;
+    let endpoint = Receiver::new(200).await;
+    let shop = direct_store(&app, "shop", Some(&endpoint.url)).await;
+    direct_order(&app, &shop, "ord_1", GUIDES).await;
+    for (transfer, payer, confirmed) in [
+        ("t1", Some("0xfeed"), 1),
+        ("t2", Some("0xfeed"), 1),
+        ("t3", Some("0xbeef"), 1),
+        ("t4", Some("0xseen"), 0),
+        ("t5", None, 1),
+    ] {
+        sqlx::query("INSERT INTO payments(store_id,order_id,transfer,amount,payer,confirmed) VALUES('shop','ord_1',?,'1',?,?)")
+            .bind(transfer)
+            .bind(payer)
+            .bind(confirmed)
+            .execute(&app.db)
+            .await
+            .unwrap();
+    }
+    set_status(&app, &shop, "ord_1", "delivered").await;
+    stortop::events::tick(&app).await.unwrap();
+    assert_eq!(
+        endpoint.body(0)["order"]["payment"]["payers"],
+        json!(["0xfeed", "0xbeef"])
+    );
 }

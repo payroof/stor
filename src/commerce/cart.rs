@@ -1,3 +1,4 @@
+//! The bag: what a customer is buying, grouped into the payments it takes.
 use super::{
     ask::{self, Question},
     codes,

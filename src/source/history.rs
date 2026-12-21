@@ -1,6 +1,7 @@
 //! The History tab: one row per product line of every paid order, appended once the
-//! payment confirms, and again when an order is left for the merchant to review. Stor
-//! never rewrites a row there.
+//! payment confirms, again when an order is left for the merchant to review, and one row
+//! for each confirmed stray payment (another token or network) to refund. Stor never
+//! rewrites a row there.
 use super::{
     Change,
     sheet::{Cell, text},
@@ -9,14 +10,27 @@ use crate::{App, stores::StoreId, time::now};
 use serde_json::Value;
 use sqlx::Row;
 
-/// Appends the paid orders waiting for each store's History tab, a batch per store.
+/// Stores served per tick, and orders appended per store: what a sync pass may spend on
+/// History however much is waiting.
+const STORES: i64 = 20;
+const BATCH: i64 = 100;
+/// Seconds before a failed append is tried again, and before an order that can't be
+/// written at all (it is logged) is tried again.
+const RETRY: i64 = 300;
+const POISON_RETRY: i64 = 3600;
+
+/// Appends the paid orders waiting for each store's History tab, a batch per store. A store
+/// whose tab can't be written, or an order that can't be turned into rows, delays only
+/// itself.
 pub async fn tick(app: &App) -> anyhow::Result<()> {
     let stores = sqlx::query(
-        "SELECT DISTINCT s.id,s.source_kind,s.source_id,s.history_tab FROM history_outbox h
-         JOIN stores s ON s.id=h.store_id
-         WHERE h.next_attempt<=? AND s.status='active' AND s.history_tab IS NOT NULL LIMIT 20",
+        "SELECT s.id,s.source_kind,s.source_id,s.history_tab FROM stores s
+         WHERE s.status='active' AND s.history_tab IS NOT NULL
+           AND EXISTS(SELECT 1 FROM history_outbox h WHERE h.store_id=s.id AND h.next_attempt<=?)
+         LIMIT ?",
     )
     .bind(now())
+    .bind(STORES)
     .fetch_all(&app.db)
     .await?;
     for r in stores {
@@ -24,59 +38,87 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
         let Some(source) = app.source(r.get("source_kind")) else {
             continue;
         };
-        let orders = sqlx::query(
-            "SELECT h.order_id,h.status FROM history_outbox h
-             JOIN orders o ON o.store_id=h.store_id AND o.id=h.order_id
-             WHERE h.store_id=? AND h.next_attempt<=? ORDER BY o.created_at,h.rowid LIMIT 100",
-        )
-        .bind(&store.0)
-        .bind(now())
-        .fetch_all(&app.db)
-        .await?;
-        let mut rows = Vec::new();
-        for o in &orders {
-            rows.extend(lines(app, &store, o.get("order_id"), o.get("status")).await?);
-        }
-        let change = Change::Append {
-            tab: r.get("history_tab"),
-            rows,
-        };
-        let id: String = r.get("source_id");
-        let appended = source
-            .apply(&id, std::slice::from_ref(&change))
-            .await
-            .is_ok();
-        for o in &orders {
-            let query = if appended {
-                sqlx::query(
-                    "DELETE FROM history_outbox WHERE store_id=? AND order_id=? AND status=?",
-                )
-            } else {
-                sqlx::query(
-                    "UPDATE history_outbox SET next_attempt=? WHERE store_id=? AND order_id=? AND status=?",
-                )
-                .bind(now() + 300)
-            };
-            query
-                .bind(&store.0)
-                .bind(o.get::<String, _>("order_id"))
-                .bind(o.get::<String, _>("status"))
-                .execute(&app.db)
-                .await?;
-        }
-        if !appended {
-            tracing::warn!(
-                worker = "sync",
-                operation = "history",
-                "history append pending"
-            );
+        let (id, tab): (String, i64) = (r.get("source_id"), r.get("history_tab"));
+        if let Err(error) = append(app, source, &store, &id, tab).await {
+            tracing::warn!(worker = "sync", operation = "history", %error, "history append pending");
+            sqlx::query(
+                "UPDATE history_outbox SET next_attempt=? WHERE store_id=? AND next_attempt<=?",
+            )
+            .bind(now() + RETRY)
+            .bind(&store.0)
+            .bind(now())
+            .execute(&app.db)
+            .await?;
         }
     }
     Ok(())
 }
 
+/// One store's batch: the oldest orders waiting, appended in one change.
+async fn append(
+    app: &App,
+    source: &dyn super::Source,
+    store: &StoreId,
+    id: &str,
+    tab: i64,
+) -> anyhow::Result<()> {
+    let orders = sqlx::query(
+        "SELECT h.order_id,h.status,h.transfer FROM history_outbox h
+         JOIN orders o ON o.store_id=h.store_id AND o.id=h.order_id
+         WHERE h.store_id=? AND h.next_attempt<=? ORDER BY o.created_at,h.rowid LIMIT ?",
+    )
+    .bind(&store.0)
+    .bind(now())
+    .bind(BATCH)
+    .fetch_all(&app.db)
+    .await?;
+    let (mut rows, mut written) = (Vec::new(), Vec::new());
+    for o in &orders {
+        let (order, status, transfer): (String, String, String) =
+            (o.get("order_id"), o.get("status"), o.get("transfer"));
+        match lines(app, store, &order, &status, &transfer).await {
+            Ok(lines) => {
+                rows.extend(lines);
+                written.push((order, status, transfer));
+            }
+            Err(error) => {
+                tracing::error!(worker = "sync", operation = "history", %error, "order can't be written");
+                sqlx::query(
+                    "UPDATE history_outbox SET next_attempt=?
+                     WHERE store_id=? AND order_id=? AND status=? AND transfer=?",
+                )
+                .bind(now() + POISON_RETRY)
+                .bind(&store.0)
+                .bind(&order)
+                .bind(&status)
+                .bind(&transfer)
+                .execute(&app.db)
+                .await?;
+            }
+        }
+    }
+    if written.is_empty() {
+        return Ok(());
+    }
+    let change = Change::Append { tab, rows };
+    source.apply(id, std::slice::from_ref(&change)).await?;
+    for (order, status, transfer) in &written {
+        sqlx::query(
+            "DELETE FROM history_outbox WHERE store_id=? AND order_id=? AND status=? AND transfer=?",
+        )
+            .bind(&store.0)
+            .bind(order)
+            .bind(status)
+            .bind(transfer)
+            .execute(&app.db)
+            .await?;
+    }
+    Ok(())
+}
+
 /// The order's rows for the moment it was `status` (paid, paid late, or left for the
-/// merchant): `Date | Order | SKU | Product | Quantity | Amount | Token | Network |
+/// merchant), or the one row of the stray payment `transfer` (`stray_payment`: the
+/// product columns are empty and the amount, token and network are what arrived): `Date | Order | SKU | Product | Quantity | Amount | Token | Network |
 /// Status | Transaction | Answers`. No delivery contents. The buyer's answers to the
 /// product's questions are there, as `Question: answer` lines, and are data like every
 /// cell Stor writes. Amounts are in the token's unit, as numbers the Stats formulas can
@@ -86,6 +128,7 @@ pub async fn lines(
     store: &StoreId,
     order: &str,
     status: &str,
+    transfer: &str,
 ) -> anyhow::Result<Vec<Vec<Cell>>> {
     let o = sqlx::query(
         "SELECT o.created_at,o.items_json,o.asset,o.transaction_id,c.view_json
@@ -96,6 +139,9 @@ pub async fn lines(
     .bind(order)
     .fetch_one(&app.db)
     .await?;
+    if status == "stray_payment" {
+        return stray_line(app, store, order, transfer, &o).await;
+    }
     let asset: String = o.get("asset");
     let view: Value = serde_json::from_str(o.get("view_json"))?;
     let known = crate::payroof::client::display_assets(&view)
@@ -144,6 +190,55 @@ pub async fn lines(
         ]);
     }
     Ok(rows)
+}
+
+/// The row of a stray payment: what arrived, in its own token and network (as exact units
+/// when the payment server doesn't describe the token), and the transaction to refund.
+async fn stray_line(
+    app: &App,
+    store: &StoreId,
+    order: &str,
+    transfer: &str,
+    o: &sqlx::sqlite::SqliteRow,
+) -> anyhow::Result<Vec<Vec<Cell>>> {
+    let s = sqlx::query(
+        "SELECT asset,chain,amount,transaction_id FROM stray_payments
+         WHERE store_id=? AND order_id=? AND transfer=? AND confirmed=1",
+    )
+    .bind(&store.0)
+    .bind(order)
+    .bind(transfer)
+    .fetch_one(&app.db)
+    .await?;
+    let asset: String = s.get("asset");
+    let view: Value = serde_json::from_str(o.get("view_json"))?;
+    let known = crate::payroof::client::display_assets(&view)
+        .into_iter()
+        .find(|a| a["id"] == asset.as_str());
+    let field = |key: &str| {
+        known
+            .as_ref()
+            .and_then(|a| a[key].as_str())
+            .map(str::to_string)
+    };
+    let decimals = known
+        .as_ref()
+        .and_then(|a| a["decimals"].as_u64())
+        .unwrap_or(0) as usize;
+    let amount: String = s.get("amount");
+    Ok(vec![vec![
+        Cell::Date(o.get("created_at")),
+        text(order),
+        text(""),
+        text("Payment in another token or network: refund it"),
+        Cell::Number(0.0),
+        Cell::Number(decimal(&amount, decimals).parse().unwrap_or(0.0)),
+        text(field("symbol").unwrap_or_else(|| asset.clone())),
+        text(field("network").unwrap_or_else(|| s.get::<String, _>("chain"))),
+        text("stray payment"),
+        text(s.get::<String, _>("transaction_id")),
+        text(""),
+    ]])
 }
 
 /// An exact decimal from a smallest-unit integer: ("1500000", 6) is "1.5".

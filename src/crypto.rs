@@ -1,3 +1,5 @@
+//! Secrets at rest and signed links: XChaCha20-Poly1305 sealing bound to where a value
+//! belongs (its AAD), keyed hashes for guessable values, and purpose-separated HMAC tokens.
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,

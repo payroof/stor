@@ -1,3 +1,4 @@
+//! Per-client request limits, counted in the database so they hold across restarts.
 use crate::http::error::{Error, Result};
 use crate::{App, time::now};
 pub async fn allow(app: &App, identity: &str, bucket: &str, seconds: i64, max: i64) -> Result<()> {

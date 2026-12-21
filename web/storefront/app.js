@@ -821,8 +821,8 @@ function renderOrder(order) {
   el("order-status-title").textContent = title;
   el("order-status-title").dataset.tone = orderTone(order.status, lapsed(order));
   el("order-help").dataset.tone = problem ? "problem" : "";
-  // An order left for review because of what arrived says what that was.
-  const notice = order.status === "manual_review" ? strayNotice(order) : null;
+  // What arrived in another token or network is said, until the order is delivered.
+  const notice = order.status === "delivered" ? null : strayNotice(order);
   el("order-help").textContent = notice || help;
   el("order-help").hidden = !(notice || help);
   setStepper(el("order-steps"), [

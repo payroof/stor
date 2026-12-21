@@ -1,3 +1,4 @@
+//! `POST /v1/webhooks/{hook}`: a signed report of a transfer, applied to its order.
 use crate::{
     App,
     commerce::payment::{self, Block, State, Transfer},
@@ -12,9 +13,9 @@ use axum::{
 use serde::Deserialize;
 use sqlx::Row;
 /// A webhook body: a transfer and the event that reports it (`seen`, `confirmed`, or
-/// `orphaned` when a reorg takes back a `seen` one).
+/// `orphaned` when a reorg takes back a `seen` one). Fields the server adds later are
+/// ignored, since the signature already vouches for the whole body.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Event {
     pub id: String,
     pub event: State,
@@ -23,6 +24,8 @@ pub struct Event {
     pub chain: String,
     pub asset: String,
     pub address: String,
+    #[serde(default)]
+    pub from: Option<String>,
     pub transfer: String,
     pub transaction: String,
     pub amount: String,
@@ -76,6 +79,7 @@ pub async fn receive(
         chain: event.chain,
         asset: event.asset,
         address: event.address,
+        from: event.from,
         transaction: event.transaction,
         amount: event.amount,
         state: event.event,
@@ -102,12 +106,13 @@ pub async fn receive(
     // Any order of this project: a store that changed its key keeps one webhook per
     // project, and older orders settle through the newer one.
     let order: Option<String> = sqlx::query_scalar(
-        "SELECT o.id FROM orders o
-         JOIN connections c ON c.store_id=o.store_id AND c.id=o.connection_id
-         WHERE o.store_id=? AND o.reference=? AND c.origin=? AND c.project=?",
+        "SELECT id FROM orders
+         WHERE store_id=? AND reference=? AND connection_id IN
+               (SELECT id FROM connections WHERE store_id=? AND origin=? AND project=?)",
     )
     .bind(&store.0)
     .bind(&reference)
+    .bind(&store.0)
     .bind(c.get::<String, _>("origin"))
     .bind(c.get::<String, _>("project"))
     .fetch_optional(&mut *tx)

@@ -310,6 +310,12 @@ test("an order left for review says what arrived, exactly, and that the seller d
     strayNotice({ ...order, stray: [{ chain: "eip155:1", asset: "eip155:1/erc20:0xabcdef0123456789", amount: "7", confirmed: true, asset_display: null }] }),
     /^7 units of 0xabcd…6789 on Ethereum arrived/,
   );
+  // An order that can still be paid is not told to stop: it still needs its own payment.
+  assert.match(
+    strayNotice({ ...order, status: "awaiting_payment" }),
+    /The seller will sort it out with you\. This order still needs its own payment\.$/,
+  );
+  assert.match(strayNotice({ ...order, status: "manual_review" }), /Don't pay again\.$/);
   // Nothing confirmed, nothing to say.
   assert.equal(strayNotice({ ...order, stray: [order.stray[2]] }), null);
   assert.equal(strayNotice({ ...order, stray: [] }), null);

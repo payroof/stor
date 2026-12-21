@@ -26,10 +26,14 @@ set is never sent.
 |---|---|---|
 | `order.paid` | The payment confirmed and the order was delivered | `delivered` |
 | `order.late_payment` | The payment confirmed with nothing left to deliver (stock or codes ran out, or a renewal's access was taken) | `late_payment` |
-| `order.manual_review` | The order needs you: a payment expired part-paid, or what arrived was in another token or on another network than the order asked for | `manual_review` |
+| `order.manual_review` | The order needs you: its window ended with something paid but not the whole order (or only a stray payment) | `manual_review` |
+| `order.stray_payment` | A transfer in another token or on another network than the order asked for confirmed: refund it | whatever the order is (it carries on) |
 
-An event is queued in the same moment the order's status changes, so none is lost
-between a payment and the request.
+An event is queued in the same moment the order's status changes (or the stray transfer
+confirms), so none is lost between a payment and the request. A stray payment never
+changes or blocks the order: the buyer can still pay it correctly, and then you also get
+`order.paid`. Each stray transfer is its own event, and has its own History row (Status
+`stray payment`, the Transaction to refund; no Stats table counts it).
 
 ## Payload
 
@@ -54,7 +58,8 @@ between a payment and the request.
       "token": "USDC",
       "amount": "7",
       "amount_atomic": "7000000",
-      "transaction": "0x..."
+      "transaction": "0x...",
+      "payers": ["0x..."]
     },
     "access_key": "key_..."
   }
@@ -63,13 +68,19 @@ between a payment and the request.
 
 - `amount` is the order's total in the token's unit, exactly; `amount_atomic` the same in
   its smallest unit. `transaction` is the transaction that settled the order, or `null`
-  (an order left for review for a payment of another token has none).
+  (an order left for review has none).
+- `payers` lists the addresses the confirmed transfers came from, when the payment server
+  said (Payroof 0.6.0 and later), else `[]`.
 - `answers` are the buyer's answers to the product's `Ask` questions, `[]` when it asks
   nothing. `access` is the product's `Access` cell (`null`, `lifetime` or a period).
 - `access_key` is the key the order granted, for `order.paid`; otherwise `null`. It is
   what an app or site passes to `GET /v1/access`, so treat it as a secret.
 - **The buyer's codes and the delivery text are not in it.** They are the buyer's: you
   have them in the sheet (Delivery, Codes) and the buyer has them in their order.
+- `order.stray_payment` adds `order.stray_payment`: `{"chain","asset","token","amount",
+  "amount_atomic","transaction","payer"}`, what arrived in its own token and network
+  (`payer` is `null` when the payment server didn't say). `order.status` is the order's
+  status when the event is sent, and `payment` still describes what the order asked for.
 - The payload is made when it is sent, from the order as it was bought, so a retry sends
   the same body.
 
@@ -126,10 +137,10 @@ answering. Stor reads only the status, never the body.
   was queued. Then it is marked failed and not tried again. An event that can't be read at
   all is marked failed at once and blocks nothing behind it.
 - Stores are independent: one store's slow or failing endpoint never delays another's.
-  Within a store events go out oldest first, and a failed attempt ends that store's turn
-  until its next retry, so after a retry events can arrive out of order: `created_at` and
-  the order's own status say which is newer. Handle `id`s idempotently: an event can arrive
-  twice.
+  Within a store events go out oldest first, and a failed attempt leaves the whole store
+  alone until its next retry, however many events wait (an endpoint that is down costs one
+  request per backoff). Events are sent in the order they happened, but handle `id`s
+  idempotently: an event can arrive twice, and `created_at` says which is newer.
 - **Outbound safety**: the address must be HTTPS on port 443 and every address its name
   resolves to must be public (never a private, loopback, link-local or otherwise reserved
   one). The name is resolved for each attempt and the request connects only to what was
@@ -159,7 +170,8 @@ subscription that lapsed, or access you revoked in the Access tab, ends the memb
 same key opens the members' posts in [`GET /v1/library`](http-api.md#library): you can post
 once, to the Content tab, and let a group's pinned message link to it.
 
-**Watching what needs you.** `order.manual_review` and `order.late_payment` are the orders
-only you can settle (a refund, a replacement, a payment sent in the wrong token). Route
+**Watching what needs you.** `order.manual_review`, `order.late_payment` and
+`order.stray_payment` are the ones only you can settle (a refund, a replacement, a payment
+sent in the wrong token or on the wrong network). Route
 them to a channel you read, with the order ID in the message: the payment itself is in
 your wallet, and the order is in History.

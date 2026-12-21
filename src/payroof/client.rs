@@ -1,3 +1,4 @@
+//! Calls to a Payroof server and what is kept of a store's connection to it.
 use crate::{
     App,
     crypto::{open, seal},

@@ -1,3 +1,4 @@
+//! Who a storefront request is from: the customer, by a host-only cookie.
 use crate::{
     App,
     http::error::{Error, Result},
@@ -20,18 +21,28 @@ pub fn customer_cookie(app: &App) -> &'static str {
         "__Host-stor_customer"
     }
 }
+/// How often a returning customer is noted as seen (see `retention`): once a day, so
+/// browsing costs no write.
+const SEEN_EVERY: i64 = 86_400;
 /// The storefront's customer: a random ID in a host-only cookie, stored hashed.
 pub async fn customer(app: &App, store: &StoreId, h: &HeaderMap) -> Result<Vec<u8>> {
     let c = cookie(h, customer_cookie(app)).ok_or_else(Error::unauthorized)?;
     let hash = crate::crypto::hash(&c);
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM customers WHERE store_id=? AND id_hash=?)")
+    let seen: i64 =
+        sqlx::query_scalar("SELECT seen_at FROM customers WHERE store_id=? AND id_hash=?")
             .bind(&store.0)
             .bind(&hash)
-            .fetch_one(&app.db)
+            .fetch_optional(&app.db)
+            .await?
+            .ok_or_else(Error::unauthorized)?;
+    let now = crate::time::now();
+    if now - seen >= SEEN_EVERY {
+        sqlx::query("UPDATE customers SET seen_at=? WHERE store_id=? AND id_hash=?")
+            .bind(now)
+            .bind(&store.0)
+            .bind(&hash)
+            .execute(&app.db)
             .await?;
-    if !exists {
-        return Err(Error::unauthorized());
     }
     Ok(hash)
 }

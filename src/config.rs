@@ -1,3 +1,5 @@
+//! The configuration file (TOML): where Stor listens, which payment servers it trusts, and
+//! the limits and schedules that keep it small. See `config/stortop.example.toml`.
 use serde::Deserialize;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,6 +71,10 @@ pub struct Limits {
     pub concurrency: usize,
     pub customers_per_store: i64,
     pub ordinary_per_minute: i64,
+    /// Webhooks per minute from one address. They come from the payment servers, each
+    /// from one address and signed, so this is far above `ordinary_per_minute`: it only
+    /// bounds what an unsigned flood can cost.
+    pub webhook_per_minute: i64,
     pub proof_per_minute: i64,
     pub create_per_minute: i64,
     /// Media files (`/media/{token}`) one client may ask for per minute. A video is read
@@ -87,6 +93,7 @@ impl Default for Limits {
             concurrency: 64,
             customers_per_store: 10000,
             ordinary_per_minute: 120,
+            webhook_per_minute: 6000,
             proof_per_minute: 10,
             create_per_minute: 3,
             media_per_minute: 600,
@@ -110,6 +117,7 @@ impl Limits {
         for n in [
             self.customers_per_store,
             self.ordinary_per_minute,
+            self.webhook_per_minute,
             self.proof_per_minute,
             self.create_per_minute,
             self.media_per_minute,
@@ -246,6 +254,10 @@ mod tests {
         assert_eq!(
             config.limits.ordinary_per_minute,
             defaults.ordinary_per_minute
+        );
+        assert_eq!(
+            config.limits.webhook_per_minute,
+            defaults.webhook_per_minute
         );
         assert_eq!(config.limits.proof_per_minute, defaults.proof_per_minute);
         assert_eq!(config.limits.create_per_minute, defaults.create_per_minute);

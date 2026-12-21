@@ -4,6 +4,41 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-21
+
+Requires Payroof 0.6.0 or later (transfers and webhooks gain the payer's `from`).
+
+### Added
+- Payroof 0.6.0's `from` (the payer's address) on transfers and webhooks: stored with each payment (`payments.payer`, `stray_payments.payer`) and listed in events as `order.payment.payers`. Optional, so an older server still works.
+- `retention`: what a long-running server forgets, once a minute in batches of 500. Orders that expired or failed with nothing paid go `reconcile_days` + 30 days after their window (with their stock holds); customers with no order go after 30 days unseen, and ones with no bag, order or key after a day (`customers.seen_at`, refreshed at most daily); received webhooks after 30 days; proofs and rate counters when they expire. Paid orders, payments, codes and access are kept.
+- `[limits] webhook_per_minute` (default 6000): signed webhooks from a payment server's address no longer share the 120 a minute of ordinary requests.
+- `tests/indexes.rs` asks SQLite for the plan of every hot query (workers, requests, retention) and fails on a table scan or a missing index. `tests/retention.rs` covers what is forgotten and what stays.
+- `Cargo.toml` pins reflect the latest crates (chrono 0.4.46, getrandom 0.4.4, serde 1.0.230, serde_json 1.0.157, sha2 0.11.3, tokio 1.55.0, tracing 0.1.45, tracing-subscriber 0.3.24).
+
+### Fixed
+- **A wrong payment no longer blocks the order.** A buyer who first paid the wrong token or network and then paid correctly stayed in `manual_review` for good: the order was never delivered. Now an order is paid when its own token and network confirm in full, whatever else reached its address, even after the window while stock lasts. A stray transfer (another token or network) is recorded apart as before, counts toward nothing, and no longer changes the order or takes its held stock back; once confirmed it is flagged to the seller for a refund: a History row (Status `stray payment`, with its transaction; the Stats tab leaves it out) and a new `order.stray_payment` event, one for each stray transfer (the payload carries `order.stray_payment` with what arrived). An order whose window ends with something paid, or only a stray payment, still goes to `manual_review`, and an expired order that receives a stray payment goes there too. The storefront tells the buyer what arrived, and that the order still needs its own payment while it can be paid.
+- `stray_payments.transaction_id`, `history_outbox.transfer` and `event_outbox.transfer` are new, with the triggers `history_stray_new`, `history_stray_confirmed`, `event_stray_new` and `event_stray_confirmed` (in `migrations/0001_initial.sql`, changed in place with the rest of 0.4.0).
+
+### Changed
+- **Reconciliation scales with what is open, not with what ever existed.** Each order that can still change has a `next_check` (`orders.checked_at` is gone), held in a partial index. A tick asks the 8 connections with the most overdue question about up to 60 orders each, oldest first, so one busy or rate-limited connection never holds back another. An expired order is asked about at half its age, between 15 minutes and a day, instead of every 15 minutes, and not at all after `reconcile_days`. Settled orders have no `next_check` and cost nothing.
+- **Events are read by store, not scanned.** `stores.events_after` replaces each event's `next_attempt`: a failing endpoint is tried once per backoff (20 seconds doubling to four hours) however long its queue, instead of once a tick, and a store with a long queue no longer starves the others. Failed events are forgotten after 30 days by `events::prune` (run by `retention`).
+- The History, Access and Codes outboxes are served store by store from an index. An order that can't be turned into rows (a corrupt record) is logged and retried in an hour instead of stopping every store's outbox for good; a store whose tab can't be written backs off alone.
+- `commerce::inventory::expire` first looks (an indexed read) and takes the writer only when an order's window has ended, instead of a write transaction every second.
+- A store's token list is read from the payment server every 15 minutes (`connections.viewed_at`), not at every sync of every store.
+- The webhook's order lookup goes through `(store_id, connection_id, reference)` instead of scanning the store's orders.
+- Unknown fields in webhooks and in the transfers listing are ignored instead of refused (the contract grows: `from`). Every field Stor uses is still checked, and a listing about another project, reference or address is still refused whole.
+- Database: `synchronous=NORMAL` with WAL, a 64 MiB log cap, a 16 MiB page cache, planner statistics refreshed on close, a 10 second connection wait.
+- `Dockerfile` builds on `rust:1.100.1-alpine3.25` (pinned by digest); the toolchain is 1.100.1.
+- Code: `source::sheet` is split into reading (`read`) and the rows Stor writes (`template`); modules gain overview docs.
+- **Start 0.4.0 with a new database**: `migrations/0001_initial.sql` changed in place (new columns `stores.events_after`, `customers.seen_at`, `connections.viewed_at`, `orders.next_check`, `payments.payer`, `stray_payments.payer`; `event_outbox.next_attempt` and `orders.checked_at` removed; indexes `order_due`, `order_window`, `order_mapping`, `order_dead`, `order_customer`, `order_access`, `event_queue`, `event_failed`, `store_events`, `customer_seen`, `received_age`, `altcha_expiry`, `history_due`, `access_outbox_due`, `code_outbox_due`, and `code_sku` now covers `order_id`; trigger `order_settled`).
+
+### Fixed
+- Every webhook for a store scanned all of its orders to find the one it was about.
+- Any order or store failing in the History, Access or Codes outboxes stopped them for every store.
+- `altcha_replay` was scanned whole every second, and a tick of reconciliation walked past every expired order older than `reconcile_days` to find the next one due.
+- Customer rows were never removed, so a store eventually refused every new visitor (`customer_quota`).
+- `received_events` and failed events grew without bound.
+
 ## [0.3.0] - 2026-12-08
 
 Requires Payroof 0.5.0 or later (reconciliation uses its transfers listing and `orphaned` events).

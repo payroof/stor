@@ -232,9 +232,12 @@ full model is in [Access](access.md).
 
 Stor appends a row when an order is paid: `Date · Order · SKU · Product · Quantity ·
 Amount · Token · Network · Status · Transaction · Answers`. Status is `delivered`, `late
-payment` (paid, with nothing left to deliver) or `manual review` (the order needs you: it
-expired part-paid, or what arrived was in another token or network). An order that is
-reviewed and later paid has a row for each; the Stats tab leaves out `manual review` rows.
+payment` (paid, with nothing left to deliver), `manual review` (the order needs you: its
+window ended with something paid but not the whole order) or `stray payment` (one row for
+each transfer in another token or network than the order asked for: its Amount, Token and
+Network are what arrived, its Transaction is the one to refund, and the product columns are
+empty). An order that is reviewed and later paid has a row for each, and a stray payment does
+not stop the order from being paid; the Stats tab leaves out `manual review` and `stray payment` rows.
 Answers holds the buyer's
 answers to the product's `Ask` questions, as `Question: answer` lines, and is empty for
 a product that asks nothing. It never edits or removes rows. A

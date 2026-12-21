@@ -23,22 +23,25 @@ pub enum State {
     Orphaned,
 }
 
+/// The block a transfer is in. Fields the payment server adds later are ignored.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Block {
     pub height: String,
     pub hash: String,
 }
 
 /// One transfer to an order's address, in the shape the payment server gives it in
-/// webhooks and in its list of transfers. Nothing else is trusted.
+/// webhooks and in its list of transfers. Every field Stor uses is checked; fields it
+/// doesn't know (a newer server adds some) are ignored.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Transfer {
     pub transfer: String,
     pub chain: String,
     pub asset: String,
     pub address: String,
+    /// The address the transfer came from, when the server says.
+    #[serde(default)]
+    pub from: Option<String>,
     pub transaction: String,
     pub amount: String,
     pub state: State,
@@ -48,10 +51,8 @@ impl Transfer {
     /// The amount in the token's smallest unit, once the transfer is known to be well
     /// formed.
     pub fn checked(&self) -> Result<BigUint> {
-        if self.transfer.is_empty()
-            || self.transfer.len() > 128
-            || self.transfer.chars().any(char::is_control)
-        {
+        let text = |s: &str| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control);
+        if !text(&self.transfer) || self.from.as_deref().is_some_and(|from| !text(from)) {
             return Err(Error::bad("invalid_event"));
         }
         self.block
@@ -69,9 +70,10 @@ impl Transfer {
 /// - A transfer of the order's own token and network counts. Once the confirmed ones
 ///   reach the amount the order takes its stock, codes and access in this transaction
 ///   (or is a `late_payment` when nothing is left), and is delivered.
-/// - A transfer to the address in another token or on another network is recorded apart.
-///   Once one is confirmed, and the order isn't delivered, the order is left to the
-///   merchant (`manual_review`): never fulfilled automatically.
+/// - A transfer to the address in another token or on another network is a stray: recorded
+///   apart, counting toward nothing. Once it confirms the seller is told, to refund it (a
+///   History row and an `order.stray_payment` event, queued by the database), and the order
+///   goes on as before: a correct payment, even a later one, still pays it.
 /// - An `orphaned` transfer is taken back unless it is confirmed, which can't happen: a
 ///   payment server halts instead of orphaning what it confirmed. Such a report is refused.
 ///
@@ -151,14 +153,16 @@ pub async fn apply(
         let confirmed = t.state == State::Confirmed;
         if own {
             sqlx::query(
-                "INSERT INTO payments(store_id,order_id,transfer,amount,confirmed) VALUES(?,?,?,?,?)
+                "INSERT INTO payments(store_id,order_id,transfer,amount,payer,confirmed) VALUES(?,?,?,?,?,?)
                  ON CONFLICT(store_id,order_id,transfer)
-                 DO UPDATE SET confirmed=MAX(confirmed,excluded.confirmed)",
+                 DO UPDATE SET confirmed=MAX(confirmed,excluded.confirmed),
+                               payer=COALESCE(excluded.payer,payer)",
             )
             .bind(&store.0)
             .bind(order)
             .bind(&t.transfer)
             .bind(amount.to_string())
+            .bind(&t.from)
             .bind(confirmed)
             .execute(&mut **tx)
             .await?;
@@ -168,10 +172,11 @@ pub async fn apply(
             }
         } else {
             sqlx::query(
-                "INSERT INTO stray_payments(store_id,order_id,transfer,chain,asset,amount,confirmed)
-                 VALUES(?,?,?,?,?,?,?)
+                "INSERT INTO stray_payments(store_id,order_id,transfer,chain,asset,amount,transaction_id,payer,confirmed)
+                 VALUES(?,?,?,?,?,?,?,?,?)
                  ON CONFLICT(store_id,order_id,transfer)
-                 DO UPDATE SET confirmed=MAX(confirmed,excluded.confirmed)",
+                 DO UPDATE SET confirmed=MAX(confirmed,excluded.confirmed),
+                               payer=COALESCE(excluded.payer,payer)",
             )
             .bind(&store.0)
             .bind(order)
@@ -179,6 +184,8 @@ pub async fn apply(
             .bind(&t.chain)
             .bind(&t.asset)
             .bind(amount.to_string())
+            .bind(&t.transaction)
+            .bind(&t.from)
             .bind(confirmed)
             .execute(&mut **tx)
             .await?;
@@ -200,22 +207,6 @@ async fn settle(
     status: &str,
     transaction: Option<&String>,
 ) -> Result<()> {
-    let stray: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM stray_payments WHERE store_id=? AND order_id=? AND confirmed=1)",
-    )
-    .bind(&store.0)
-    .bind(order)
-    .fetch_one(&mut **tx)
-    .await?;
-    if stray {
-        // What arrived isn't what was asked for, so the merchant decides. Its stock goes
-        // back on sale: nothing will release it once the order is out of the window.
-        if !matches!(status, "manual_review" | "late_payment") {
-            inventory::transition(tx, store, order, false).await?;
-            set(tx, store, order, "manual_review", None).await?;
-        }
-        return Ok(());
-    }
     let expected = amount::atomic(r.get("expected_amount"))?;
     let (mut received, mut confirmed) = (BigUint::default(), BigUint::default());
     for p in sqlx::query("SELECT amount,confirmed FROM payments WHERE store_id=? AND order_id=?")
@@ -244,6 +235,10 @@ async fn settle(
         }
         let next = if taken { "delivered" } else { "late_payment" };
         set(tx, store, order, next, transaction).await?;
+    } else if status == "expired" && stray_confirmed(tx, store, order).await? {
+        // The window was over when it arrived: like any payment into an expired order, it is
+        // left to the merchant (a correct payment, even a later one, still delivers it).
+        set(tx, store, order, "manual_review", None).await?;
     } else if matches!(status, "awaiting_payment" | "partial" | "seen") {
         // Also back down: a retracted transfer takes `seen` back to `partial`.
         let next = if received >= expected {
@@ -258,6 +253,21 @@ async fn settle(
         }
     }
     Ok(())
+}
+
+/// Whether a stray transfer of the order has confirmed.
+async fn stray_confirmed(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    store: &StoreId,
+    order: &str,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM stray_payments WHERE store_id=? AND order_id=? AND confirmed=1)",
+    )
+    .bind(&store.0)
+    .bind(order)
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 /// Sets the status, and the transaction that settled the order when there is one.

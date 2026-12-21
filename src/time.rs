@@ -1,3 +1,4 @@
+//! Time as the rest of Stor uses it: Unix seconds.
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }

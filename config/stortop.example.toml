@@ -85,6 +85,7 @@ request_timeout_seconds = 30     # reading the request and answering it
 concurrency = 64                 # requests handled at once
 customers_per_store = 10000      # customer cookies one store issues
 ordinary_per_minute = 120        # requests per minute per client
+webhook_per_minute = 6000        # signed payment webhooks per minute per payment server
 proof_per_minute = 10            # challenge requests per minute per client
 create_per_minute = 3            # store creations and checkouts per minute per client
 media_per_minute = 600           # media files (images, video ranges) per minute per client

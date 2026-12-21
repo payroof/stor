@@ -1,3 +1,5 @@
+//! Checkout and orders: an order is made in one transaction (stock, codes and answers held),
+//! then given its payment address by the payment server, and shown to its customer.
 use super::access;
 use crate::{
     App,
@@ -175,8 +177,8 @@ pub async fn checkout(
         "INSERT INTO orders
          (store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,
           items_json,delivery_ciphertext,created_at,expires_at,access_hash,access_ciphertext,
-          answers_ciphertext)
-         VALUES(?,?,?,?,?,'creating',?,?,?,?,?,?,?,?,?,?)",
+          answers_ciphertext,next_check)
+         VALUES(?,?,?,?,?,'creating',?,?,?,?,?,?,?,?,?,?,NULL)",
     )
     .bind(&store.0)
     .bind(&id)
@@ -303,6 +305,8 @@ pub async fn map(
     .await?
     .rows_affected();
     if n == 1 {
+        // From now on the payment server is asked what the address received.
+        crate::payroof::reconcile::schedule(&mut *tx, store, id, app.config.reconcile_days).await?;
         // Only this order's lines leave the bag. Other payment groups stay in it.
         sqlx::query(
             "DELETE FROM carts WHERE store_id=? AND customer_hash=?

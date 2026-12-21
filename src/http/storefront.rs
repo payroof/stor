@@ -1,3 +1,4 @@
+//! The storefront API: catalog, bag, checkout and orders.
 use crate::{App, stores};
 
 use super::{CheckedJson, error::Result};

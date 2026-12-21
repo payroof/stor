@@ -1,3 +1,5 @@
+//! Commerce: the catalog, bags, orders, stock, codes, access, questions and content, and
+//! the one path payments take into an order ([`payment`]).
 pub mod access;
 pub mod amount;
 pub mod ask;

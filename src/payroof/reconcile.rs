@@ -7,10 +7,25 @@
 //! disagree. (A poll's answer can be a moment older than a webhook applied since: the
 //! next poll corrects that.)
 //!
-//! Orders awaiting payment are asked about every minute. An expired one is asked about
-//! every quarter hour, until `reconcile_days` after it expired, so a late payment is found.
-//! Only [`PER_TICK`] orders are asked about in a tick, and a connection whose server
-//! answers `429` is left alone for as long as it asks.
+//! # Schedule
+//!
+//! Every order that can still change has a `next_check` (see [`schedule`]); the others have
+//! none and cost nothing, however many there are. After each question the next is set:
+//!
+//! | Order | Asked again |
+//! |---|---|
+//! | awaiting payment, partly paid, seen | after [`OPEN_SECONDS`] |
+//! | expired, in review | after half its age, between [`LATE_MIN`] and [`LATE_MAX`] |
+//! | expired for `reconcile_days` | never: a payment that late is the merchant's to find |
+//! | paid, paid late, failed, or without an address | never |
+//!
+//! # Bounds
+//!
+//! A tick takes the [`CONNECTIONS`] whose oldest question is the most overdue, and asks
+//! [`PER_CONNECTION`] orders of each, oldest first, one after another. A connection
+//! whose server answers `429` is left alone for as long as it asks, so it neither costs
+//! requests nor holds back the others. Every lookup is by `order_due`, so a tick costs the
+//! same with a million orders waiting as with a hundred.
 use super::client::{self, Connection};
 use crate::{
     App,
@@ -19,16 +34,18 @@ use crate::{
 };
 use serde::Deserialize;
 use sqlx::Row;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 /// Seconds between questions about an order that is awaiting payment, partly paid or seen.
-const OPEN_SECONDS: i64 = 60;
-/// Seconds between questions about an order whose window ended.
-const LATE_SECONDS: i64 = 15 * 60;
-/// Most orders asked about in one tick, over all stores.
-const PER_TICK: i64 = 60;
-/// Connections asked at once. One connection's orders are asked one after another.
-const PARALLEL: usize = 8;
+pub const OPEN_SECONDS: i64 = 60;
+/// Seconds between questions about an order whose window ended: half its age, at least
+/// this and at most [`LATE_MAX`]. The longer ago it expired, the less likely it is paid.
+pub const LATE_MIN: i64 = 15 * 60;
+pub const LATE_MAX: i64 = 24 * 3600;
+/// Connections asked at once per tick.
+const CONNECTIONS: i64 = 8;
+/// Most orders asked about in one tick for one connection (they are asked one after another).
+const PER_CONNECTION: i64 = 60;
 /// Most transfers the payment server lists for an order.
 const MOST: usize = 1000;
 /// How long a connection that answered `429` is left alone: at least, and at most.
@@ -36,8 +53,8 @@ const BACKOFF_MIN: i64 = 60;
 const BACKOFF_MAX: i64 = 3600;
 
 /// What the payment server answers: the transfers its address for the reference received.
+/// Fields it adds later are ignored.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Listing {
     project: String,
     reference: String,
@@ -55,76 +72,118 @@ enum Fault {
     Invalid(anyhow::Error),
 }
 
+/// Sets when the order is next asked about, from its status now (see the module's table).
+pub async fn schedule<'e>(
+    db: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+    store: &StoreId,
+    order: &str,
+    reconcile_days: i64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE orders SET next_check=CASE
+           WHEN address IS NULL THEN NULL
+           WHEN status IN ('awaiting_payment','partial','seen') THEN ?1+?2
+           WHEN status IN ('expired','manual_review') AND ?1<expires_at+?3
+             THEN ?1+MIN(MAX((?1-expires_at)/2,?4),?5)
+           ELSE NULL END
+         WHERE store_id=?6 AND id=?7",
+    )
+    .bind(crate::time::now())
+    .bind(OPEN_SECONDS)
+    .bind(reconcile_days * 86400)
+    .bind(LATE_MIN)
+    .bind(LATE_MAX)
+    .bind(&store.0)
+    .bind(order)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Asks about the orders that are due, a bounded number a tick.
 pub async fn tick(app: &App) -> anyhow::Result<()> {
     let now = crate::time::now();
-    let rows = sqlx::query(
-        "SELECT o.store_id,o.connection_id,o.id FROM orders o
-         JOIN stores s ON s.id=o.store_id
-         JOIN connections c ON c.store_id=o.store_id AND c.id=o.connection_id
-         WHERE s.status='active' AND o.address IS NOT NULL AND c.poll_after<=? AND (
-               (o.status IN ('awaiting_payment','partial','seen') AND o.checked_at<=?)
-            OR (o.status IN ('expired','manual_review') AND o.expires_at>? AND o.checked_at<=?))
-         ORDER BY o.checked_at LIMIT ?",
+    let due: Vec<(String, String)> = sqlx::query_as(
+        "SELECT store_id,id FROM (
+           SELECT c.store_id,c.id,(SELECT MIN(o.next_check) FROM orders o
+                  WHERE o.store_id=c.store_id AND o.connection_id=c.id
+                    AND o.next_check IS NOT NULL) AS due
+           FROM connections c JOIN stores s ON s.id=c.store_id
+           WHERE s.status='active' AND c.poll_after<=?1)
+         WHERE due<=?1 ORDER BY due LIMIT ?2",
     )
     .bind(now)
-    .bind(now - OPEN_SECONDS)
-    .bind(now - app.config.reconcile_days * 86400)
-    .bind(now - LATE_SECONDS)
-    .bind(PER_TICK)
+    .bind(CONNECTIONS)
     .fetch_all(&app.db)
     .await?;
-    let mut due: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    for r in rows {
-        due.entry((r.get("store_id"), r.get("connection_id")))
-            .or_default()
-            .push(r.get("id"));
-    }
     let mut tasks = tokio::task::JoinSet::new();
-    for ((store, connection), orders) in due {
+    for (store, connection) in due {
         let app = app.clone();
-        tasks.spawn(async move { ask(&app, &StoreId(store), &connection, &orders).await });
-        while tasks.len() >= PARALLEL {
-            tasks.join_next().await;
-        }
+        tasks.spawn(async move {
+            if let Err(error) = ask(&app, &StoreId(store), &connection).await {
+                tracing::warn!(worker = "reconcile", %error, "orders not asked about");
+            }
+        });
     }
     tasks.join_all().await;
     Ok(())
 }
 
-/// One connection's due orders. Stops when the server is limiting or failing.
-async fn ask(app: &App, store: &StoreId, connection: &str, orders: &[String]) {
+/// One connection's due orders, oldest first. Stops when the server is limiting or failing.
+async fn ask(app: &App, store: &StoreId, connection: &str) -> anyhow::Result<()> {
+    let now = crate::time::now();
+    let orders: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM orders
+         WHERE store_id=?1 AND connection_id=?2 AND next_check<=?3 AND address IS NOT NULL AND (
+               status IN ('awaiting_payment','partial','seen')
+            OR (status IN ('expired','manual_review') AND expires_at>?4))
+         ORDER BY next_check LIMIT ?5",
+    )
+    .bind(&store.0)
+    .bind(connection)
+    .bind(now)
+    .bind(now - app.config.reconcile_days * 86400)
+    .bind(PER_CONNECTION)
+    .fetch_all(&app.db)
+    .await?;
+    if orders.is_empty() {
+        return Ok(());
+    }
     let connection = match client::of_order(app, store, connection).await {
         Ok(connection) => connection,
         Err(_) => {
-            tracing::warn!(worker = "reconcile", "payment connection unavailable");
-            return;
+            // Its orders can't be asked about, so they are left for a while, not retried
+            // every tick.
+            for order in &orders {
+                schedule(&app.db, store, order, app.config.reconcile_days).await?;
+            }
+            anyhow::bail!("payment connection unavailable");
         }
     };
-    for order in orders {
+    for order in &orders {
         match reconcile(app, store, &connection, order).await {
             Ok(()) => {}
             Err(Fault::Limited(seconds)) => {
                 let until = crate::time::now() + seconds.clamp(BACKOFF_MIN, BACKOFF_MAX);
-                let _ =
-                    sqlx::query("UPDATE connections SET poll_after=? WHERE store_id=? AND id=?")
-                        .bind(until)
-                        .bind(&store.0)
-                        .bind(&connection.id)
-                        .execute(&app.db)
-                        .await;
+                sqlx::query("UPDATE connections SET poll_after=? WHERE store_id=? AND id=?")
+                    .bind(until)
+                    .bind(&store.0)
+                    .bind(&connection.id)
+                    .execute(&app.db)
+                    .await?;
                 tracing::warn!(worker = "reconcile", "payment server is rate limiting");
-                return;
+                return Ok(());
             }
             Err(Fault::Unavailable(error)) => {
                 tracing::warn!(worker = "reconcile", %error, "payment server unavailable");
-                return;
+                return Ok(());
             }
             Err(Fault::Invalid(error)) => {
                 tracing::warn!(worker = "reconcile", %error, "payment server's answer refused");
             }
         }
     }
+    Ok(())
 }
 
 /// Asks what the order's address received and applies it.
@@ -141,12 +200,8 @@ async fn reconcile(
         .fetch_one(&app.db)
         .await
         .map_err(invalid)?;
-    // Marked first: a server that fails isn't asked again before the next turn.
-    sqlx::query("UPDATE orders SET checked_at=? WHERE store_id=? AND id=?")
-        .bind(crate::time::now())
-        .bind(&store.0)
-        .bind(order)
-        .execute(&app.db)
+    // Scheduled first: a server that fails isn't asked again before the next turn.
+    schedule(&app.db, store, order, app.config.reconcile_days)
         .await
         .map_err(invalid)?;
     let (reference, address): (String, Option<String>) = (r.get("reference"), r.get("address"));
@@ -168,6 +223,10 @@ async fn reconcile(
     let refused = payment::apply(app, &mut tx, store, order, &listing.transfers)
         .await
         .map_err(|e| Fault::Invalid(anyhow::anyhow!("{}: {}", e.0, e.1)))?;
+    // What the answer changed may change when the order is asked about next.
+    schedule(&mut *tx, store, order, app.config.reconcile_days)
+        .await
+        .map_err(invalid)?;
     tx.commit().await.map_err(invalid)?;
     if refused > 0 {
         tracing::warn!(

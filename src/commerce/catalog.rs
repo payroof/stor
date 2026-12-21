@@ -1,3 +1,4 @@
+//! The catalog as the source describes it, and how prices become exact payment amounts.
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 /// A price option. In catalogs (CSV, Google Sheets) and storage the amount is a decimal
