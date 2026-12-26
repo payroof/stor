@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-26
+
+Works with Payroof 0.7.0 and later.
+
+### Added
+- The container image is published for linux/amd64 and linux/arm64, each built natively.
+
+### Changed
+- The documentation and examples name no particular server: run your own, or use one you trust.
+- The guide recommends a Wallet project with regular addresses (`bip32`, derived from the account's root key) for stores.
+
 ## [0.5.0] - 2026-12-26
 
 Requires Payroof 0.7.0.

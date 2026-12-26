@@ -8,7 +8,7 @@ bind = "127.0.0.1:8081"
 origin = "http://127.0.0.1:8081"
 # Other origins of the same server for its own page and store creation. Webhooks always use `origin`.
 # origin_aliases = []
-# Stores live at <store>.<store_suffix>. In production, e.g. "stor.top" with wildcard DNS and TLS.
+# Stores live at <store>.<store_suffix>. In production, e.g. "example.com" with wildcard DNS and TLS.
 store_suffix = "stor.localhost:8081"
 # Other suffixes that reach the same stores (links use `store_suffix`).
 # store_suffix_aliases = []

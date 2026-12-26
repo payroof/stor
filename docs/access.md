@@ -77,7 +77,7 @@ between you and them.
 Link to the product page, with the key after `#access=` when you chose it:
 
 ```text
-https://shop.stor.top/p/pro#access=6f1c2b0e-8d4a-4f7e-9a3b-2c5d7e9f1a2b
+https://shop.example.com/p/pro#access=6f1c2b0e-8d4a-4f7e-9a3b-2c5d7e9f1a2b
 ```
 
 The fragment never reaches a server or a log. The storefront hands it to Stor as
@@ -89,7 +89,7 @@ use that key. The buyer can copy the key from their order, which also offers
 ## Checking
 
 ```sh
-curl -s https://shop.stor.top/v1/access?sku=pro \
+curl -s https://shop.example.com/v1/access?sku=pro \
   -H "Authorization: Bearer 6f1c2b0e-8d4a-4f7e-9a3b-2c5d7e9f1a2b"
 ```
 
@@ -125,7 +125,7 @@ holders may open it: a members' video, a download, a note for the sponsors. The 
 and sites ask for the same list:
 
 ```sh
-curl -s https://shop.stor.top/v1/library \
+curl -s https://shop.example.com/v1/library \
   -H "Authorization: Bearer 6f1c2b0e-8d4a-4f7e-9a3b-2c5d7e9f1a2b"
 ```
 
@@ -144,13 +144,13 @@ To act the moment someone pays (welcome a buyer, invite them to a group), have S
 tell your own systems: see [Events](events.md).
 
 **A Mac app.** On first launch make a UUID, keep it in the Keychain, and open
-`https://shop.stor.top/p/pro#access=<uuid>` for "Buy". At launch, and every few hours,
+`https://shop.example.com/p/pro#access=<uuid>` for "Buy". At launch, and every few hours,
 ask `GET /v1/access?sku=pro` with that UUID and unlock while `active`. Keep the last
 answer to work offline until its `until`. A buyer moving to a new Mac pastes the
 key from their order (or you let them export it).
 
 ```swift
-var request = URLRequest(url: URL(string: "https://shop.stor.top/v1/access?sku=pro")!)
+var request = URLRequest(url: URL(string: "https://shop.example.com/v1/access?sku=pro")!)
 request.setValue("Bearer \(installKey)", forHTTPHeaderField: "Authorization")
 let (data, _) = try await URLSession.shared.data(for: request)
 struct Access: Decodable { let active: Bool; let until: Date? }
@@ -178,7 +178,7 @@ jobs:
       - uses: actions/checkout@v7
       - env: {KEY: "${{ secrets.SPONSOR_KEY }}"}
         run: |
-          active=$(curl -fs https://shop.stor.top/v1/access?sku=readme-top \
+          active=$(curl -fs https://shop.example.com/v1/access?sku=readme-top \
             -H "Authorization: Bearer $KEY" | jq -r .active)
           # Replace the block between <!-- sponsor --> and <!-- /sponsor --> here,
           # then commit when it changed.

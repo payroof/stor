@@ -15,8 +15,8 @@ branding live in the sheet. Customers pay *your* address through a
 [Payroof](https://github.com/payroof/payroof) server, and what they bought is delivered the
 moment the payment confirms. Stor never holds a blockchain key.
 
-**Try it now at [stor.top](https://stor.top)**: your store lives at `your-name.stor.top`.
-Or run your own server: one small binary, SQLite, no build step for the web pages.
+Run your own server: one small binary, SQLite, no build step for the web pages. Every store
+lives at a subdomain of yours, such as `your-name.example.com`.
 
 ## Why Stor?
 
@@ -37,7 +37,7 @@ Or run your own server: one small binary, SQLite, no build step for the web page
 
 ```text
   Google Sheet ──► Stor ──► Storefront ──► Bag ──► Order ──► Payroof address ──► Buyer pays
-  Catalog           │        you.stor.top           │            (one per order         │
+  Catalog           │       you.example.com         │            (one per order         │
   Branding          │                               ▼             and network)          ▼
   Payments          │                       stock, codes held             Payroof sees the transfer
   Access  Content   │                                                                   │

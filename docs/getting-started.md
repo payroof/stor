@@ -5,17 +5,18 @@ description: Open a store from an empty Google Sheet, connect your payments and 
 
 # Getting started
 
-You need a Google account and [Payroof Wallet](https://payroof.github.io/wallet/), where the money
-arrives. Your store will live at `your-name.stor.top`.
+You need a Google account, [Payroof Wallet](https://payroof.github.io/wallet/), where the money
+arrives, and a Stor server: [run your own](configuration.md) or use one you trust. Your store will
+live at a subdomain of that server, such as `your-name.example.com`.
 
 ## 1. Share a sheet
 
 [Create an empty sheet](https://docs.google.com/spreadsheets/create), or use one you have. Then share
-it as **Editor** with the address shown on [stor.top](https://stor.top).
+it as **Editor** with the address shown on the server's home page.
 
 ## 2. Create the store
 
-Paste the sheet's link on [stor.top](https://stor.top) and choose a name. Stor adds the tabs your sheet
+Paste the sheet's link on the server's home page and choose a name. Stor adds the tabs your sheet
 lacks, with sample products to edit.
 
 > [!IMPORTANT]
@@ -23,9 +24,12 @@ lacks, with sample products to edit.
 
 ## 3. Connect payments
 
-1. In Payroof Wallet, open **Project → Stores → Connect store**.
-2. Copy its `URL` and `KEY` into the sheet's **Payments** tab.
-3. When Google asks whether the sheet may fetch external data, click **Allow access**: the Tokens
+1. In Payroof Wallet, connect an account to your Payroof server with **Regular addresses**, the default
+   for stores: every order pays an address derived from the account's root key, and you spend it with an
+   ordinary transfer.
+2. Open **Project → Stores → Connect store**.
+3. Copy its `URL` and `KEY` into the sheet's **Payments** tab.
+4. When Google asks whether the sheet may fetch external data, click **Allow access**: the Tokens
    tab reads its dollar rates that way.
 
 The key can create payment addresses and nothing more. It cannot move money.

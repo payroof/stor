@@ -60,8 +60,8 @@ const paths = [
         crypto at your own address and delivers the moment the payment confirms.
       </p>
       <div class="home-actions">
-        <a class="home-button primary" href="https://stor.top">Open a store</a>
-        <a class="home-button" :href="withBase('/getting-started')">Read the guide</a>
+        <a class="home-button primary" :href="withBase('/getting-started')">Open a store</a>
+        <a class="home-button" :href="withBase('/configuration')">Run a server</a>
       </div>
     </header>
 
@@ -92,7 +92,7 @@ const paths = [
           <p class="status" :class="{ error }" role="status"><span>STATUS</span>{{ status }}</p>
         </div>
         <div class="shop">
-          <span class="address">your-name.stor.top</span>
+          <span class="address">your-name.example.com</span>
           <ul>
             <li v-for="(p, i) in live" :key="i" :class="{ sold: !p.left }">
               <strong>{{ p.title }}</strong>

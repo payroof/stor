@@ -8,7 +8,7 @@ categories = ["web-programming::http-server", "command-line-utilities"]
 readme = "README.md"
 # The published crate holds only what it builds from, plus docs (no apps, CI, tests or Docker).
 include = ["/src/**", "/migrations/**", "/web/**", "/config/stortop.example.toml", "/README.md", "/CHANGELOG.md", "/LICENSE-*", "!**/.DS_Store"]
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"

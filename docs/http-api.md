@@ -41,11 +41,11 @@ probes. Stor's origin serves a one-form creation page at `/`.
 
 ```json
 {"subdomain":"my-store","source":"https://docs.google.com/spreadsheets/d/1bEH…B88g/edit?gid=0#gid=0",
- "payments":{"url":"https://api.payroof.top/v1/projects/my-store","key":"prf_…"},
+ "payments":{"url":"https://api.example.com/v1/projects/my-store","key":"prf_…"},
  "altcha":{"challenge":{},"solution":{}}}
 ```
 
-→ `201 {"store":"my-store","url":"https://my-store.stor.top","aliases":[]}`, `aliases` lists the store's addresses under `store_suffix_aliases`.
+→ `201 {"store":"my-store","url":"https://my-store.example.com","aliases":[]}`, `aliases` lists the store's addresses under `store_suffix_aliases`.
 
 `source` is the sheet's link or bare ID. Share the sheet with `share_with` as
 **Editor** first: Stor proves edit access while it prepares the sheet, and a store
@@ -446,7 +446,7 @@ image, or `null`) are [media](#media-objects).
 Every response that holds media gives each one as `{"url", "type", "name"?}`. `type` is
 `image`, `video`, `audio`, `file` or `link`. For a Google Drive file the type comes from
 its MIME type (`file` for a PDF), `name` is its name in Drive and `url` is a link on the
-store's own host (`https://shop.stor.top/media/<token>`). For any other link, `url` is the
+store's own host (`https://shop.example.com/media/<token>`). For any other link, `url` is the
 link as written and `type` comes from its extension (`link` otherwise).
 
 ## Library
@@ -464,7 +464,7 @@ link as written and `type` comes from its extension (`link` otherwise).
       "text": "New this week.",
       "media": [
         {
-          "url": "https://shop.stor.top/media/…",
+          "url": "https://shop.example.com/media/…",
           "type": "video",
           "name": "ep3.mp4"
         }
