@@ -41,7 +41,7 @@ probes. Stor's origin serves a one-form creation page at `/`.
 
 ```json
 {"subdomain":"my-store","source":"https://docs.google.com/spreadsheets/d/1bEH…B88g/edit?gid=0#gid=0",
- "payments":{"url":"https://api.example.com/v1/projects/my-store","key":"prf_…"},
+ "payments":{"url":"https://api.example.com","key":"prf_…"},
  "altcha":{"challenge":{},"solution":{}}}
 ```
 
@@ -52,7 +52,8 @@ probes. Stor's origin serves a one-form creation page at `/`.
 exists only once that succeeded. The mapping `subdomain = sheet` is permanent. A
 subdomain is never reused, and a sheet has one active store.
 
-`payments` is optional. Payroof Wallet sends it: the project's URL and a key that can
+`payments` is optional. Payroof Wallet sends it: the payment server's origin and a key of
+the project that can
 only create payment addresses and register webhooks (`references`, `webhooks`). Stor writes both
 into the sheet's Payments tab and keeps nothing else from the request. On the web page
 the merchant fills in Payments later.
@@ -68,7 +69,7 @@ Tabs already there and filled in are kept. See [Google Sheets](google-sheets.md)
 | `400 invalid_subdomain` | 3–40 lowercase letters, digits or inner hyphens (not first or last) |
 | `400 subdomain_reserved` | A name kept back for technical or ethical reasons (`www`, `login`, brands, `reserved_names`, `blocked_words`) |
 | `400 invalid_source` | Not a Google Sheets link or ID |
-| `400 invalid_payments` | URL not `<allowed server>/v1/projects/<project>`, or an invalid key |
+| `400 invalid_payments` | URL not the origin of an allowed payment server, or an invalid key |
 | `409 subdomain_taken` · `409 source_in_use` | Address taken (ever) · sheet already has a store |
 | `422 source_unreachable` | Sheet missing or not shared with `share_with` |
 | `422 source_read_only` | Shared without edit access |
@@ -398,7 +399,7 @@ events.
 {
   "id": "evt_...",
   "event": "confirmed",
-  "project": "my-store",
+  "project_id": "prj_...",
   "reference": "ord_...",
   "chain": "eip155:1",
   "asset": "eip155:1/slip44:60",
@@ -409,7 +410,7 @@ events.
   "amount": "2000",
   "index": 17,
   "block": {
-    "height": "123",
+    "height": 123,
     "hash": "0x...",
     "time": "2026-12-26T12:00:00Z"
   }

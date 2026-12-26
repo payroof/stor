@@ -27,7 +27,7 @@ development=true
         .execute(&app.db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO connections(store_id,id,origin,project,key_hash,access_ciphertext,webhook_id,webhook_ciphertext,hook_id,status,view_json,created_at) VALUES('a','conn','http://api','p',x'00','x','wh','x','hook','active','{}',0)")
+    sqlx::query("INSERT INTO connections(store_id,id,origin,project_id,key_hash,access_ciphertext,webhook_id,webhook_ciphertext,hook_id,status,view_json,created_at) VALUES('a','conn','http://api','p',x'00','x','wh','x','hook','active','{}',0)")
         .execute(&app.db)
         .await
         .unwrap();

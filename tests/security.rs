@@ -298,7 +298,7 @@ async fn order_display_metadata_uses_its_retired_connection_not_a_new_provider()
         .await
         .unwrap();
     let new = json!({"chains":[{"id":"eip155:1","assets":[{"id":"eip155:1/slip44:60","symbol":"OTHER","decimals":6}]}]});
-    sqlx::query("INSERT INTO connections(store_id,id,origin,project,key_hash,access_ciphertext,webhook_id,webhook_ciphertext,hook_id,status,view_json,created_at) VALUES('a','new','http://api:8080','other',x'00','unused','wh','unused','new-hook','active',?,1)")
+    sqlx::query("INSERT INTO connections(store_id,id,origin,project_id,key_hash,access_ciphertext,webhook_id,webhook_ciphertext,hook_id,status,view_json,created_at) VALUES('a','new','http://api:8080','other',x'00','unused','wh','unused','new-hook','active',?,1)")
         .bind(new.to_string()).execute(&app.db).await.unwrap();
     let view = stortop::commerce::order::view(
         &app,
@@ -365,7 +365,7 @@ development=true
             "prf_key",
         )
         .unwrap();
-        sqlx::query("INSERT INTO connections(store_id,id,origin,project,key_hash,access_ciphertext,webhook_id,webhook_ciphertext,hook_id,status,view_json,created_at) VALUES(?,'conn','http://api:8080','project',?,?,'wh',?,?,'active','{\"chains\":[]}',0)")
+        sqlx::query("INSERT INTO connections(store_id,id,origin,project_id,key_hash,access_ciphertext,webhook_id,webhook_ciphertext,hook_id,status,view_json,created_at) VALUES(?,'conn','http://api:8080','project',?,?,'wh',?,?,'active','{\"chains\":[]}',0)")
             .bind(store)
             .bind(stortop::crypto::hash("prf_key"))
             .bind(access)
@@ -390,8 +390,8 @@ development=true
     app
 }
 fn event() -> Value {
-    json!({"id":"evt-1","event":"confirmed","project":"project","reference":"ref","chain":"eip155:1","asset":"eip155:1/slip44:60","address":"0xabc","transfer":"t1","transaction":"tx","amount":"10","index":0,
-        "block":{"height":"1","hash":"hash","time":stortop::time::rfc(stortop::time::now() - 7300)}})
+    json!({"id":"evt-1","event":"confirmed","project_id":"project","reference":"ref","chain":"eip155:1","asset":"eip155:1/slip44:60","address":"0xabc","transfer":"t1","transaction":"tx","amount":"10","index":0,
+        "block":{"height": 1,"hash":"hash","time":stortop::time::rfc(stortop::time::now() - 7300)}})
 }
 async fn send(
     app: &App,
@@ -437,7 +437,7 @@ async fn webhook_negatives_and_tenant_collision() {
         assert_eq!(error.0.as_u16(), expected);
     }
     let mut wrong_project = event();
-    wrong_project["project"] = json!("other");
+    wrong_project["project_id"] = json!("other");
     assert_eq!(
         send(&app, "hook-a", wrong_project, &[1; 32], now, "evt-1")
             .await
@@ -885,7 +885,7 @@ async fn a_paid_group_leaves_the_rest_of_the_bag() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let api = Router::new().route(
-        "/v1/projects/{project}/references/{reference}",
+        "/v1/references/{reference}",
         put(|| async {
             Json(json!({"destinations":[{"chain":"eip155:1","address":format!("0x{}", "ab".repeat(20))}]}))
         }),
@@ -912,7 +912,6 @@ async fn a_paid_group_leaves_the_rest_of_the_bag() {
     let connection = stortop::payroof::client::Connection {
         id: "conn".into(),
         origin,
-        project: "project".into(),
         token: Zeroizing::new("token".into()),
         view: Value::Null,
     };

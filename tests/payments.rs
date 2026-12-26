@@ -59,7 +59,7 @@ async fn seed(app: &App, origin: &str) {
     let secret = stortop::payroof::signature::encode_webhook_secret(&[1; 32]);
     let webhook = stortop::payroof::client::encrypt(app, &id, "conn", "webhook", &secret).unwrap();
     let access = stortop::payroof::client::encrypt(app, &id, "conn", "access", "prf_key").unwrap();
-    sqlx::query("INSERT INTO connections(store_id,id,origin,project,key_hash,access_ciphertext,webhook_id,webhook_ciphertext,hook_id,status,view_json,created_at) VALUES('a','conn',?,'project',?,?,'wh',?,'hook-a','active','{\"chains\":[]}',0)")
+    sqlx::query("INSERT INTO connections(store_id,id,origin,project_id,key_hash,access_ciphertext,webhook_id,webhook_ciphertext,hook_id,status,view_json,created_at) VALUES('a','conn',?,'project',?,?,'wh',?,'hook-a','active','{\"chains\":[]}',0)")
         .bind(origin)
         .bind(stortop::crypto::hash("prf_key"))
         .bind(access)
@@ -125,9 +125,9 @@ async fn settle(app: &App) {
 fn transfer(event: &str, id: &str, amount: &str) -> Value {
     static SENT: AtomicUsize = AtomicUsize::new(0);
     json!({"id":format!("evt-{}", SENT.fetch_add(1, Ordering::Relaxed)),"event":event,
-        "project":"project","reference":"ref","chain":"eip155:1","asset":ETH,"address":MAINNET,
+        "project_id":"project","reference":"ref","chain":"eip155:1","asset":ETH,"address":MAINNET,
         "from":PAYER,"transfer":id,"transaction":format!("tx-{id}"),"amount":amount,"index":3,
-        "block":{"height":"1","hash":"hash","time":stortop::time::rfc(stortop::time::now())},
+        "block":{"height": 1,"hash":"hash","time":stortop::time::rfc(stortop::time::now())},
         "future":{"field":1}})
 }
 /// The same in a block made `ago` seconds ago.
@@ -301,7 +301,7 @@ async fn a_body_that_can_never_be_valid_is_refused() {
     for (pointer, value, code) in [
         ("/block/time", json!("yesterday"), "invalid_block"),
         ("/block/time", Value::Null, "invalid_event"),
-        ("/block/height", json!("-1"), "invalid_block"),
+        ("/block/height", json!(-1), "invalid_event"),
         ("/index", Value::Null, "invalid_event"),
         ("/amount", json!("04"), "invalid_amount"),
         ("/from", json!("a\u{7}b"), "invalid_event"),
@@ -764,7 +764,7 @@ async fn payment_server() -> (String, Arc<Mutex<(u16, Value)>>) {
     let answer = Arc::new(Mutex::new((200, Value::Null)));
     let server = Router::new()
         .route(
-            "/v1/projects/project/references/{reference}",
+            "/v1/references/{reference}",
             axum::routing::put(
                 |State(answer): State<Arc<Mutex<(u16, Value)>>>| async move {
                     let (status, body) = answer.lock().unwrap().clone();

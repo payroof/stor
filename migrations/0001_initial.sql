@@ -120,7 +120,8 @@ CREATE TABLE connections (
   store_id TEXT NOT NULL REFERENCES stores(id),
   id TEXT NOT NULL,
   origin TEXT NOT NULL,
-  project TEXT NOT NULL,
+  -- The project the key belongs to, as the server identifies it.
+  project_id TEXT NOT NULL,
   key_hash BLOB NOT NULL,
   access_ciphertext TEXT NOT NULL,
   webhook_id TEXT NOT NULL,

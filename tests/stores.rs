@@ -237,7 +237,7 @@ async fn payment_server() -> (String, Arc<Mutex<Vec<String>>>) {
     let authorized = |h: &HeaderMap| h["authorization"] == "Bearer prf_key";
     let server = Router::new()
         .route(
-            "/v1/projects/shop/references/{reference}",
+            "/v1/references/{reference}",
             axum::routing::put(move |h: HeaderMap| {
                 let addresses = addresses.clone();
                 let full = references.lock().unwrap().iter().any(|c| c == "full");
@@ -263,7 +263,7 @@ async fn payment_server() -> (String, Arc<Mutex<Vec<String>>>) {
             }),
         )
         .route(
-            "/v1/projects/shop",
+            "/v1/project",
             get(move |h: HeaderMap| {
                 let calls = views.clone();
                 async move {
@@ -272,7 +272,7 @@ async fn payment_server() -> (String, Arc<Mutex<Vec<String>>>) {
                     }
                     calls.lock().unwrap().push("view".into());
                     Ok(Json(
-                        json!({"project":"shop","chains":[{"id":"eip155:1","name":"Ethereum",
+                        json!({"id":"prj_shop","name":"shop","chains":[{"id":"eip155:1","name":"Ethereum",
                         "assets":[{"id":USDC,"symbol":"USDC","decimals":6},
                                   {"id":"eip155:1/slip44:60","symbol":"ETH","decimals":18}]}]}),
                     ))
@@ -280,7 +280,7 @@ async fn payment_server() -> (String, Arc<Mutex<Vec<String>>>) {
             }),
         )
         .route(
-            "/v1/projects/shop/webhooks",
+            "/v1/webhooks",
             post(move |h: HeaderMap, Json(body): Json<Value>| {
                 let calls = hooks.clone();
                 async move {
@@ -409,7 +409,7 @@ async fn one_request_maps_a_subdomain_to_a_prepared_sheet_for_good() {
             rows: Vec::new(),
         }],
     );
-    let payments = json!({"url": format!("{api}/v1/projects/shop"), "key": "prf_key"});
+    let payments = json!({"url": api, "key": "prf_key"});
     let (status, body) = create(
         &app,
         json!({"subdomain":"shop","source":"mem:fresh","payments":payments}),
@@ -443,7 +443,7 @@ async fn one_request_maps_a_subdomain_to_a_prepared_sheet_for_good() {
     assert_eq!(tokens.rows[1][..3], ["USDC", "Ethereum", USDC]);
     assert_eq!(tokens.rows[1][4], "1");
     let payments_tab = memory.tab("fresh", "Payments");
-    assert_eq!(payments_tab.rows[1][1], format!("{api}/v1/projects/shop"));
+    assert_eq!(payments_tab.rows[1][1], api);
     assert_eq!(payments_tab.rows[2][1], "prf_key");
     // Nothing about the key is kept until the source is read.
     assert_eq!(*calls.lock().unwrap(), ["view"]);
@@ -512,7 +512,7 @@ async fn one_request_maps_a_subdomain_to_a_prepared_sheet_for_good() {
     let (got, body) = create(
         &app,
         json!({"subdomain":"elsewhere","source":"mem:other",
-               "payments":{"url":"https://evil.example/v1/projects/shop","key":"prf_key"}}),
+               "payments":{"url":"https://evil.example","key":"prf_key"}}),
         &[],
     )
     .await;
@@ -567,7 +567,7 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
     let (api, calls) = payment_server().await;
     let (app, memory) = stor(&api).await;
     memory.add("sheet", vec![]);
-    let payments = json!({"url": format!("{api}/v1/projects/shop"), "key": "prf_key"});
+    let payments = json!({"url": api, "key": "prf_key"});
     let (status, _) = create(
         &app,
         json!({"subdomain":"shop","source":"mem:sheet","payments":payments}),
@@ -740,7 +740,7 @@ async fn paid_orders_are_appended_to_history_once() {
     let (api, _) = payment_server().await;
     let (app, memory) = stor(&api).await;
     memory.add("sheet", vec![]);
-    let payments = json!({"url": format!("{api}/v1/projects/shop"), "key": "prf_key"});
+    let payments = json!({"url": api, "key": "prf_key"});
     create(
         &app,
         json!({"subdomain":"shop","source":"mem:sheet","payments":payments}),
@@ -1022,10 +1022,10 @@ async fn report(
             .await
             .unwrap();
     let id = format!("evt_{}_{name}", order["id"].as_str().unwrap());
-    let body = json!({"id": id, "event": event, "project": "shop",
+    let body = json!({"id": id, "event": event, "project_id": "prj_shop",
         "reference": order["id"], "chain": asset.split('/').next().unwrap(), "asset": asset,
         "address": order["address"], "transfer": format!("{id}:0"), "transaction": "0xtx",
-        "amount": amount, "index": 0, "block": {"height": "1", "hash": "0xblock",
+        "amount": amount, "index": 0, "block": {"height": 1, "hash": "0xblock",
             "time": stortop::time::rfc(stortop::time::now())}})
     .to_string();
     let now = stortop::time::now();
@@ -1080,7 +1080,7 @@ async fn access_is_bought_checked_renewed_and_revoked_in_the_sheet() {
     let (api, _) = payment_server().await;
     let (app, memory) = stor(&api).await;
     memory.add("sheet", vec![]);
-    let payments = json!({"url": format!("{api}/v1/projects/shop"), "key": "prf_key"});
+    let payments = json!({"url": api, "key": "prf_key"});
     create(
         &app,
         json!({"subdomain":"shop","source":"mem:sheet","payments":payments}),
@@ -1376,7 +1376,7 @@ async fn live(products: &[&[&str]], items: &[&[&str]]) -> (App, Arc<Memory>, Sto
     let (api, _) = payment_server().await;
     let (app, memory) = stor(&api).await;
     memory.add("sheet", vec![]);
-    let payments = json!({"url": format!("{api}/v1/projects/shop"), "key": "prf_key"});
+    let payments = json!({"url": api, "key": "prf_key"});
     let (status, body) = create(
         &app,
         json!({"subdomain":"shop","source":"mem:sheet","payments":payments}),
@@ -1965,7 +1965,7 @@ async fn drive_files_are_streamed_through_capability_links_and_nothing_else_is()
     memory.share(CLIP, "video/mp4", "clip.mp4", &[7; 1000]);
     memory.share(PDF, "application/pdf", "guide.pdf", b"%PDF-1.7");
     memory.add("sheet", vec![]);
-    let payments = json!({"url": format!("{api}/v1/projects/shop"), "key": "prf_key"});
+    let payments = json!({"url": api, "key": "prf_key"});
     create(
         &app,
         json!({"subdomain":"shop","source":"mem:sheet","payments":payments}),
@@ -3303,7 +3303,7 @@ async fn direct_store(app: &App, id: &str, events: Option<&str>) -> StoreId {
         .unwrap();
     let view = json!({"chains":[{"id":"eip155:1","name":"Ethereum","assets":[
         {"id":USDC,"symbol":"USDC","decimals":6}]}]});
-    sqlx::query("INSERT INTO connections(store_id,id,origin,project,key_hash,access_ciphertext,webhook_id,webhook_ciphertext,hook_id,status,view_json,created_at) VALUES(?,'conn','http://api','shop',x'00','unused','wh','unused',?,'active',?,0)")
+    sqlx::query("INSERT INTO connections(store_id,id,origin,project_id,key_hash,access_ciphertext,webhook_id,webhook_ciphertext,hook_id,status,view_json,created_at) VALUES(?,'conn','http://api','shop',x'00','unused','wh','unused',?,'active',?,0)")
         .bind(id)
         .bind(format!("hook-{id}"))
         .bind(view.to_string())
@@ -3983,7 +3983,7 @@ async fn a_full_payment_server_tells_the_buyer_and_the_seller_and_keeps_the_bag_
     let (api, calls) = payment_server().await;
     let (app, memory) = stor(&api).await;
     memory.add("sheet", vec![]);
-    let payments = json!({"url": format!("{api}/v1/projects/shop"), "key": "prf_key"});
+    let payments = json!({"url": api, "key": "prf_key"});
     let (status, body) = create(
         &app,
         json!({"subdomain":"shop","source":"mem:sheet","payments":payments}),

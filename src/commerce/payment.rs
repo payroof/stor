@@ -29,7 +29,7 @@ pub enum State {
 /// The block a transfer is in. Fields the payment server adds later are ignored.
 #[derive(Deserialize)]
 pub struct Block {
-    pub height: String,
+    pub height: u64,
     pub hash: String,
     /// The block's timestamp (RFC 3339): what says whether a payment was in time.
     pub time: String,
@@ -63,10 +63,6 @@ impl Transfer {
         {
             return Err(Error::bad("invalid_event"));
         }
-        self.block
-            .height
-            .parse::<u64>()
-            .map_err(|_| Error::bad("invalid_block"))?;
         let block_time = chrono::DateTime::parse_from_rfc3339(&self.block.time)
             .map_err(|_| Error::bad("invalid_block"))?
             .timestamp();

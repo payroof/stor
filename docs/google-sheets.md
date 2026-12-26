@@ -207,8 +207,8 @@ tokens. Delete a row to stop accepting that token.
 
 ## Payments
 
-`URL` is `<payment server>/v1/projects/<project>`, `KEY` a key that can only create
-payment addresses. Payroof Wallet fills both in when it creates the store. For a store
+`URL` is the origin of the payment server, such as `https://api.example.com`. `KEY` is a key of
+your project there that can only create payment addresses and register webhooks. Payroof Wallet fills both in when it creates the store. For a store
 made on Stor's page (or from another device), Payroof Wallet → Project → Stores →
 **Connect store** issues the key and shows both, to paste into the Value column. Anyone who
 can read the sheet can read the key: it creates addresses and payment notifications for

@@ -151,10 +151,12 @@ pub async fn setup(
     let layout = sheet::classify(&tabs)?;
     // The payment server's tokens fill the Tokens tab and price the sample products.
     let view = match payments {
-        Some(p) => crate::payroof::client::server_view(app, &p.url, &p.key)
-            .await
-            .ok()
-            .map(|(_, view)| view),
+        Some(p) => match crate::payroof::client::server(app, &p.url) {
+            Ok(origin) => crate::payroof::client::server_view(app, &origin, &p.key)
+                .await
+                .ok(),
+            Err(_) => None,
+        },
         None => None,
     };
     let symbol = view.as_ref().and_then(preferred_symbol);

@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-27
+
+Requires Payroof 0.10.0.
+
+### Breaking
+- No upgrade from 0.5: start with an empty database.
+- `URL` in a sheet's Payments tab, and `payments.url` in `POST /v1/stores`, is only the origin of the payment server, such as `https://api.example.com`. The key selects the project, so a URL with a path is refused.
+- Payment webhooks must have the body of Payroof 0.10: `project_id`, and `block.height` as a number.
+
 ## [0.5.1] - 2026-12-26
 
 Works with Payroof 0.7.0 and later.

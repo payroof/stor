@@ -128,7 +128,7 @@ async fn the_hot_queries_are_served_by_their_indexes() {
             "the order a webhook is about",
             "SELECT id FROM orders
              WHERE store_id='s' AND reference='r' AND connection_id IN
-                   (SELECT id FROM connections WHERE store_id='s' AND origin='o' AND project='p')".into(),
+                   (SELECT id FROM connections WHERE store_id='s' AND origin='o' AND project_id='p')".into(),
             "sqlite_autoindex_orders",
         ),
         (

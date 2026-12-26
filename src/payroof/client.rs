@@ -23,7 +23,6 @@ pub fn allowed(app: &App, origin: &str) -> anyhow::Result<()> {
 pub struct Connection {
     pub id: String,
     pub origin: String,
-    pub project: String,
     pub token: Zeroizing<String>,
     pub view: Value,
 }
@@ -37,7 +36,7 @@ pub async fn active(app: &App, store: &StoreId) -> anyhow::Result<Connection> {
 }
 pub async fn by_id(app: &App, store: &StoreId, connection: &str) -> anyhow::Result<Connection> {
     let r = sqlx::query(
-        "SELECT id,origin,project,access_ciphertext,view_json FROM connections
+        "SELECT id,origin,access_ciphertext,view_json FROM connections
          WHERE store_id=? AND id=? AND status='active'",
     )
     .bind(&store.0)
@@ -55,7 +54,6 @@ pub async fn by_id(app: &App, store: &StoreId, connection: &str) -> anyhow::Resu
     Ok(Connection {
         id,
         origin,
-        project: r.get("project"),
         token: Zeroizing::new(String::from_utf8(b.to_vec())?),
         view: serde_json::from_str(r.get("view_json"))?,
     })
@@ -105,44 +103,37 @@ pub async fn refusal(app: &App, store: &StoreId) -> sqlx::Result<Option<String>>
     .fetch_optional(&app.db)
     .await
 }
-/// The project a Payments URL names, `<origin>/v1/projects/<project>`, on an allowed
-/// payment server.
-pub fn server(app: &App, url: &str) -> anyhow::Result<(String, String)> {
+/// The origin of the payment server a Payments URL names, if this Stor allows it.
+pub fn server(app: &App, url: &str) -> anyhow::Result<String> {
     let u = url::Url::parse(url.trim())?;
-    let project = u
-        .path()
-        .strip_prefix("/v1/projects/")
-        .map(|p| p.trim_end_matches('/'))
-        .filter(|p| {
-            (1..=63).contains(&p.len())
-                && p.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
-        .ok_or_else(|| anyhow::anyhow!("URL must end in /v1/projects/<project>"))?;
     anyhow::ensure!(
-        u.username().is_empty() && u.password().is_none() && u.query().is_none(),
-        "URL must be the plain project address"
+        u.path() == "/"
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.query().is_none()
+            && u.fragment().is_none(),
+        "URL must be the payment server's address alone, like https://api.example.com"
     );
     let origin = u.origin().ascii_serialization();
     allowed(app, &origin).map_err(|_| anyhow::anyhow!("URL is not an allowed payment server"))?;
-    Ok((origin, project.to_string()))
+    Ok(origin)
 }
-/// The project's public view (its networks and tokens), read with the key: proves the
-/// key works for this project.
-pub async fn server_view(app: &App, url: &str, key: &str) -> anyhow::Result<(String, Value)> {
-    let (origin, project) = server(app, url)?;
-    let view = call(
-        app,
-        &origin,
-        key,
-        reqwest::Method::GET,
-        &format!("/v1/projects/{project}"),
-        None,
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("the payment server did not accept the URL and KEY"))?;
-    anyhow::ensure!(view["chains"].is_array(), "invalid project view");
-    Ok((origin, view))
+/// The view of the key's project (its networks and tokens): proves the key works.
+pub async fn server_view(app: &App, origin: &str, key: &str) -> anyhow::Result<Value> {
+    let view = call(app, origin, key, reqwest::Method::GET, "/v1/project", None)
+        .await
+        .map_err(|_| anyhow::anyhow!("the payment server did not accept the URL and KEY"))?;
+    anyhow::ensure!(
+        view["chains"].is_array() && project_id(&view).is_some(),
+        "invalid project view"
+    );
+    Ok(view)
+}
+/// The server's identifier of the project of a view.
+pub fn project_id(view: &Value) -> Option<&str> {
+    view["id"]
+        .as_str()
+        .filter(|id| (1..=128).contains(&id.len()) && !id.chars().any(char::is_control))
 }
 pub async fn call(
     app: &App,

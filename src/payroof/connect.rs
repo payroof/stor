@@ -15,19 +15,17 @@ const VIEW_SECONDS: i64 = 15 * 60;
 /// The server's current view of its tokens, connecting first when the URL or KEY changed.
 /// An unchanged connection's view is reused for [`VIEW_SECONDS`].
 pub async fn ensure(app: &App, store: &StoreId, url: &str, key: &str) -> anyhow::Result<Value> {
-    let (origin, project) = client::server(app, url)?;
+    let origin = client::server(app, url)?;
     let key_hash = crate::crypto::hash(key);
     let current = sqlx::query(
-        "SELECT id,origin,project,key_hash,view_json,viewed_at FROM connections
+        "SELECT id,origin,project_id,key_hash,view_json,viewed_at FROM connections
          WHERE store_id=? AND status='active'",
     )
     .bind(&store.0)
     .fetch_optional(&app.db)
     .await?;
     let same = current.as_ref().filter(|c| {
-        c.get::<String, _>("origin") == origin
-            && c.get::<String, _>("project") == project
-            && c.get::<Vec<u8>, _>("key_hash") == key_hash
+        c.get::<String, _>("origin") == origin && c.get::<Vec<u8>, _>("key_hash") == key_hash
     });
     let now = crate::time::now();
     if let Some(c) = same
@@ -35,8 +33,10 @@ pub async fn ensure(app: &App, store: &StoreId, url: &str, key: &str) -> anyhow:
     {
         return Ok(serde_json::from_str(c.get("view_json"))?);
     }
-    // Proves the key works for this project, and reads its tokens.
-    let (_, view) = client::server_view(app, url, key).await?;
+    // Proves the key works, and reads its project and tokens.
+    let view = client::server_view(app, &origin, key).await?;
+    let project =
+        client::project_id(&view).ok_or_else(|| anyhow::anyhow!("invalid project view"))?;
     if let Some(c) = same {
         sqlx::query("UPDATE connections SET view_json=?,viewed_at=? WHERE store_id=? AND id=?")
             .bind(view.to_string())
@@ -54,7 +54,7 @@ pub async fn ensure(app: &App, store: &StoreId, url: &str, key: &str) -> anyhow:
         &origin,
         key,
         reqwest::Method::POST,
-        &format!("/v1/projects/{project}/webhooks"),
+        "/v1/webhooks",
         Some(json!({
             "url": format!("{}/v1/webhooks/{hook}", app.config.origin.trim_end_matches('/')),
             // The server sends `orphaned` to whoever got the `seen` it retracts, unasked.
@@ -76,7 +76,7 @@ pub async fn ensure(app: &App, store: &StoreId, url: &str, key: &str) -> anyhow:
     // the previous one is removed instead of piling up on the server.
     let replaced = current
         .filter(|c| {
-            c.get::<String, _>("origin") == origin && c.get::<String, _>("project") == project
+            c.get::<String, _>("origin") == origin && c.get::<&str, _>("project_id") == project
         })
         .map(|c| c.get::<String, _>("id"));
     sqlx::query("UPDATE connections SET status='retired' WHERE store_id=? AND status='active'")
@@ -85,14 +85,14 @@ pub async fn ensure(app: &App, store: &StoreId, url: &str, key: &str) -> anyhow:
         .await?;
     sqlx::query(
         "INSERT INTO connections
-         (store_id,id,origin,project,key_hash,access_ciphertext,webhook_id,webhook_ciphertext,
+         (store_id,id,origin,project_id,key_hash,access_ciphertext,webhook_id,webhook_ciphertext,
           hook_id,status,view_json,created_at,viewed_at)
          VALUES(?,?,?,?,?,?,?,?,?,'active',?,?,?)",
     )
     .bind(&store.0)
     .bind(&id)
     .bind(&origin)
-    .bind(&project)
+    .bind(project)
     .bind(key_hash)
     .bind(client::encrypt(app, store, &id, "access", key)?)
     .bind(webhook_id)
@@ -117,7 +117,7 @@ pub async fn ensure(app: &App, store: &StoreId, url: &str, key: &str) -> anyhow:
                 &origin,
                 key,
                 reqwest::Method::DELETE,
-                &format!("/v1/projects/{project}/webhooks/{old}"),
+                &format!("/v1/webhooks/{old}"),
                 None,
             )
             .await;

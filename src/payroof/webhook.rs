@@ -21,7 +21,7 @@ use sqlx::{Row, sqlite::SqliteRow};
 pub struct Event {
     pub id: String,
     pub event: State,
-    pub project: String,
+    pub project_id: String,
     pub reference: String,
     pub chain: String,
     pub asset: String,
@@ -42,7 +42,7 @@ pub async fn receive(
     body: Bytes,
 ) -> Result<StatusCode> {
     let c = sqlx::query(
-        "SELECT c.store_id,c.id,c.origin,c.project,c.webhook_ciphertext FROM connections c
+        "SELECT c.store_id,c.id,c.origin,c.project_id,c.webhook_ciphertext FROM connections c
          JOIN stores s ON s.id=c.store_id WHERE c.hook_id=? AND s.status='active'",
     )
     .bind(&hook)
@@ -73,7 +73,7 @@ pub async fn receive(
         .map_err(|_| Error::unauthorized())?;
     let event: Event = serde_json::from_slice(&body).map_err(|_| Error::bad("invalid_event"))?;
     if h.get("payroof-id").and_then(|s| s.to_str().ok()) != Some(&event.id)
-        || event.project != c.get::<String, _>("project")
+        || event.project_id != c.get::<&str, _>("project_id")
     {
         return Err(Error::bad("invalid_event"));
     }
@@ -169,13 +169,13 @@ async fn order_of(
     sqlx::query_scalar(
         "SELECT id FROM orders
          WHERE store_id=? AND reference=? AND connection_id IN
-               (SELECT id FROM connections WHERE store_id=? AND origin=? AND project=?)",
+               (SELECT id FROM connections WHERE store_id=? AND origin=? AND project_id=?)",
     )
     .bind(&store.0)
     .bind(reference)
     .bind(&store.0)
     .bind(connection.get::<String, _>("origin"))
-    .bind(connection.get::<String, _>("project"))
+    .bind(connection.get::<String, _>("project_id"))
     .fetch_optional(&mut **tx)
     .await
 }

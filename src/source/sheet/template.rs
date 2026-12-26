@@ -559,7 +559,7 @@ pub fn payments_template(url: &str, key: &str) -> Vec<Vec<Cell>> {
             text("URL"),
             text(url),
             text(
-                "Where payments are made: your Payroof server and project. Payroof Wallet → Project → Stores → Connect store gives it.",
+                "Where payments are made: the address of your Payroof server. Payroof Wallet → Project → Stores → Connect store gives it.",
             ),
         ],
         vec![

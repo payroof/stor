@@ -322,11 +322,7 @@ pub async fn map(
         &connection.origin,
         &connection.token,
         reqwest::Method::PUT,
-        &format!(
-            "/v1/projects/{}/references/{}",
-            connection.project,
-            r.get::<String, _>("reference")
-        ),
+        &format!("/v1/references/{}", r.get::<&str, _>("reference")),
         None,
     )
     .await?;
