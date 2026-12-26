@@ -46,12 +46,17 @@ async fn customer(app: &App, id: &str, seen_days_ago: i64) {
         .unwrap();
 }
 async fn order(app: &App, id: &str, status: &str, expired_days_ago: i64) {
-    sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,address,items_json,delivery_ciphertext,created_at,expires_at) VALUES('a',?,?,'conn',?,?,'eip155:1','eip155:1/slip44:60','10','0xabc','[]','x',0,?)")
+    sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,items_json,delivery_ciphertext,created_at,expires_at) VALUES('a',?,?,'conn',?,?,'eip155:1','eip155:1/slip44:60','10','[]','x',0,?)")
         .bind(id)
         .bind(stortop::crypto::hash("buyer"))
         .bind(id)
         .bind(status)
         .bind(stortop::time::now() - expired_days_ago * DAY)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO order_addresses(store_id,order_id,chain,address) VALUES('a',?,'eip155:1','0xabc')")
+        .bind(id)
         .execute(&app.db)
         .await
         .unwrap();
@@ -66,30 +71,41 @@ async fn count(app: &App, sql: &'static str) -> i64 {
 }
 
 #[tokio::test]
-async fn unpaid_orders_are_forgotten_after_their_window_and_the_days_they_are_asked_about() {
+async fn unpaid_orders_are_forgotten_a_month_after_their_window() {
     let app = app().await;
     customer(&app, "buyer", 0).await;
-    // `reconcile_days` is 7: an unpaid order goes 30 days after those.
-    order(&app, "old", "expired", 38).await;
+    order(&app, "old", "expired", 31).await;
     order(&app, "old_failed", "failed", 40).await;
-    order(&app, "recent", "expired", 37).await;
+    order(&app, "recent", "expired", 29).await;
     order(&app, "paid", "delivered", 400).await;
     order(&app, "reviewed", "manual_review", 400).await;
     order(&app, "open", "awaiting_payment", 0).await;
     // Even an "expired" one with something paid into it is not forgotten.
     order(&app, "late", "expired", 400).await;
-    sqlx::query("INSERT INTO payments(store_id,order_id,transfer,amount,confirmed) VALUES('a','late','t','1',0)")
+    sqlx::query("INSERT INTO payments(store_id,order_id,transfer,amount,confirmed,block_time) VALUES('a','late','t','1',0,0)")
         .execute(&app.db)
         .await
         .unwrap();
+    // One whose History row is still to be written stays until it is.
+    order(&app, "untold", "expired", 400).await;
+    sqlx::query(
+        "INSERT INTO history_outbox(store_id,order_id,status) VALUES('a','untold','manual_review')",
+    )
+    .execute(&app.db)
+    .await
+    .unwrap();
     assert!(stortop::retention::tick(&app).await.unwrap() >= 2);
     let kept: Vec<String> = sqlx::query_scalar("SELECT id FROM orders ORDER BY id")
         .fetch_all(&app.db)
         .await
         .unwrap();
-    assert_eq!(kept, ["late", "open", "paid", "recent", "reviewed"]);
+    assert_eq!(
+        kept,
+        ["late", "open", "paid", "recent", "reviewed", "untold"]
+    );
     // Their stock holds went with them, the others' stayed.
-    assert_eq!(count(&app, "SELECT COUNT(*) FROM allocations").await, 5);
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM allocations").await, 6);
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM order_addresses").await, 6);
     // Nothing more to do.
     assert_eq!(stortop::retention::tick(&app).await.unwrap(), 0);
 }
@@ -165,5 +181,30 @@ async fn proofs_counters_and_webhooks_are_forgotten_in_bounded_batches() {
             .await
             .unwrap(),
         "new"
+    );
+}
+
+#[tokio::test]
+async fn webhooks_are_remembered_as_long_as_configured() {
+    let mut app = app().await;
+    std::sync::Arc::get_mut(&mut app)
+        .unwrap()
+        .config
+        .received_events_days = 60;
+    for (id, age) in [("old", 61), ("kept", 59)] {
+        sqlx::query("INSERT INTO received_events(store_id,connection_id,id,body_hash,received_at) VALUES('a','conn',?,x'00',?)")
+            .bind(id)
+            .bind(stortop::time::now() - age * DAY)
+            .execute(&app.db)
+            .await
+            .unwrap();
+    }
+    stortop::retention::tick(&app).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT id FROM received_events")
+            .fetch_one(&app.db)
+            .await
+            .unwrap(),
+        "kept"
     );
 }

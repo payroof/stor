@@ -1,6 +1,9 @@
 //! Checkout and orders: an order is made in one transaction (stock, codes and answers held),
 //! then given its payment address by the payment server, and shown to its customer.
-use super::access;
+use super::{
+    access,
+    rules::{Status, Times},
+};
 use crate::{
     App,
     http::error::{Error, Result},
@@ -9,7 +12,10 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sqlx::Row;
+use std::collections::BTreeMap;
 use zeroize::Zeroizing;
+/// The seconds a buyer has to pay.
+pub const WINDOW_SECONDS: i64 = 3600;
 pub fn aad(store: &StoreId, order: &str) -> String {
     format!("stortop:v1:{}:order:{order}:delivery", store.0)
 }
@@ -177,8 +183,8 @@ pub async fn checkout(
         "INSERT INTO orders
          (store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,
           items_json,delivery_ciphertext,created_at,expires_at,access_hash,access_ciphertext,
-          answers_ciphertext,next_check)
-         VALUES(?,?,?,?,?,'creating',?,?,?,?,?,?,?,?,?,?,NULL)",
+          answers_ciphertext,due_at)
+         VALUES(?,?,?,?,?,'creating',?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(&store.0)
     .bind(&id)
@@ -191,10 +197,18 @@ pub async fn checkout(
     .bind(serde_json::to_string(&items)?)
     .bind(sealed)
     .bind(now)
-    .bind(now + 1800)
+    .bind(now + WINDOW_SECONDS)
     .bind(key.as_deref().map(|key| access::hash(key)))
     .bind(sealed_key)
     .bind(sealed_answers)
+    .bind(
+        Times::new(
+            now + WINDOW_SECONDS,
+            app.config.inclusion_grace_minutes,
+            app.config.seen_hold_hours,
+        )
+        .due(Status::Creating, now),
+    )
     .execute(&mut *tx)
     .await?;
     for line in &lines {
@@ -236,30 +250,72 @@ pub async fn checkout(
     }
     tx.commit().await?;
     // Idempotent PUT happens outside the writer. A crash leaves a durable creating order for the worker.
-    if map(app, store, &id, &connection).await.is_err() {
-        let mut tx = crate::db::write(&app.db).await?;
-        super::inventory::transition(&mut tx, store, &id, false).await?;
-        sqlx::query(
-            "UPDATE orders SET status='failed' WHERE store_id=? AND id=? AND status='creating'",
-        )
-        .bind(&store.0)
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        return Err(Error(
-            axum::http::StatusCode::BAD_GATEWAY,
-            "mapping_unavailable",
-        ));
+    if let Err(error) = map(app, store, &id, &connection).await {
+        abandon(app, store, &id, &connection, &error).await?;
+        return Err(match error {
+            MapError::Refused(_) => Error(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "orders_unavailable",
+            ),
+            _ => Error(axum::http::StatusCode::BAD_GATEWAY, "mapping_unavailable"),
+        });
     }
     view(app, store, customer, &id, origin).await
 }
+/// Why an order got no payment address.
+#[derive(Debug)]
+pub enum MapError {
+    /// The payment server takes no new orders for now: why, for the seller.
+    Refused(&'static str),
+    /// Its answer can't be used: there is no address on the order's network.
+    Unusable,
+    /// It couldn't be asked, or what it said couldn't be stored: worth another try.
+    Unavailable(anyhow::Error),
+}
+impl From<anyhow::Error> for MapError {
+    fn from(error: anyhow::Error) -> Self {
+        match error
+            .downcast_ref::<client::Rejection>()
+            .and_then(client::Rejection::refusal)
+        {
+            Some(reason) => Self::Refused(reason),
+            None => Self::Unavailable(error),
+        }
+    }
+}
+impl From<sqlx::Error> for MapError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Unavailable(error.into())
+    }
+}
+/// The addresses by chain of a reference's `destinations`. They may differ between chains.
+fn destinations(mapping: &Value) -> Option<BTreeMap<String, String>> {
+    let mut addresses = BTreeMap::new();
+    for destination in mapping["destinations"].as_array()? {
+        let chain = destination["chain"].as_str()?;
+        let address = destination["address"].as_str()?;
+        let valid = (1..=128).contains(&chain.len())
+            && !chain.chars().any(char::is_control)
+            && address.len() == 42
+            && address.starts_with("0x")
+            && address[2..].bytes().all(|b| b.is_ascii_hexdigit());
+        if !valid
+            || addresses
+                .insert(chain.to_string(), address.to_ascii_lowercase())
+                .is_some()
+        {
+            return None;
+        }
+    }
+    Some(addresses)
+}
+/// Gives a `creating` order its payment addresses, every one the payment server returns.
 pub async fn map(
     app: &App,
     store: &StoreId,
     id: &str,
     connection: &client::Connection,
-) -> anyhow::Result<()> {
+) -> std::result::Result<(), MapError> {
     let r=sqlx::query("SELECT reference,chain,customer_hash,items_json FROM orders WHERE store_id=? AND id=? AND status='creating'").bind(&store.0).bind(id).fetch_one(&app.db).await?;
     let mapping = client::call(
         app,
@@ -274,52 +330,89 @@ pub async fn map(
         None,
     )
     .await?;
-    let chain: String = r.get("chain");
-    let destinations = mapping["destinations"]
-        .as_array()
-        .ok_or_else(|| anyhow::anyhow!("missing destinations"))?;
-    let matches: Vec<_> = destinations
-        .iter()
-        .filter(|d| d["chain"] == chain)
-        .collect();
-    anyhow::ensure!(matches.len() == 1, "destination chain mismatch");
-    let address = matches[0]["address"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("missing address"))?;
-    anyhow::ensure!(
-        address.len() == 42
-            && address.starts_with("0x")
-            && address[2..].bytes().all(|b| b.is_ascii_hexdigit()),
-        "invalid receive address"
-    );
+    let addresses = destinations(&mapping)
+        .filter(|a| a.contains_key(r.get::<&str, _>("chain")))
+        .ok_or(MapError::Unusable)?;
     let mut tx = crate::db::write(&app.db).await?;
     let n = sqlx::query(
-        "UPDATE orders SET address=?,status='awaiting_payment'
+        "UPDATE orders SET status='awaiting_payment'
          WHERE store_id=? AND id=? AND status='creating' AND expires_at>?",
     )
-    .bind(address.to_ascii_lowercase())
     .bind(&store.0)
     .bind(id)
     .bind(crate::time::now())
     .execute(&mut *tx)
     .await?
     .rows_affected();
-    if n == 1 {
-        // From now on the payment server is asked what the address received.
-        crate::payroof::reconcile::schedule(&mut *tx, store, id, app.config.reconcile_days).await?;
-        // Only this order's lines leave the bag. Other payment groups stay in it.
-        sqlx::query(
-            "DELETE FROM carts WHERE store_id=? AND customer_hash=?
-             AND sku IN (SELECT json_extract(value,'$.sku') FROM json_each(?))",
-        )
+    if n != 1 {
+        return Err(anyhow::anyhow!("order no longer creating").into());
+    }
+    for (chain, address) in &addresses {
+        sqlx::query("INSERT INTO order_addresses(store_id,order_id,chain,address) VALUES(?,?,?,?)")
+            .bind(&store.0)
+            .bind(id)
+            .bind(chain)
+            .bind(address)
+            .execute(&mut *tx)
+            .await?;
+    }
+    // Only this order's lines leave the bag. Other payment groups stay in it.
+    sqlx::query(
+        "DELETE FROM carts WHERE store_id=? AND customer_hash=?
+         AND sku IN (SELECT json_extract(value,'$.sku') FROM json_each(?))",
+    )
+    .bind(&store.0)
+    .bind(r.get::<Vec<u8>, _>("customer_hash"))
+    .bind(r.get::<String, _>("items_json"))
+    .execute(&mut *tx)
+    .await?;
+    // The server takes orders again.
+    sqlx::query("UPDATE connections SET refusal=NULL WHERE store_id=? AND id=?")
         .bind(&store.0)
-        .bind(r.get::<Vec<u8>, _>("customer_hash"))
-        .bind(r.get::<String, _>("items_json"))
+        .bind(&connection.id)
         .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
+    Ok(())
+}
+/// Ends a `creating` order that gets no address: it is `failed`, its stock goes back on
+/// sale, and a refusal of the payment server is kept for the seller's status line.
+pub async fn abandon(
+    app: &App,
+    store: &StoreId,
+    id: &str,
+    connection: &client::Connection,
+    error: &MapError,
+) -> anyhow::Result<()> {
+    let mut tx = crate::db::write(&app.db).await?;
+    let n = sqlx::query(
+        "UPDATE orders SET status='failed',due_at=NULL
+         WHERE store_id=? AND id=? AND status='creating'",
+    )
+    .bind(&store.0)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if n == 1 {
+        super::inventory::transition(&mut tx, store, id, false).await?;
+    }
+    if let MapError::Refused(reason) = error {
+        sqlx::query("UPDATE connections SET refusal=?,refused_at=? WHERE store_id=? AND id=?")
+            .bind(reason)
+            .bind(crate::time::now())
+            .bind(&store.0)
+            .bind(&connection.id)
+            .execute(&mut *tx)
+            .await?;
     }
     tx.commit().await?;
-    anyhow::ensure!(n == 1, "order no longer creating");
+    tracing::warn!(
+        worker = "commerce",
+        operation = "map",
+        ?error,
+        "order got no payment address"
+    );
     Ok(())
 }
 /// An order as its customer sees it. `origin` is the address the request came to, which
@@ -331,13 +424,18 @@ pub async fn view(
     id: &str,
     origin: &str,
 ) -> Result<Value> {
-    let r = sqlx::query("SELECT * FROM orders WHERE store_id=? AND customer_hash=? AND id=?")
-        .bind(&store.0)
-        .bind(customer)
-        .bind(id)
-        .fetch_optional(&app.db)
-        .await?
-        .ok_or_else(Error::not_found)?;
+    // The address is the one on the order's own network.
+    let r = sqlx::query(
+        "SELECT o.*,a.address FROM orders o LEFT JOIN order_addresses a
+           ON a.store_id=o.store_id AND a.order_id=o.id AND a.chain=o.chain
+         WHERE o.store_id=? AND o.customer_hash=? AND o.id=?",
+    )
+    .bind(&store.0)
+    .bind(customer)
+    .bind(id)
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or_else(Error::not_found)?;
     let mut paid = num_bigint::BigUint::default();
     for a in sqlx::query_scalar::<_, String>(
         "SELECT amount FROM payments WHERE store_id=? AND order_id=?",
@@ -382,7 +480,7 @@ pub async fn view(
         .unwrap_or(Value::Null);
     // What reached the address in another token or on another network, shown as the
     // order's own payments are: exact, with the display of the token when it is known.
-    // Confirmed, it has left the order for the merchant (`manual_review`).
+    // Confirmed, it is for the merchant to refund.
     let mut stray = Vec::new();
     for t in sqlx::query(
         "SELECT chain,asset,amount,confirmed FROM stray_payments

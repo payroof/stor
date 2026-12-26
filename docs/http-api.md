@@ -1,7 +1,12 @@
-# Stor · HTTP reference
+---
+title: HTTP API
+description: Every route, status and error code of Stor, with store creation and store CSS.
+---
 
-Routes, store creation, the storefront, store CSS, requests, responses and
-errors. For running Stor, see the [README](../README.md).
+# HTTP API
+
+Routes, store creation, the storefront, store CSS, requests, responses and errors. To run a server,
+see [Configuration](configuration.md).
 
 ## HTTP routes
 
@@ -32,7 +37,7 @@ There is nothing else: no store keys, sessions, admin pages or edit routes. A st
 edited only in its Google Sheet. `/healthz` and `/readyz` are process and readiness
 probes. Stor's origin serves a one-form creation page at `/`.
 
-### Create: one request
+## Create: one request
 
 ```json
 {"subdomain":"my-store","source":"https://docs.google.com/spreadsheets/d/1bEH…B88g/edit?gid=0#gid=0",
@@ -48,7 +53,7 @@ exists only once that succeeded. The mapping `subdomain = sheet` is permanent. A
 subdomain is never reused, and a sheet has one active store.
 
 `payments` is optional. Payroof Wallet sends it: the project's URL and a key that can
-only create payment addresses (`references`, `paths`, `webhooks`). Stor writes both
+only create payment addresses and register webhooks (`references`, `webhooks`). Stor writes both
 into the sheet's Payments tab and keeps nothing else from the request. On the web page
 the merchant fills in Payments later.
 
@@ -72,7 +77,7 @@ Tabs already there and filled in are kept. See [Google Sheets](google-sheets.md)
 | `503 source_unavailable` | Stor has no Google credentials configured |
 | `429 rate_limited` | Per-minute and per-day creation limits per client |
 
-### Stores after creation
+## Stores after creation
 
 Every `sync_seconds` Stor reads the sheet: Branding (title, description, website,
 style), Payments (URL, KEY), Tokens and the Catalog, then Content and, when the sheet has
@@ -84,7 +89,7 @@ Payments tab's STATUS line (`Live · 12 products`, or what to fix). Paid orders 
 appended to History. A sheet that can't be read (deleted, or no longer shared) for
 `deactivate_after_days` deactivates the store for good.
 
-### Storefront
+## Storefront
 
 Storefronts show a product grid, each card opens that product's page at
 `/p/{sku}` (History API navigation: Back/Forward, reloads and shared links work, an
@@ -105,7 +110,7 @@ Public catalog `assets` contains only symbol/decimal/identity display metadata.
 Orders use their own connection's `asset_display`, not a newer provider's metadata.
 Unknown decimals are explicitly shown as atomic units, never guessed.
 
-### Store theme and CSS · v1
+## Store theme and CSS · v1
 
 The first word of `Style` on the sheet's Branding tab is the theme (any case):
 
@@ -165,14 +170,98 @@ ALTCHA returns the challenge object. Solve it and submit
 On the tenant host, GET catalog establishes a host-only customer cookie:
 
 ```json
-{"store":{"title":"My store","description":"Digital goods","website":null,"theme":"auto","library":false},"status":{"status":"active"},"products":[{"sku":"guide","title":"Guide","description":"Download","price":"$12","images":[{"url":"https://cdn.example/guide.jpg","type":"image"}],"payment_options":[{"asset":"eip155:1/slip44:60","amount":"1000"}],"available":10,"on_sale":true,"on_sale_from":null,"on_sale_until":null,"questions":[{"text":"Name on the receipt","required":true}]}],"assets":[{"id":"eip155:1/slip44:60","chain":"eip155:1","network":"Ethereum","symbol":"ETH","decimals":18}]}
+{
+  "store": {
+    "title": "My store",
+    "description": "Digital goods",
+    "website": null,
+    "theme": "auto",
+    "library": false
+  },
+  "status": {
+    "status": "active"
+  },
+  "products": [
+    {
+      "sku": "guide",
+      "title": "Guide",
+      "description": "Download",
+      "price": "$12",
+      "images": [
+        {
+          "url": "https://cdn.example/guide.jpg",
+          "type": "image"
+        }
+      ],
+      "payment_options": [
+        {
+          "asset": "eip155:1/slip44:60",
+          "amount": "1000"
+        }
+      ],
+      "available": 10,
+      "on_sale": true,
+      "on_sale_from": null,
+      "on_sale_until": null,
+      "questions": [
+        {
+          "text": "Name on the receipt",
+          "required": true
+        }
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "id": "eip155:1/slip44:60",
+      "chain": "eip155:1",
+      "network": "Ethereum",
+      "symbol": "ETH",
+      "decimals": 18
+    }
+  ]
+}
 ```
 
 GET cart, PUT `cart/guide` with `{"quantity":2}`, DELETE `cart/guide`, and
 DELETE cart all return the resulting cart (200):
 
 ```json
-{"items":[{"id":"guide","sku":"guide","title":"Guide","quantity":2,"on_sale":true,"on_sale_from":null,"questions":[],"answers":[],"answered":true,"payment_options":[{"asset":"eip155:1/slip44:60","unit_amount":"1000","line_total":"2000"}]}],"groups":[{"skus":["guide"],"payment_options":[{"asset":"eip155:1/slip44:60","amount":"2000"}]}]}
+{
+  "items": [
+    {
+      "id": "guide",
+      "sku": "guide",
+      "title": "Guide",
+      "quantity": 2,
+      "on_sale": true,
+      "on_sale_from": null,
+      "questions": [],
+      "answers": [],
+      "answered": true,
+      "payment_options": [
+        {
+          "asset": "eip155:1/slip44:60",
+          "unit_amount": "1000",
+          "line_total": "2000"
+        }
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "skus": [
+        "guide"
+      ],
+      "payment_options": [
+        {
+          "asset": "eip155:1/slip44:60",
+          "amount": "2000"
+        }
+      ]
+    }
+  ]
+}
 ```
 
 An empty cart is `{"items":[],"groups":[]}`. Quantities are 1–100. Any products can
@@ -183,7 +272,7 @@ with totals. A cart whose items share an asset is one group.
 DELETE removes, while PUT sets rather than increments. Browser mutations require
 the exact tenant Origin and customer cookie.
 
-### Questions and sale windows
+## Questions and sale windows
 
 A product's `questions` (from the Catalog's `Ask`) are `[{"text","required"}]`, at most 5.
 Its answers belong to the bag line: send them with `PUT /v1/cart/{sku}` as `answers`, one
@@ -214,18 +303,66 @@ POST checkout input:
 
 The proof placeholders must be replaced by real solved objects. `skus` names the
 cart items the order pays for (normally one group). They must all be in the cart
-(`409 cart_changed`) and accept `asset` (`409 incompatible_payment_options`). Once
+(`409 cart_changed`) and accept `asset` (`409 incompatible_payment_options`). When the
+payment server takes no new orders (its address quota or capacity is reached, it is short
+of disk space, or it is still starting), checkout answers `503 orders_unavailable`, holds
+no stock, leaves the bag, and the sheet's `STATUS` line says why. Any other failure to get
+an address is `502 mapping_unavailable`. Once
 the order has its address, only those items leave the cart. Checkout and
 GET `/v1/orders/{id}` return the customer-owned immutable order:
 
 ```json
-{"id":"ord_...","status":"awaiting_payment","chain":"eip155:1","asset":"eip155:1/slip44:60","amount":"2000","paid":"0","remaining":"2000","address":"0x...","asset_display":{"id":"eip155:1/slip44:60","chain":"eip155:1","network":"Ethereum","symbol":"ETH","decimals":18},"items":[{"sku":"guide","title":"Guide","quantity":2,"unit_amount":"1000","image":null}],"expires_at":"2026-10-08T12:30:00Z","transaction":null,"stray":[]}
+{
+  "id": "ord_...",
+  "status": "awaiting_payment",
+  "chain": "eip155:1",
+  "asset": "eip155:1/slip44:60",
+  "amount": "2000",
+  "paid": "0",
+  "remaining": "2000",
+  "address": "0x...",
+  "asset_display": {
+    "id": "eip155:1/slip44:60",
+    "chain": "eip155:1",
+    "network": "Ethereum",
+    "symbol": "ETH",
+    "decimals": 18
+  },
+  "items": [
+    {
+      "sku": "guide",
+      "title": "Guide",
+      "quantity": 2,
+      "unit_amount": "1000",
+      "image": null
+    }
+  ],
+  "expires_at": "2026-10-08T12:30:00Z",
+  "transaction": null,
+  "stray": []
+}
 ```
 
 Each item of an order whose product asked questions carries `answers`:
 `[{"question":"Name on the receipt","answer":"Ada"}]`, from the order's sealed copy.
 
-An order accepts several payments to its address. They count together once they sum to `amount`. `partial` means some but not all arrived. An order that expires with any payment goes to `manual_review`. `seen` never delivers. A payment that is taken back by a chain reorganisation before it confirms (the payment server reports it `orphaned`) stops counting, and the status goes back down (`seen` to `partial` or `awaiting_payment`). Matching `confirmed` changes the status to `delivered`,
+An order has one payment address on each network the payment server watches for it; they
+may differ, and `address` is the one on the order's own network. The buyer has an hour
+(`expires_at`). Several payments count together, and each counts as **timely** when its
+block's timestamp is no later than the **deadline**: `expires_at` plus
+`inclusion_grace_minutes`. When its webhook arrives never matters.
+
+| Status | Meaning |
+|---|---|
+| `awaiting_payment`, `partial` | Nothing, or only part, has been seen. `partial` goes back down when a reorganisation takes a transfer back (`orphaned`) |
+| `seen` | The whole amount was seen in time and waits for confirmation. Stock stays reserved, also past the deadline, for `seen_hold_hours`. Nothing is delivered |
+| `delivered` | The timely confirmed transfers reach `amount`, however late Stor hears of them. Final |
+| `late_payment` | The same, but nothing is left to deliver (stock or codes). Final |
+| `manual_review` | The merchant's to settle: confirmed transfers reach `amount` only with late ones; or a timely payment was still unconfirmed `seen_hold_hours` after the deadline; or the deadline passed with less than `amount` while something (part of it, or a stray transfer) confirmed. A timely confirmation still delivers it |
+| `expired` | The deadline passed with nothing confirmed. A timely transfer heard of later brings it back (`seen`, if its stock is still there, or `delivered`) |
+| `failed` | The order got no payment address |
+
+A matching `confirmed` that completes the order changes the status to `delivered`,
 sets `transaction`, and adds `"delivery":["Secret instructions","Secret instructions"]`
 (one unit per unit bought; the periods of a product with a period are delivered once).
 For a product with [codes](google-sheets.md#codes) each unit is a code taken from its pool
@@ -241,13 +378,11 @@ What reaches the address in another token, or on another network, than the order
 for counts toward nothing. The order lists it as `stray`, exactly as `paid` is, with the
 token's display metadata when the connection knows it:
 `[{"chain":"eip155:8453","asset":"eip155:8453/erc20:0x...","amount":"2500000","confirmed":true,"asset_display":{...}|null}]`
-(`[]` when none). A stray transfer never blocks the order: it stays payable, and a correct payment
-confirmed afterwards (even after the window, while stock lasts) delivers it. Once a stray
-transfer is confirmed the storefront tells the buyer what arrived and that the seller will sort
-it out, and the seller is told to refund it: a History row (Status `stray payment`, with the
-transaction) and an `order.stray_payment` [event](events.md), one for each stray transfer. An
-order that expires, or is already expired, with a confirmed stray payment goes to `manual_review`
-like one that expires part-paid.
+(`[]` when none). A stray transfer never blocks the order: it stays payable, and a correct
+payment confirmed in time delivers it. Once a stray transfer is confirmed the storefront tells
+the buyer what arrived and that the seller will sort it out, and the seller is told to refund
+it: a History row (Status `stray payment`, with the transaction) and an `order.stray_payment`
+[event](events.md), one for each stray transfer.
 There is no cross-customer or cross-tenant order lookup.
 
 Catalog products and cart items carry `access` and `renewal` (the bag's key holds the
@@ -256,46 +391,57 @@ product already, so buying it again extends it and takes no stock). The cart car
 may hold it now and the quantity counts periods.
 
 The Payroof server sends POST `/v1/webhooks/{hook}` with `Payroof-Id`,
-`Payroof-Timestamp`, and `Payroof-Signature`:
+`Payroof-Timestamp`, and `Payroof-Signature`. Webhooks are the only source of payment
+events.
 
 ```json
-{"id":"evt_...","event":"confirmed","project":"my-store","reference":"ord_...","chain":"eip155:1","asset":"eip155:1/slip44:60","address":"0x...","transfer":"tr_...","transaction":"0x...","amount":"2000","block":{"height":"123","hash":"0x..."}}
+{
+  "id": "evt_...",
+  "event": "confirmed",
+  "project": "my-store",
+  "reference": "ord_...",
+  "chain": "eip155:1",
+  "asset": "eip155:1/slip44:60",
+  "address": "0x...",
+  "from": "0x...",
+  "transfer": "tr_...",
+  "transaction": "0x...",
+  "amount": "2000",
+  "index": 17,
+  "block": {
+    "height": "123",
+    "hash": "0x...",
+    "time": "2026-12-26T12:00:00Z"
+  }
+}
 ```
 
-`event` is `seen`, `confirmed` or `orphaned` (sent after a reorganisation removes a
-transfer the webhook was sent `seen` for, with the same payload). An `orphaned` event takes
-back a transfer that isn't confirmed. For a confirmed one it is refused (`400
-invalid_event`) and logged: a payment server halts instead of orphaning what it confirmed.
-Transfers to the order's address in another token or network are recorded and, once
-confirmed, leave the order to the merchant (see above).
+The signature is HMAC-SHA256 over `timestamp + "." + exact_raw_body` using the
+subscription secret. It and the timestamp (±300 seconds) are checked before the body is
+parsed. `from` (the payer) is optional; every other field shown is required, and unknown
+fields are ignored.
 
-The body is the transfer: `id`, `event`, `project`, `reference`, `chain`, `asset`,
-`address`, `from` (the payer, when the server says), `transfer`, `transaction`, `amount` and
-`block`. Unknown fields are ignored.
-
-Signature is HMAC-SHA256 over `timestamp + "." + exact_raw_body` using the
-subscription secret. Valid accepted/idempotent callbacks return 204.
-
-Webhooks are not the only way Stor learns of a payment: they stop being retried after
-a while, and a server can be down when one is sent. A worker asks the payment server
-(`GET /v1/projects/{project}/references/{reference}/transfers`, with the connection's
-own key, retired connections included) what each order's address received, every minute
-for orders awaiting payment, partly paid or seen, and for orders that expired or are in
-`manual_review` at half their age (every 15 minutes at first, at most once a day), until
-`reconcile_days` (default 7) after their window ended, so a payment sent late is found.
-The answer must be about the order (its project, reference and address) and its transfers
-well formed, or it is refused whole; fields Stor doesn't know (a newer server adds some,
-such as a transfer's `from`) are ignored. It goes through the same code as the webhooks,
-once per transfer, so a webhook and a poll racing over a transfer change nothing twice.
-A `429` leaves that connection alone for as long as it asks (a minute at least, an hour at
-most). A tick asks 8 connections, at most 60 orders each, the longest-waiting first, so a
-backlog never grows the work of a tick.
+- `event` is `seen`, `confirmed` or `orphaned` (a reorganisation removed a transfer). An
+  `orphaned` event takes back a transfer that isn't confirmed; for one never heard of it
+  does nothing. For a confirmed one it is refused (`400 invalid_event`): a payment server
+  halts instead of orphaning what it confirmed.
+- A transfer is one however often it is reported, by event `id` and by `transfer`. A
+  confirmed one never goes back to `seen`, and one mined again after a reorganisation
+  takes its new block's time.
+- It counts for the order whose ID is `reference`, at the address that order has on
+  `chain`. Anything else (another address, a chain the order has no address on, an unknown
+  reference) is logged, remembered and answered 204: sending it again couldn't help.
+- **204 means stored**: it is answered only after the commit. A database that can't be
+  written, a full disk included, is a 5xx with nothing applied, and the server sends the
+  event again. `503 order_initializing` asks the same while the order's address is being
+  recorded. A body that can never be valid is a 4xx.
+- Received events are remembered for `received_events_days` (30 at least).
 
 `store.library` tells whether the store has any content, so a client can offer the
 library only when it makes sense. `images` (and an order item's `image`, its first
 image, or `null`) are [media](#media-objects).
 
-### Media objects
+## Media objects
 
 Every response that holds media gives each one as `{"url", "type", "name"?}`. `type` is
 `image`, `video`, `audio`, `file` or `link`. For a Google Drive file the type comes from
@@ -303,12 +449,30 @@ its MIME type (`file` for a PDF), `name` is its name in Drive and `url` is a lin
 store's own host (`https://shop.stor.top/media/<token>`). For any other link, `url` is the
 link as written and `type` comes from its extension (`link` otherwise).
 
-### Library
+## Library
 
 `GET /v1/library` returns everything the viewer can open now, newest first:
 
 ```json
-{"checked_at":"2026-11-01T10:00:00Z","items":[{"id":"itm_4kQ1…","date":"2026-10-30T00:00:00Z","title":"Episode 3","text":"New this week.","media":[{"url":"https://shop.stor.top/media/…","type":"video","name":"ep3.mp4"}]}],"next":null}
+{
+  "checked_at": "2026-11-01T10:00:00Z",
+  "items": [
+    {
+      "id": "itm_4kQ1…",
+      "date": "2026-10-30T00:00:00Z",
+      "title": "Episode 3",
+      "text": "New this week.",
+      "media": [
+        {
+          "url": "https://shop.stor.top/media/…",
+          "type": "video",
+          "name": "ep3.mp4"
+        }
+      ]
+    }
+  ],
+  "next": null
+}
 ```
 
 An item is visible when its Date has come and its `Requires` are met: empty, or the
@@ -328,7 +492,7 @@ signed by Stor: an edited or foreign one is `400 invalid_cursor`). `next` is `nu
 last page. The media links of an item last `content_link_seconds` (default 1 hour): read
 the library again for fresh ones.
 
-### Media
+## Media
 
 `GET /media/{token}` on a store's host streams a Google Drive file the merchant shared
 with Stor. Stor keeps no copy: the file comes from Drive as it is read, with `Range`
@@ -349,7 +513,7 @@ max-age=<seconds the link has left>`, `X-Content-Type-Options: nosniff`,
 sites and apps embed it). Media has its own rate limit (`media_per_minute`), and the
 request deadline covers the headers only: the body is streamed for as long as it is read.
 
-### Errors
+## Errors
 
 Errors are `{"error":"invalid_quantity","message":"invalid quantity","request_id":"req_..."}`.
 Use codes/status, not message wording. No error exposes credentials or SQL.
@@ -369,4 +533,4 @@ Use codes/status, not message wording. No error exposes credentials or SQL.
 | 416 | A media range outside the file (`range_not_satisfiable`) |
 | 429 | Rate limited |
 | 500 | Unexpected or corrupt persisted state |
-| 503 | Local database unavailable, no source configured, or the order's payment address is still being created (`order_initializing`) |
+| 503 | Local database unavailable, no source configured, the payment server takes no new orders (`orders_unavailable`), or the order's payment address is still being created (`order_initializing`) |

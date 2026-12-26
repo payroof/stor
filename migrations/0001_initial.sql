@@ -132,9 +132,10 @@ CREATE TABLE connections (
   -- When `view_json` was read from the server: it is read again after a while, not at
   -- every sync of every store.
   viewed_at INTEGER NOT NULL DEFAULT 0,
-  -- Until when the server asked not to be polled (a 429): no order of this connection is
-  -- reconciled before it.
-  poll_after INTEGER NOT NULL DEFAULT 0,
+  -- Why the server took no new order when last refused (quota, capacity, disk), and
+  -- when: shown on the source's status line. Cleared by the next order it takes.
+  refusal TEXT,
+  refused_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(store_id,id)
 );
 CREATE UNIQUE INDEX one_active_connection ON connections(store_id) WHERE status='active';
@@ -149,7 +150,6 @@ CREATE TABLE orders (
   chain TEXT NOT NULL,
   asset TEXT NOT NULL,
   expected_amount TEXT NOT NULL,
-  address TEXT,
   items_json TEXT NOT NULL,
   delivery_ciphertext TEXT NOT NULL,
   created_at INTEGER NOT NULL,
@@ -162,11 +162,10 @@ CREATE TABLE orders (
   answers_ciphertext TEXT,
   -- The codes taken from the products' pools when the payment confirmed, sealed.
   codes_ciphertext TEXT,
-  -- When the payment server is next asked what the order's address received (see
-  -- `src/payroof/reconcile.rs`): NULL when there is nothing left to ask, which keeps the
-  -- order out of `order_due`. Changes with every poll, so it is not among the immutable
-  -- columns. An order is made without one (`creating`), and gets one when it has an address.
-  next_check INTEGER DEFAULT 0,
+  -- When the order must be looked at again without a new transfer (just after its
+  -- deadline, then at its hold end, see `src/commerce/rules.rs`): NULL when only a webhook
+  -- can change it, which keeps it out of `order_deadline`.
+  due_at INTEGER,
   PRIMARY KEY(store_id,id),
   CHECK((access_hash IS NULL)=(access_ciphertext IS NULL)),
   UNIQUE(store_id,connection_id,reference),
@@ -174,23 +173,29 @@ CREATE TABLE orders (
   FOREIGN KEY(store_id,connection_id) REFERENCES connections(store_id,id)
 );
 -- What each worker or request looks orders up by.
-CREATE INDEX order_due ON orders(store_id,connection_id,next_check) WHERE next_check IS NOT NULL;
-CREATE INDEX order_window ON orders(expires_at) WHERE status IN ('creating','awaiting_payment','partial','seen');
+CREATE INDEX order_deadline ON orders(due_at) WHERE due_at IS NOT NULL;
 CREATE INDEX order_mapping ON orders(created_at) WHERE status='creating';
 CREATE INDEX order_dead ON orders(expires_at) WHERE status IN ('expired','failed');
 CREATE INDEX order_customer ON orders(store_id,customer_hash);
 CREATE INDEX order_access ON orders(store_id,access_hash) WHERE access_hash IS NOT NULL;
--- An order that can't change any more is no longer asked about.
-CREATE TRIGGER order_settled AFTER UPDATE OF status ON orders
-WHEN NEW.status IN ('delivered','late_payment','failed')
-BEGIN UPDATE orders SET next_check=NULL WHERE store_id=NEW.store_id AND id=NEW.id; END;
 CREATE TRIGGER immutable_order BEFORE UPDATE OF store_id,id,customer_hash,connection_id,reference,chain,asset,expected_amount,items_json,delivery_ciphertext,access_hash,access_ciphertext,answers_ciphertext ON orders
 BEGIN SELECT RAISE(ABORT,'immutable_order'); END;
 CREATE TRIGGER immutable_codes BEFORE UPDATE OF codes_ciphertext ON orders
 WHEN OLD.codes_ciphertext IS NOT NULL
 BEGIN SELECT RAISE(ABORT,'immutable_codes'); END;
-CREATE TRIGGER immutable_address BEFORE UPDATE OF address ON orders
-WHEN OLD.address IS NOT NULL AND NEW.address IS NOT OLD.address
+
+-- The order's payment addresses, one per chain the payment server watches for it, written
+-- as the order leaves `creating`. They may differ between chains: a transfer counts only
+-- at the address of its own chain.
+CREATE TABLE order_addresses (
+  store_id TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  chain TEXT NOT NULL,
+  address TEXT NOT NULL,
+  PRIMARY KEY(store_id,order_id,chain),
+  FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
+);
+CREATE TRIGGER immutable_address BEFORE UPDATE ON order_addresses
 BEGIN SELECT RAISE(ABORT,'immutable_address'); END;
 
 CREATE TABLE payments (
@@ -201,11 +206,13 @@ CREATE TABLE payments (
   -- The payer's address, when the payment server says whom the transfer came from.
   payer TEXT,
   confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1)),
+  -- The time of the block it is in: what says whether it was in time.
+  block_time INTEGER NOT NULL,
   PRIMARY KEY(store_id,order_id,transfer),
   FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
 );
 
--- What reached an order's address in another token or on another network than the order
+-- What reached an order's addresses in another token or on another network than the order
 -- asked for. It counts toward nothing and never blocks the order: a correct payment still
 -- pays it. Once one is confirmed the seller is told (History row and `order.stray_payment`
 -- event, see the triggers below) to refund it. Kept apart from `payments` so no total can add it up.
@@ -220,6 +227,8 @@ CREATE TABLE stray_payments (
   transaction_id TEXT NOT NULL,
   payer TEXT,
   confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1)),
+  -- The time of the block it is in: what says whether it was in time.
+  block_time INTEGER NOT NULL,
   PRIMARY KEY(store_id,order_id,transfer),
   FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
 );

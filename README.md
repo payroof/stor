@@ -30,135 +30,62 @@ Or run your own server: one small binary, SQLite, no build step for the web page
 | Unlock content | A Content tab of notes, files, video and links for everyone, or only for holders |
 | Give every unit a code | A Codes tab pools license keys or vouchers: held at checkout, handed out on payment, written back to the sheet |
 | Ask and schedule | Questions before the bag, a sale window (`From`, `Until`) |
-| Never miss a payment | Webhooks and a reconciliation worker feed one payment path, so a lost webhook or a late payment still arrives |
+| Judge payments by the chain | A payment is in time by its block's timestamp, however late its webhook arrives. One made too late is left to you, never delivered by itself |
 | Tell your own systems | A signed request to your `EVENTS` address when an order is paid, late or needs review |
 
 ## How it works
 
 ```text
   Google Sheet ──► Stor ──► Storefront ──► Bag ──► Order ──► Payroof address ──► Buyer pays
-  Catalog           │        you.stor.top           │            (one per order)        │
-  Branding          │                               ▼                                   ▼
+  Catalog           │        you.stor.top           │            (one per order         │
+  Branding          │                               ▼             and network)          ▼
   Payments          │                       stock, codes held             Payroof sees the transfer
-  Access  Content   │                                                    │                   │
-  Codes   History   │                                           signed webhook        reconciliation poll
-                    │                                           seen / confirmed /    (every minute, then
-                    │                                           orphaned              backing off)
-                    │                                                    └─────────┬─────────┘
-                    │                                                              ▼
-                    │                                                  commerce::payment::apply
-                    │                                                  one transaction, idempotent
-                    ▼                                                              │
-       History row · Access row · Codes cell · signed event ◄────── delivered ◄────┘
+  Access  Content   │                                                                   │
+  Codes   History   │                                           signed webhook ◄────────┘
+                    │                                           seen / confirmed / orphaned
+                    │                                                    │
+                    │                                                    ▼
+                    │                                     one payment path, one set of rules
+                    │                                        one transaction, idempotent
+                    ▼                                                    │
+       History row · Access row · Codes cell · signed event ◄───── delivered
 ```
 
 ### The payment path
 
-A transfer reaches an order three ways, and all three become the same `Transfer` applied
-by one function in one SQLite transaction. A webhook and a poll racing over a transfer
-change nothing twice.
+Payroof's signed webhooks are the only source of payment events. A transfer is recorded
+once however often it is reported, and the order becomes what one set of rules says from
+what it received, when, and what is left in stock.
 
 ```text
   webhook  seen ─────────┐
-  webhook  confirmed ────┼──►  apply(order, transfers)  ──►  payments (one row per transfer)
-  webhook  orphaned ─────┤         │                          stray_payments (other token/network)
-  poll     list ─────────┘         ▼
-                          confirmed total >= amount ?
-                          │ yes                     │ no
-                          ▼                         ▼
-              take stock + codes + access      awaiting_payment / partial / seen
-              ├─ all taken ──► delivered
-              └─ nothing left ─► late_payment
+  webhook  confirmed ────┼──►  apply(order, transfer) ──►  payments (one row per transfer)
+  webhook  orphaned ─────┘                                 stray_payments (other token/network)
+                                                                  │
+  deadline, hold end ───────────────────────────────────────────► rules
+                                                                  │
+        timely confirmed >= amount ──► delivered (or late_payment: nothing left)
+        confirmed >= amount only with late transfers ──► manual_review
+        otherwise ──► awaiting_payment / partial / seen, then expired or manual_review
 ```
+
+A transfer is **timely** when its block's timestamp is no later than the **deadline**: the
+order's hour to pay plus `inclusion_grace_minutes`.
 
 ### The order lifecycle
 
 ```text
-                         address made                      window ends, nothing paid
+                         addresses made                deadline, nothing confirmed
   creating ─────────────────────────► awaiting_payment ───────────────────────────────► expired
      │                                     │  ▲                                           │
-     │ Payroof unreachable                 ▼  │ transfer taken back (reorg)               │ a late, full
-     ▼                                  partial ──► seen                                  │ payment
-   failed                                  │         │                                    ▼
-                                           │         │ confirmed total >= amount     delivered
-                       window ends with    │         ▼                               or late_payment
-                       something paid      │     delivered / late_payment
-                                           ▼
-                                     manual_review
-                    (a stray transfer in another token or network is flagged to
-                     the seller to refund, but never blocks a correct payment)
+     │ no address                          ▼  │ transfer taken back (reorg)               │ a timely
+     ▼                                 partial · seen ── seen_hold_hours ──┐              │ payment
+   failed                                  │        after the deadline     ▼              │ heard late
+                                           │                        manual_review         │
+                                           ▼                               │              │
+                          delivered / late_payment  ◄──────────────────────┴──────────────┘
+                                                        timely confirmation
 ```
-
-| Status | Meaning | Asked about at the payment server |
-|---|---|---|
-| `creating` | Stock held, payment address not made yet | no (a worker finishes it) |
-| `awaiting_payment`, `partial`, `seen` | Open | every minute |
-| `expired` | Window ended with nothing paid (a confirmed stray payment makes it `manual_review`) | at half its age, 15 minutes to a day, until `reconcile_days` |
-| `manual_review` | The window ended with something paid but not the whole order | as `expired` |
-| `delivered` | Paid in full and confirmed | no |
-| `late_payment` | Paid, but nothing was left to deliver | no |
-| `failed` | The payment address could not be made | no |
-
-### Events for your own systems
-
-```text
-  status changes to delivered / late_payment / manual_review,
-  or a stray payment (another token or network) confirms
-        │  (same transaction, only if the store has EVENTS)
-        ▼
-  event_outbox ──► built when sent ──► POST https://your.hook   Stor-Signature: v1=HMAC
-        ▲                                 │   HTTPS :443, public IPs only, no redirects
-        │  backoff 20 s ... 4 h, a day     ▼
-        └───────────── 2xx? ── no ────  store left alone until its next try
-                         │ yes
-                         ▼
-                      forgotten
-```
-
-See [Events](docs/events.md) for the payload and how to verify it.
-
-## Built to run for years
-
-Stor runs on a 1 vCPU, 1 GB server. Every query a worker runs often is served by an index
-(asserted by `tests/indexes.rs`), every worker does a bounded amount of work a tick, and
-everything that grows has a retention rule.
-
-| Concern | How it is bounded |
-|---|---|
-| Orders waiting on payment | Each has a `next_check`; a tick asks at most 8 connections x 60 orders, a rate-limited payment server is left alone, and an order stops being asked about `reconcile_days` after it expired |
-| Unpaid and expired orders | Forgotten (with their stock holds) `reconcile_days` + 30 days after their window |
-| Events | Read by store and sequence; a failing endpoint costs one attempt per backoff however long its queue; given up after a day, failed rows kept 30 days |
-| Outboxes (History, Access, Codes) | Per store, 100 rows a batch; a store or an order that fails delays only itself |
-| Visitors | A customer with nothing in the bag is forgotten after a day, one with a bag after 30 days; customers with orders stay |
-| Webhooks, proofs, counters | Received webhooks are remembered 30 days; proofs and rate counters until they expire |
-| SQLite | WAL, `synchronous=NORMAL`, `busy_timeout` 5 s, a 64 MiB log cap, planner statistics refreshed on close, one writer at a time (`BEGIN IMMEDIATE`) |
-| Payment server load | A store's token list is read every 15 minutes, not at every sync |
-
-## Install
-
-The command is called `stortop`.
-
-- **Homebrew:** `brew install payroof/tap/stor`
-- **Cargo:** `cargo install stortop`
-- **Docker:** `docker pull ghcr.io/payroof/stor:0.4.0` (see [`compose.yaml`](compose.yaml))
-- **Prebuilt binaries:** download from [GitHub Releases](https://github.com/payroof/stor/releases).
-
-## Quick start
-
-You need a [Payroof](https://github.com/payroof/payroof) server (0.6.0 or later) and a
-Google service account whose key file you give Stor.
-
-```sh
-export STORTOP_MASTER_KEY=$(openssl rand -hex 32)
-export STORTOP_ALTCHA_KEY=$(openssl rand -hex 32)
-curl -O https://raw.githubusercontent.com/payroof/stor/main/config/stortop.example.toml
-# edit it: origin, store_suffix, payroof_origins, google_credentials
-stortop stortop.example.toml
-```
-
-Open <http://127.0.0.1:8081> to create a store (or let Payroof Wallet do it in one click).
-It is served at `http://<store>.stor.localhost:8081`. For Docker and production setup, see
-[Configuration](docs/configuration.md).
 
 ## The sheet
 
@@ -186,13 +113,16 @@ whatever they are named.
 | `GET /v1/access` | Does this key hold this product? (bearer key, open CORS) |
 | `GET /v1/library` | What a key or customer can open |
 | `GET /media/{token}` | A Drive file streamed through a signed link |
-| `POST /v1/webhooks/{hook}` | Payroof's signed reports |
+| `POST /v1/webhooks/{hook}` | Payroof's signed reports, the only source of payments |
 | `GET /healthz`, `/readyz` | Liveness and readiness |
 
 Details: [HTTP reference](docs/http-api.md).
 
 ## Documentation
 
+Read it at **[payroof.github.io/stor](https://payroof.github.io/stor/)**, or here:
+
+- [Getting started](docs/getting-started.md): from an empty sheet to a first sale
 - [Configuration](docs/configuration.md): config keys, environment, Docker, running from source
 - [Google Sheets](docs/google-sheets.md): the tabs, prices, questions, sale windows, Codes, Access, History and Stats
 - [Access](docs/access.md): licenses, subscriptions and ad slots, checked with one request

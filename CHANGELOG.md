@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-26
+
+Requires Payroof 0.7.0.
+
+### Breaking
+- No upgrade from 0.4.0: the schema is rewritten. Start with an empty database.
+- Payroof's webhooks are the only source of payment events. The reconciliation worker, its schedule and the config key `reconcile_days` are gone, and a file that still has the key is refused. Payroof must send `index` and `block.time`; a webhook without them is a `400`.
+- A buyer has an hour to pay (was 30 minutes). A transfer is in time by its block's timestamp, up to `inclusion_grace_minutes` after that hour. One mined later is never delivered automatically: its order goes to `manual_review`, even while stock remains.
+- An order that ends undelivered goes to `manual_review` only when money confirmed. One with only unconfirmed transfers past its deadline is `expired`, and a full payment still unconfirmed `seen_hold_hours` later releases its stock and goes to `manual_review`.
+- A webhook counts only at the address the order has on the transfer's chain. The Payments key needs `references` and `webhooks`, no longer `paths`.
+- `manual_review` is no longer final against the clock: a timely `seen` or confirmation heard of later brings the order back.
+
+### Added
+- A documentation site, <https://payroof.github.io/stor/>, with a guide for getting started.
+- Every destination of a reference is kept (`order_addresses`): addresses may differ between networks.
+- Config `inclusion_grace_minutes` (0-60, default 5), `seen_hold_hours` (1-720, default 24) and `received_events_days` (30-365, default 30).
+- When the payment server takes no new orders (`address_quota_exceeded`, `address_capacity`, `chains_not_ready`, `storage_low`), checkout answers `503 orders_unavailable`, the stock goes back, and the sheet's `STATUS` line says why.
+- The order page says when a seen payment is waiting for confirmation after the window, and what a late or reviewed payment means.
+
+### Changed
+- One pure function (`commerce::rules::decide`) decides every order status. A worker settles orders whose deadline or hold end passed, 100 at a time.
+- A webhook is answered 2xx only after its commit, and every database error, a full disk included, is a 5xx. Commits are synced to disk (`synchronous=FULL`), so a power cut cannot lose an acknowledged payment.
+- Unpaid orders are forgotten 30 days after their window.
+
 ## [0.4.0] - 2026-12-21
 
 Requires Payroof 0.6.0 or later (transfers and webhooks gain the payer's `from`).

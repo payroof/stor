@@ -1,3 +1,8 @@
+---
+title: Events
+description: Signed requests from Stor to your own systems when an order is paid or needs you.
+---
+
 # Events
 
 Stor can tell your own systems what happens to your orders. It implements no Telegram,
@@ -25,8 +30,8 @@ set is never sent.
 | Type | When | `order.status` |
 |---|---|---|
 | `order.paid` | The payment confirmed and the order was delivered | `delivered` |
-| `order.late_payment` | The payment confirmed with nothing left to deliver (stock or codes ran out, or a renewal's access was taken) | `late_payment` |
-| `order.manual_review` | The order needs you: its window ended with something paid but not the whole order (or only a stray payment) | `manual_review` |
+| `order.late_payment` | A payment made in time confirmed with nothing left to deliver (stock or codes ran out, or a renewal's access was taken) | `late_payment` |
+| `order.manual_review` | The order needs you: it was paid only after the deadline, in part or with a stray transfer alone, or a timely payment is still unconfirmed `seen_hold_hours` later. A timely confirmation can still deliver it (`order.paid` follows) | `manual_review` |
 | `order.stray_payment` | A transfer in another token or on another network than the order asked for confirmed: refund it | whatever the order is (it carries on) |
 
 An event is queued in the same moment the order's status changes (or the stray transfer
@@ -67,10 +72,10 @@ changes or blocks the order: the buyer can still pay it correctly, and then you 
 ```
 
 - `amount` is the order's total in the token's unit, exactly; `amount_atomic` the same in
-  its smallest unit. `transaction` is the transaction that settled the order, or `null`
-  (an order left for review has none).
+  its smallest unit. `transaction` is the confirmed transaction that settled the order, or
+  `null` (an order left for review when a deadline passed may have none).
 - `payers` lists the addresses the confirmed transfers came from, when the payment server
-  said (Payroof 0.6.0 and later), else `[]`.
+  said, else `[]`.
 - `answers` are the buyer's answers to the product's `Ask` questions, `[]` when it asks
   nothing. `access` is the product's `Access` cell (`null`, `lifetime` or a period).
 - `access_key` is the key the order granted, for `order.paid`; otherwise `null`. It is
@@ -97,6 +102,8 @@ Every request has these headers:
 This is the scheme Payroof signs its webhooks with. Verify the **raw** body before
 parsing it, compare in constant time, and refuse a timestamp more than five minutes off.
 
+Node.js:
+
 ```js
 // Node 20+
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -111,6 +118,8 @@ export function verify(secret, headers, rawBody) {
     timingSafeEqual(Buffer.from(given), Buffer.from(expected));
 }
 ```
+
+Python:
 
 ```python
 import base64, hashlib, hmac, time

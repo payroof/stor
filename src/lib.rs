@@ -2,7 +2,7 @@
 //! delivery. Each store is a subdomain mapped to one source (a Google Sheet), and
 //! payments go through a Payroof server.
 //!
-//! The `stortop` binary is [`startup`] plus [`http::router`] and the four [`workers`].
+//! The `stortop` binary is [`startup`] plus [`http::router`] and the three [`workers`].
 //! To embed Stor with a custom [`source::Source`] (an in-memory one in tests, say),
 //! build a [`State`] with [`State::new`] and serve it the same way:
 //!
@@ -11,7 +11,6 @@
 //! let workers = [
 //!     stortop::workers::start(app.clone()),
 //!     stortop::workers::start_sync(app.clone()),
-//!     stortop::workers::start_reconcile(app.clone()),
 //!     stortop::workers::start_events(app.clone()),
 //! ];
 //! let router = stortop::http::router(app.clone())

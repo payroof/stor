@@ -1,3 +1,8 @@
+---
+title: Configuration
+description: The Stor configuration file, keys, Docker and running from source.
+---
+
 # Configuration
 
 Stor reads one TOML file, passed as the only argument (`stortop <config.toml>`). Start
@@ -18,7 +23,9 @@ every key and its default.
 | `sync_seconds` | How often each sheet is read (30-3600, default 120) |
 | `deactivate_after_days` | A sheet unreadable this long ends its store (default 7) |
 | `content_link_seconds` | How long the media links of gated content last (60-86400, default 3600). Links to public catalog images last until the end of the next UTC day, whatever this says |
-| `reconcile_days` | How long after its window ends an order is still asked about at the payment server, so a payment sent late (or whose webhook never came) still reaches it (1-90, default 7). An order that expired unpaid is forgotten 30 days after that |
+| `inclusion_grace_minutes` | A buyer has an hour to pay. A transfer is in time when its block's timestamp is no later than the end of that window plus this (0-60, default 5). When the webhook arrives never matters |
+| `seen_hold_hours` | How long after that deadline a payment made in time but not yet confirmed keeps the order's stock reserved, before the order is left to the merchant (1-720, default 24) |
+| `received_events_days` | How long a received webhook is remembered, to answer a repeat (30-365, default 30) |
 | `development` | Allows HTTP origins. Events may also go to HTTP, other ports and private addresses. **Never in production** |
 | `trusted_proxies` | CIDRs whose forwarding headers set the client IP |
 | `reserved_names`, `blocked_words` | Store names refused whole (brands, phishing bait) and words refused in any name (sexual content, abuse, hate, illegal trade, fraud). The example file lists the defaults. Stor's technical names (`www`, `api`, `mail`, `login`, ...) are always reserved |

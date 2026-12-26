@@ -1,3 +1,8 @@
+---
+title: 'Access: licenses, subscriptions and slots'
+description: 'Sell access with Stor and let your app, site or script ask who holds it.'
+---
+
 # Access: licenses, subscriptions and slots
 
 A product can grant **access** instead of, or as well as, a delivery. Your app, site or
@@ -89,7 +94,14 @@ curl -s https://shop.stor.top/v1/access?sku=pro \
 ```
 
 ```json
-{"sku":"pro","title":"Pro","active":true,"since":"2026-11-29T10:00:00Z","until":"2026-12-29T10:00:00Z","checked_at":"2026-11-29T12:00:00Z"}
+{
+  "sku": "pro",
+  "title": "Pro",
+  "active": true,
+  "since": "2026-11-29T10:00:00Z",
+  "until": "2026-12-29T10:00:00Z",
+  "checked_at": "2026-11-29T12:00:00Z"
+}
 ```
 
 - `active`: the key holds the product now. `until` is when that access ends (`null`:

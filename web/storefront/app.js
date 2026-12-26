@@ -31,7 +31,7 @@ import {
   amount,
   defaultAsset,
   networkTone,
-  orderTone,
+  orderState,
   tokenTone,
   parseAccessFragment,
   accessLabel,
@@ -70,7 +70,7 @@ const state = {
   library: { items: [], next: null, loading: false, failed: false },
 };
 // An order is polled until it is delivered or failed. Once its payment window has
-// ended it is polled slowly, since a late payment can still be delivered.
+// ended it is polled slowly, since a payment made in time can still be heard of.
 const final = new Set(["delivered", "failed"]);
 const active = new Set(["creating", "awaiting_payment", "partial", "seen"]);
 let pollTimer;
@@ -704,28 +704,6 @@ function updateBuy() {
   el("product-total").textContent = soldOut ? "" : total;
   el("product-add").disabled = !buyable;
 }
-// Order states: which of Pay → Confirm → Deliver it is at, whether it went wrong
-// there, a title, and the one instruction that matters when something is off.
-const orderStates = {
-  creating: [0, false, "Preparing", ""],
-  awaiting_payment: [0, false, "Awaiting payment", ""],
-  partial: [0, false, "Partly paid", ""],
-  seen: [1, false, "Payment detected", "Don't send it again."],
-  delivered: [2, false, "Delivered", ""],
-  expired: [
-    0,
-    true,
-    "Expired",
-    "Payment no longer expected. Sent late, it's delivered while in stock.",
-  ],
-  failed: [0, true, "Order failed", "Don't pay."],
-  late_payment: [1, true, "Paid late", "Out of stock. Contact the merchant."],
-  manual_review: [1, true, "Under review", "Contact the merchant. Don't pay again."],
-};
-// The window is the merchant's stock reservation, counted from the server's expires_at.
-const lapsed = (order) =>
-  ["awaiting_payment", "partial"].includes(order.status) &&
-  Date.parse(order.expires_at) <= Date.now();
 let expiryTimer;
 function renderExpiry(order) {
   clearTimeout(expiryTimer);
@@ -807,19 +785,13 @@ function accessCard(order) {
 }
 function renderOrder(order) {
   state.order = order;
-  const [step, problem, title, help] = orderStates[lapsed(order) ? "expired" : order.status] || [
-    0,
-    false,
-    "Checking",
-    "Refresh before sending anything.",
-  ];
-  const paying = ["creating", "awaiting_payment", "partial"].includes(order.status) && !lapsed(order);
+  const { step, problem, title, help, tone, paying } = orderState(order);
   const delivered = order.status === "delivered";
   el("order-id").textContent = `#${order.id.slice(-6)}`;
   // The stepper shows where the order is. Its name is announced, and only a problem
   // or a next step is spelled out.
   el("order-status-title").textContent = title;
-  el("order-status-title").dataset.tone = orderTone(order.status, lapsed(order));
+  el("order-status-title").dataset.tone = tone;
   el("order-help").dataset.tone = problem ? "problem" : "";
   // What arrived in another token or network is said, until the order is delivered.
   const notice = order.status === "delivered" ? null : strayNotice(order);
@@ -1198,7 +1170,7 @@ el("history-open").addEventListener("click", () =>
       const row = node("tr");
       try {
         const order = await request(`/v1/orders/${encodeURIComponent(id)}`);
-        const ended = lapsed(order);
+        const { title, tone } = orderState(order);
         const open = action(
           "",
           () => {
@@ -1211,8 +1183,8 @@ el("history-open").addEventListener("click", () =>
         open.setAttribute("aria-label", `Open order ${id.slice(-6)}`);
         const first = order.items?.[0]?.title || "";
         const more = (order.items?.length || 0) - 1;
-        const status = node("span", orderStates[ended ? "expired" : order.status]?.[2] || "Checking", "status-chip");
-        status.dataset.tone = orderTone(order.status, ended);
+        const status = node("span", title, "status-chip");
+        status.dataset.tone = tone;
         const [name, items, total, where] = ["th", "td", "td", "td"].map((tag) => node(tag));
         name.scope = "row";
         name.append(open);

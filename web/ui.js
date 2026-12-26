@@ -528,6 +528,59 @@ export function orderTone(status, lapsed = false) {
     }[status] || "danger"
   );
 }
+// Order states: which of Pay → Confirm → Deliver it is at, whether it went wrong there,
+// a title, and the one instruction that matters when something is off.
+const orderStates = {
+  creating: [0, false, "Preparing", ""],
+  awaiting_payment: [0, false, "Awaiting payment", ""],
+  partial: [0, false, "Partly paid", ""],
+  seen: [1, false, "Payment detected", "Don't send it again."],
+  delivered: [2, false, "Delivered", ""],
+  expired: [
+    0,
+    true,
+    "Expired",
+    "Don't send anything now. If you paid in time, this page updates once the payment is seen.",
+  ],
+  failed: [0, true, "Order failed", "Don't pay."],
+  late_payment: [
+    1,
+    true,
+    "Paid, but sold out",
+    "Nothing was left when your payment confirmed. Contact the merchant for a refund. Don't pay again.",
+  ],
+  manual_review: [
+    1,
+    true,
+    "Under review",
+    "Your payment needs the merchant: it may be incomplete, late or still unconfirmed. Contact them. Don't pay again.",
+  ],
+};
+// What an order looks like at `now` (milliseconds). The window a buyer may pay in ends at
+// the server's `expires_at`: after it an order with nothing seen in full reads as expired,
+// and one whose payment was seen is waiting for confirmation.
+export function orderState(order, now = Date.now()) {
+  const over = Date.parse(order.expires_at) <= now;
+  const lapsed = over && ["awaiting_payment", "partial"].includes(order.status);
+  let [step, problem, title, help] = orderStates[lapsed ? "expired" : order.status] || [
+    0,
+    false,
+    "Checking",
+    "Refresh before sending anything.",
+  ];
+  if (over && order.status === "seen") {
+    title = "Waiting for confirmation";
+    help = "Your payment was seen. Delivery follows once it confirms. Don't send it again.";
+  }
+  return {
+    step,
+    problem,
+    title,
+    help,
+    tone: orderTone(order.status, lapsed),
+    paying: ["creating", "awaiting_payment", "partial"].includes(order.status) && !lapsed,
+  };
+}
 // How to pay, in two levels. First the token: a card per symbol with the exact amount
 // it costs. Then the network: a card per network the chosen token is accepted on, each
 // with its own exact amount, the lowest marked when they differ. One option alone is a
@@ -684,7 +737,7 @@ export function strayNotice(order) {
   const assets = orderAssets(order);
   const asked = assetInfo(order.asset, assets).network || chainOf(order.asset);
   return `${arrived.join(" and ")} arrived, not the ${price(order, assets)} on ${asked} this order asked for. The seller will sort it out with you. ${
-    ["awaiting_payment", "partial"].includes(order.status)
+    ["awaiting_payment", "partial"].includes(order.status) && orderState(order).paying
       ? "This order still needs its own payment."
       : "Don't pay again."
   }`;
@@ -924,6 +977,7 @@ export async function request(
       incompatible_payment_options: "Asset not accepted for these items",
       cart_changed: "Bag changed. Check it and pay again",
       inventory_unavailable: "Not enough stock",
+      orders_unavailable: "The store can't take orders right now. Try again later",
       unsupported_asset: "Asset not supported",
       checkout_in_progress: "Previous checkout still preparing",
       body_too_large: "Too large",

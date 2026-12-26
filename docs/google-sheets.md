@@ -1,4 +1,9 @@
-# Google Sheets
+---
+title: The sheet
+description: 'Every tab and column of a Stor sheet: catalog, prices, codes, content, tokens, payments, access and history.'
+---
+
+# The sheet
 
 A store is one Google Sheet. Stor finds each tab by what is in it, never by its
 name, and adds the ones a sheet lacks when the store is created.
@@ -211,7 +216,9 @@ the project, and cannot move funds. A new URL or KEY takes effect at the next sy
 
 `STATUS` is Stor's report after each sync: `Live · 12 products`, or the first thing
 to fix (`Error: Catalog row 7: Stock must be a whole number`). While something is
-wrong, the last good catalog stays live.
+wrong, the last good catalog stays live. When the payment server takes no new orders,
+the line ends with why (`Live · 12 products · not taking new orders: the payment server is
+low on disk space`), until it takes one again or an hour has passed since it last refused.
 
 `EVENTS` and `EVENTS SECRET` are optional. Put an HTTPS address of yours in `EVENTS` and
 Stor writes a new secret into `EVENTS SECRET` (`whsec_…`, from 32 random bytes); from then
@@ -230,10 +237,11 @@ full model is in [Access](access.md).
 
 ## History and Stats
 
-Stor appends a row when an order is paid: `Date · Order · SKU · Product · Quantity ·
+Stor appends a row when an order is paid or needs you: `Date · Order · SKU · Product · Quantity ·
 Amount · Token · Network · Status · Transaction · Answers`. Status is `delivered`, `late
 payment` (paid, with nothing left to deliver), `manual review` (the order needs you: its
-window ended with something paid but not the whole order) or `stray payment` (one row for
+money confirmed but not the whole amount in time, or a timely payment is still unconfirmed
+`seen_hold_hours` after the deadline) or `stray payment` (one row for
 each transfer in another token or network than the order asked for: its Amount, Token and
 Network are what arrived, its Transaction is the one to refund, and the product columns are
 empty). An order that is reviewed and later paid has a row for each, and a stray payment does

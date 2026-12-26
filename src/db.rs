@@ -15,9 +15,9 @@ const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Opens (creating if need be) and migrates the database at `url`.
 ///
-/// - `WAL`, so readers never wait for the writer, with `synchronous=NORMAL` (durable
-///   across application crashes; only a power cut can lose the last commits, never
-///   corrupt the file), and the log held to 64 MiB after a checkpoint.
+/// - `WAL`, so readers never wait for the writer, with `synchronous=FULL`: a
+///   commit is on disk before it is answered, so a power cut cannot lose a payment whose
+///   webhook was acknowledged. The log is held to 64 MiB after a checkpoint.
 /// - Foreign keys on, `busy_timeout` set, and the planner's statistics refreshed when a
 ///   connection closes (`PRAGMA optimize`), so plans follow the data as it grows.
 pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
@@ -25,7 +25,7 @@ pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
         .create_if_missing(true)
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal)
+        .synchronous(SqliteSynchronous::Full)
         .busy_timeout(BUSY_TIMEOUT)
         .pragma("journal_size_limit", "67108864")
         .pragma("cache_size", "-16384")

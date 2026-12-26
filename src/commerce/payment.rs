@@ -1,14 +1,17 @@
-//! The one path payments take into an order. A transfer is reported to Stor three ways: a
-//! `seen` or `confirmed` webhook, an `orphaned` one when a reorg takes it back, and the
-//! list the payment server gives when asked (reconciliation, for the webhooks that never
-//! came). All three become [`Transfer`]s and are [`apply`]'d here, so they can't disagree.
-use super::{access, amount, inventory};
+//! The one path payments take into an order. Payroof reports every transfer to an order's
+//! address by signed webhook: `seen`, `confirmed`, or `orphaned` when a reorg takes it
+//! back. The webhooks are the only source of payment events. Each is [`apply`]'d here, and
+//! the order then becomes what [`rules::decide`] says, as it also does when its deadline or
+//! hold end passes ([`settle_due`]).
+use super::{
+    access, amount, inventory,
+    rules::{self, Facts, Status, Times},
+};
 use crate::{
     App,
     http::error::{Error, Result},
     stores::StoreId,
 };
-use axum::http::StatusCode;
 use num_bigint::BigUint;
 use serde::Deserialize;
 use sqlx::Row;
@@ -28,265 +31,334 @@ pub enum State {
 pub struct Block {
     pub height: String,
     pub hash: String,
+    /// The block's timestamp (RFC 3339): what says whether a payment was in time.
+    pub time: String,
 }
 
-/// One transfer to an order's address, in the shape the payment server gives it in
-/// webhooks and in its list of transfers. Every field Stor uses is checked; fields it
-/// doesn't know (a newer server adds some) are ignored.
-#[derive(Deserialize)]
+/// One transfer to an order's address, as a webhook reports it.
 pub struct Transfer {
     pub transfer: String,
     pub chain: String,
     pub asset: String,
     pub address: String,
     /// The address the transfer came from, when the server says.
-    #[serde(default)]
     pub from: Option<String>,
     pub transaction: String,
     pub amount: String,
     pub state: State,
     pub block: Block,
 }
+/// A transfer's amount in the token's smallest unit, and its block's time.
+pub struct Checked {
+    amount: BigUint,
+    block_time: i64,
+}
 impl Transfer {
-    /// The amount in the token's smallest unit, once the transfer is known to be well
-    /// formed.
-    pub fn checked(&self) -> Result<BigUint> {
+    /// What is used of the transfer, once it is known to be well formed.
+    pub fn checked(&self) -> Result<Checked> {
         let text = |s: &str| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control);
-        if !text(&self.transfer) || self.from.as_deref().is_some_and(|from| !text(from)) {
+        if !text(&self.transfer)
+            || !text(&self.transaction)
+            || self.from.as_deref().is_some_and(|from| !text(from))
+        {
             return Err(Error::bad("invalid_event"));
         }
         self.block
             .height
             .parse::<u64>()
             .map_err(|_| Error::bad("invalid_block"))?;
-        amount::atomic(&self.amount).map_err(|_| Error::bad("invalid_amount"))
+        let block_time = chrono::DateTime::parse_from_rfc3339(&self.block.time)
+            .map_err(|_| Error::bad("invalid_block"))?
+            .timestamp();
+        let amount = amount::atomic(&self.amount).map_err(|_| Error::bad("invalid_amount"))?;
+        Ok(Checked { amount, block_time })
     }
 }
 
-/// Takes in what is known of the transfers to `order`'s address, in the caller's
-/// transaction. Idempotent per transfer: a transfer is one row however often and in
-/// whatever order it is reported, and a `confirmed` one never goes back to `seen`.
+/// What became of a reported transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// Taken in (or already known).
+    Done,
+    /// The order has no such address on this chain: it counts for nothing.
+    Elsewhere,
+    /// The order's addresses are not recorded yet: report it again.
+    Initializing,
+    /// A confirmed transfer was reported orphaned, which can't happen: a payment server
+    /// halts instead of orphaning what it confirmed.
+    Refused,
+}
+
+/// Takes in a transfer to `order`, in the caller's transaction. Idempotent per transfer: a
+/// transfer is one row however often and in whatever order it is reported, and a
+/// `confirmed` one never goes back to `seen`. A transfer mined again after a reorg takes
+/// its new block's time.
 ///
-/// - A transfer of the order's own token and network counts. Once the confirmed ones
-///   reach the amount the order takes its stock, codes and access in this transaction
-///   (or is a `late_payment` when nothing is left), and is delivered.
-/// - A transfer to the address in another token or on another network is a stray: recorded
-///   apart, counting toward nothing. Once it confirms the seller is told, to refund it (a
-///   History row and an `order.stray_payment` event, queued by the database), and the order
-///   goes on as before: a correct payment, even a later one, still pays it.
-/// - An `orphaned` transfer is taken back unless it is confirmed, which can't happen: a
-///   payment server halts instead of orphaning what it confirmed. Such a report is refused.
-///
-/// Returns how many transfers were refused as invalid, which a caller reporting one at a
-/// time (a webhook) answers as an error and one reading a list logs. Transfers to some
-/// other address are ignored.
+/// - The transfer must be to the address the order has on its chain.
+/// - One of the order's own token and network counts. Another token or network is a
+///   stray: recorded apart, counting toward nothing. Once it confirms the seller is told,
+///   to refund it (a History row and an `order.stray_payment` event, queued by the
+///   database).
+/// - An `orphaned` transfer is taken back. One never heard of is nothing to take back.
 pub async fn apply(
     app: &App,
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     store: &StoreId,
     order: &str,
-    transfers: &[Transfer],
-) -> Result<usize> {
-    let r = sqlx::query(
-        "SELECT status,chain,asset,address,expected_amount FROM orders WHERE store_id=? AND id=?",
+    t: &Transfer,
+    checked: &Checked,
+) -> anyhow::Result<Applied> {
+    let r = sqlx::query("SELECT status,chain,asset FROM orders WHERE store_id=? AND id=?")
+        .bind(&store.0)
+        .bind(order)
+        .fetch_one(&mut **tx)
+        .await?;
+    if Status::parse(r.get("status"))? == Status::Creating {
+        return Ok(Applied::Initializing);
+    }
+    let address: Option<String> = sqlx::query_scalar(
+        "SELECT address FROM order_addresses WHERE store_id=? AND order_id=? AND chain=?",
     )
     .bind(&store.0)
     .bind(order)
-    .fetch_one(&mut **tx)
+    .bind(&t.chain)
+    .fetch_optional(&mut **tx)
     .await?;
-    let status: String = r.get("status");
-    if status == "creating" {
-        return Err(Error(StatusCode::SERVICE_UNAVAILABLE, "order_initializing"));
+    if !address.is_some_and(|a| a.eq_ignore_ascii_case(&t.address)) {
+        return Ok(Applied::Elsewhere);
     }
-    let (mut refused, mut touched) = (0, false);
-    let mut transaction = None;
-    for t in transfers {
-        let amount = t.checked()?;
-        if r.get::<Option<String>, _>("address").as_deref() != Some(&t.address) {
-            continue;
-        }
-        touched = true;
-        let own = r.get::<String, _>("chain") == t.chain && r.get::<String, _>("asset") == t.asset;
-        if t.state == State::Orphaned {
-            let held: Option<bool> = if own {
-                sqlx::query_scalar(
-                    "SELECT confirmed FROM payments WHERE store_id=? AND order_id=? AND transfer=?",
-                )
-            } else {
-                sqlx::query_scalar(
-                    "SELECT confirmed FROM stray_payments WHERE store_id=? AND order_id=? AND transfer=?",
-                )
-            }
-            .bind(&store.0)
-            .bind(order)
-            .bind(&t.transfer)
-            .fetch_optional(&mut **tx)
-            .await?;
-            match held {
-                Some(true) => {
-                    refused += 1;
-                    tracing::warn!(
-                        worker = "payments",
-                        "a confirmed transfer was reported orphaned: refused"
-                    );
-                }
-                Some(false) => {
-                    if own {
-                        sqlx::query(
-                            "DELETE FROM payments WHERE store_id=? AND order_id=? AND transfer=?",
-                        )
-                    } else {
-                        sqlx::query(
-                            "DELETE FROM stray_payments WHERE store_id=? AND order_id=? AND transfer=?",
-                        )
-                    }
-                    .bind(&store.0)
-                    .bind(order)
-                    .bind(&t.transfer)
-                    .execute(&mut **tx)
-                    .await?;
-                }
-                None => {}
-            }
-            continue;
-        }
-        let confirmed = t.state == State::Confirmed;
-        if own {
-            sqlx::query(
-                "INSERT INTO payments(store_id,order_id,transfer,amount,payer,confirmed) VALUES(?,?,?,?,?,?)
-                 ON CONFLICT(store_id,order_id,transfer)
-                 DO UPDATE SET confirmed=MAX(confirmed,excluded.confirmed),
-                               payer=COALESCE(excluded.payer,payer)",
-            )
-            .bind(&store.0)
-            .bind(order)
-            .bind(&t.transfer)
-            .bind(amount.to_string())
-            .bind(&t.from)
-            .bind(confirmed)
-            .execute(&mut **tx)
-            .await?;
-            // The one that settles the order is the last confirmed one reported.
-            if confirmed || transaction.is_none() {
-                transaction = Some(&t.transaction);
-            }
+    let own = r.get::<String, _>("chain") == t.chain && r.get::<String, _>("asset") == t.asset;
+    if t.state == State::Orphaned {
+        let confirmed: Option<bool> = sqlx::query_scalar(if own {
+            "SELECT confirmed FROM payments WHERE store_id=? AND order_id=? AND transfer=?"
         } else {
-            sqlx::query(
-                "INSERT INTO stray_payments(store_id,order_id,transfer,chain,asset,amount,transaction_id,payer,confirmed)
-                 VALUES(?,?,?,?,?,?,?,?,?)
-                 ON CONFLICT(store_id,order_id,transfer)
-                 DO UPDATE SET confirmed=MAX(confirmed,excluded.confirmed),
-                               payer=COALESCE(excluded.payer,payer)",
-            )
-            .bind(&store.0)
-            .bind(order)
-            .bind(&t.transfer)
-            .bind(&t.chain)
-            .bind(&t.asset)
-            .bind(amount.to_string())
-            .bind(&t.transaction)
-            .bind(&t.from)
-            .bind(confirmed)
-            .execute(&mut **tx)
-            .await?;
+            "SELECT confirmed FROM stray_payments WHERE store_id=? AND order_id=? AND transfer=?"
+        })
+        .bind(&store.0)
+        .bind(order)
+        .bind(&t.transfer)
+        .fetch_optional(&mut **tx)
+        .await?;
+        match confirmed {
+            Some(true) => return Ok(Applied::Refused),
+            None => return Ok(Applied::Done),
+            Some(false) => {
+                sqlx::query(if own {
+                    "DELETE FROM payments WHERE store_id=? AND order_id=? AND transfer=?"
+                } else {
+                    "DELETE FROM stray_payments WHERE store_id=? AND order_id=? AND transfer=?"
+                })
+                .bind(&store.0)
+                .bind(order)
+                .bind(&t.transfer)
+                .execute(&mut **tx)
+                .await?;
+            }
         }
+    } else if own {
+        sqlx::query(
+            "INSERT INTO payments(store_id,order_id,transfer,amount,payer,confirmed,block_time)
+             VALUES(?,?,?,?,?,?,?)
+             ON CONFLICT(store_id,order_id,transfer)
+             DO UPDATE SET confirmed=MAX(confirmed,excluded.confirmed),
+                           payer=COALESCE(excluded.payer,payer),
+                           block_time=CASE WHEN confirmed>excluded.confirmed THEN block_time
+                                      ELSE excluded.block_time END",
+        )
+        .bind(&store.0)
+        .bind(order)
+        .bind(&t.transfer)
+        .bind(checked.amount.to_string())
+        .bind(&t.from)
+        .bind(t.state == State::Confirmed)
+        .bind(checked.block_time)
+        .execute(&mut **tx)
+        .await?;
+    } else {
+        sqlx::query(
+            "INSERT INTO stray_payments(store_id,order_id,transfer,chain,asset,amount,transaction_id,payer,confirmed,block_time)
+             VALUES(?,?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(store_id,order_id,transfer)
+             DO UPDATE SET confirmed=MAX(confirmed,excluded.confirmed),
+                           payer=COALESCE(excluded.payer,payer),
+                           block_time=CASE WHEN confirmed>excluded.confirmed THEN block_time
+                                      ELSE excluded.block_time END",
+        )
+        .bind(&store.0)
+        .bind(order)
+        .bind(&t.transfer)
+        .bind(&t.chain)
+        .bind(&t.asset)
+        .bind(checked.amount.to_string())
+        .bind(&t.transaction)
+        .bind(&t.from)
+        .bind(t.state == State::Confirmed)
+        .bind(checked.block_time)
+        .execute(&mut **tx)
+        .await?;
     }
-    if touched && status != "delivered" {
-        settle(app, tx, store, order, &r, &status, transaction).await?;
-    }
-    Ok(refused)
+    // The transaction that settles the order is the last confirmed one of its own.
+    let transaction = (own && t.state == State::Confirmed).then_some(t.transaction.as_str());
+    settle(app, tx, store, order, transaction).await?;
+    Ok(Applied::Done)
 }
 
-/// Brings the order's status in line with what it has received.
+/// Brings the order in line with the rules: its status, its stock, codes and access, and
+/// when it is to be looked at again. `transaction` is kept with an order that closes.
 async fn settle(
     app: &App,
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     store: &StoreId,
     order: &str,
-    r: &sqlx::sqlite::SqliteRow,
-    status: &str,
-    transaction: Option<&String>,
-) -> Result<()> {
-    let expected = amount::atomic(r.get("expected_amount"))?;
-    let (mut received, mut confirmed) = (BigUint::default(), BigUint::default());
-    for p in sqlx::query("SELECT amount,confirmed FROM payments WHERE store_id=? AND order_id=?")
-        .bind(&store.0)
-        .bind(order)
-        .fetch_all(&mut **tx)
-        .await?
+    transaction: Option<&str>,
+) -> anyhow::Result<()> {
+    let r = sqlx::query(
+        "SELECT status,expected_amount,expires_at FROM orders WHERE store_id=? AND id=?",
+    )
+    .bind(&store.0)
+    .bind(order)
+    .fetch_one(&mut **tx)
+    .await?;
+    let status = Status::parse(r.get("status"))?;
+    if status.is_final() {
+        return Ok(());
+    }
+    let times = Times::new(
+        r.get("expires_at"),
+        app.config.inclusion_grace_minutes,
+        app.config.seen_hold_hours,
+    );
+    let (mut timely_confirmed, mut timely, mut confirmed) =
+        (BigUint::default(), BigUint::default(), BigUint::default());
+    for p in sqlx::query(
+        "SELECT amount,confirmed,block_time FROM payments WHERE store_id=? AND order_id=?",
+    )
+    .bind(&store.0)
+    .bind(order)
+    .fetch_all(&mut **tx)
+    .await?
     {
         let n = amount::atomic(p.get("amount"))?;
+        let in_time = p.get::<i64, _>("block_time") <= times.deadline;
         if p.get::<bool, _>("confirmed") {
             confirmed = amount::add(confirmed, n.clone())?;
+            if in_time {
+                timely_confirmed = amount::add(timely_confirmed, n.clone())?;
+            }
         }
-        received = amount::add(received, n)?;
-    }
-    if confirmed >= expected {
-        // Paid: the order takes its stock and grants its access, or neither and is left
-        // for the merchant (a late payment once the stock is gone).
-        let plan = access::plan(tx, store, order, crate::time::now()).await?;
-        let taken = match &plan {
-            Some(_) => inventory::take(app, tx, store, order).await?,
-            None => false,
-        };
-        match plan {
-            Some(plan) if taken => access::record(tx, store, order, &plan).await?,
-            _ => inventory::transition(tx, store, order, false).await?,
-        }
-        let next = if taken { "delivered" } else { "late_payment" };
-        set(tx, store, order, next, transaction).await?;
-    } else if status == "expired" && stray_confirmed(tx, store, order).await? {
-        // The window was over when it arrived: like any payment into an expired order, it is
-        // left to the merchant (a correct payment, even a later one, still delivers it).
-        set(tx, store, order, "manual_review", None).await?;
-    } else if matches!(status, "awaiting_payment" | "partial" | "seen") {
-        // Also back down: a retracted transfer takes `seen` back to `partial`.
-        let next = if received >= expected {
-            "seen"
-        } else if received > BigUint::default() {
-            "partial"
-        } else {
-            "awaiting_payment"
-        };
-        if next != status {
-            set(tx, store, order, next, None).await?;
+        if in_time {
+            timely = amount::add(timely, n)?;
         }
     }
-    Ok(())
-}
-
-/// Whether a stray transfer of the order has confirmed.
-async fn stray_confirmed(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    store: &StoreId,
-    order: &str,
-) -> Result<bool> {
-    Ok(sqlx::query_scalar(
+    let stray_confirmed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM stray_payments WHERE store_id=? AND order_id=? AND confirmed=1)",
     )
     .bind(&store.0)
     .bind(order)
     .fetch_one(&mut **tx)
-    .await?)
-}
-
-/// Sets the status, and the transaction that settled the order when there is one.
-async fn set(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    store: &StoreId,
-    order: &str,
-    status: &str,
-    transaction: Option<&String>,
-) -> Result<()> {
+    .await?;
+    let now = crate::time::now();
+    let mut facts = Facts {
+        status,
+        expected: amount::atomic(r.get("expected_amount"))?,
+        timely_confirmed,
+        timely,
+        confirmed,
+        stray_confirmed,
+        now,
+        times,
+        stock: true,
+    };
+    let mut next = rules::decide(&facts);
+    if !carry_out(app, tx, store, order, status, next).await? {
+        // The stock isn't there after all.
+        facts.stock = false;
+        next = rules::decide(&facts);
+        anyhow::ensure!(
+            carry_out(app, tx, store, order, status, next).await?,
+            "order can't be settled"
+        );
+    }
+    let closed = matches!(
+        next,
+        Status::Delivered | Status::LatePayment | Status::ManualReview
+    );
     sqlx::query(
-        "UPDATE orders SET status=?,transaction_id=COALESCE(?,transaction_id)
+        "UPDATE orders SET status=?,due_at=?,transaction_id=COALESCE(?,transaction_id)
          WHERE store_id=? AND id=?",
     )
-    .bind(status)
-    .bind(transaction)
+    .bind(next.name())
+    .bind(times.due(next, now))
+    .bind(transaction.filter(|_| closed))
     .bind(&store.0)
     .bind(order)
     .execute(&mut **tx)
     .await?;
+    Ok(())
+}
+
+/// Moves the stock, codes and access as going from `status` to `next` needs. False, with
+/// nothing changed, when the stock that needs isn't there.
+async fn carry_out(
+    app: &App,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    store: &StoreId,
+    order: &str,
+    status: Status,
+    next: Status,
+) -> anyhow::Result<bool> {
+    Ok(match next {
+        // Paid: the order takes its stock and grants its access, or neither.
+        Status::Delivered => {
+            let Some(plan) = access::plan(tx, store, order, crate::time::now()).await? else {
+                return Ok(false);
+            };
+            if !inventory::take(app, tx, store, order).await? {
+                return Ok(false);
+            }
+            access::record(tx, store, order, &plan).await?;
+            true
+        }
+        Status::Seen if matches!(status, Status::Expired | Status::ManualReview) => {
+            inventory::hold(tx, store, order).await?
+        }
+        Status::LatePayment | Status::ManualReview | Status::Expired => {
+            inventory::transition(tx, store, order, false).await?;
+            true
+        }
+        Status::Creating
+        | Status::AwaitingPayment
+        | Status::Partial
+        | Status::Seen
+        | Status::Failed => true,
+    })
+}
+
+/// Most orders settled in one pass.
+const DUE_BATCH: i64 = 100;
+
+/// Settles the orders whose deadline or hold end has passed, the longest due first, each
+/// in its own transaction so one that fails holds back no other. Reads without taking the
+/// writer, so a quiet second costs a read.
+pub async fn settle_due(app: &App) -> anyhow::Result<()> {
+    let due = sqlx::query("SELECT store_id,id FROM orders WHERE due_at<=? ORDER BY due_at LIMIT ?")
+        .bind(crate::time::now())
+        .bind(DUE_BATCH)
+        .fetch_all(&app.db)
+        .await?;
+    for r in due {
+        let store = StoreId(r.get("store_id"));
+        let id: String = r.get("id");
+        let settled = async {
+            let mut tx = crate::db::write(&app.db).await?;
+            settle(app, &mut tx, &store, &id, None).await?;
+            tx.commit().await?;
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(error) = settled {
+            tracing::warn!(worker = "commerce", operation = "settle", %error, "order not settled");
+        }
+    }
     Ok(())
 }

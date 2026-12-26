@@ -5,3 +5,6 @@
 .DS_Store
 node_modules/
 /stortop.toml
+/docs/node_modules/
+/docs/.vitepress/cache/
+/docs/.vitepress/dist/

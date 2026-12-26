@@ -17,8 +17,9 @@ async fn plan(db: &sqlx::SqlitePool, sql: &str) -> Vec<String> {
 }
 
 /// Tables that grow with sales, visitors or time. A step that scans one whole is a bug.
-const GROWING: [&str; 14] = [
+const GROWING: [&str; 15] = [
     "orders",
+    "order_addresses",
     "customers",
     "carts",
     "payments",
@@ -55,18 +56,12 @@ async fn uses(db: &sqlx::SqlitePool, name: &str, sql: &str, index: &str) {
 #[tokio::test]
 async fn the_hot_queries_are_served_by_their_indexes() {
     let db = stortop::db::connect("sqlite::memory:").await.unwrap();
-    let open = "status IN ('creating','awaiting_payment','partial','seen')";
     let cases: Vec<(&str, String, &str)> = vec![
         // Every second.
         (
-            "the payment windows that ended",
-            format!("SELECT store_id,id FROM orders WHERE {open} AND expires_at<=1 ORDER BY expires_at LIMIT 100"),
-            "order_window",
-        ),
-        (
-            "the payment windows that ended (is there one)",
-            format!("SELECT EXISTS(SELECT 1 FROM orders WHERE {open} AND expires_at<=1)"),
-            "order_window",
+            "the orders whose deadline or hold end passed",
+            "SELECT store_id,id FROM orders WHERE due_at<=1 ORDER BY due_at LIMIT 100".into(),
+            "order_deadline",
         ),
         (
             "orders whose address is still being made",
@@ -74,26 +69,6 @@ async fn the_hot_queries_are_served_by_their_indexes() {
             "order_mapping",
         ),
         // Every few seconds.
-        (
-            "the connections with orders to ask about",
-            "SELECT store_id,id FROM (
-               SELECT c.store_id,c.id,(SELECT MIN(o.next_check) FROM orders o
-                      WHERE o.store_id=c.store_id AND o.connection_id=c.id
-                        AND o.next_check IS NOT NULL) AS due
-               FROM connections c JOIN stores s ON s.id=c.store_id
-               WHERE s.status='active' AND c.poll_after<=1)
-             WHERE due<=1 ORDER BY due LIMIT 8".into(),
-            "order_due",
-        ),
-        (
-            "the orders of a connection to ask about",
-            "SELECT id FROM orders
-             WHERE store_id='s' AND connection_id='c' AND next_check<=1 AND address IS NOT NULL AND (
-                   status IN ('awaiting_payment','partial','seen')
-                OR (status IN ('expired','manual_review') AND expires_at>1))
-             ORDER BY next_check LIMIT 60".into(),
-            "order_due",
-        ),
         (
             "the stores whose events are due",
             "SELECT s.id FROM stores s
@@ -157,6 +132,26 @@ async fn the_hot_queries_are_served_by_their_indexes() {
             "sqlite_autoindex_orders",
         ),
         (
+            "an order's address on a chain",
+            "SELECT address FROM order_addresses WHERE store_id='s' AND order_id='o' AND chain='c'".into(),
+            "sqlite_autoindex_order_addresses",
+        ),
+        (
+            "what an order received",
+            "SELECT amount,confirmed,block_time FROM payments WHERE store_id='s' AND order_id='o'".into(),
+            "sqlite_autoindex_payments",
+        ),
+        (
+            "whether a stray transfer of an order confirmed",
+            "SELECT EXISTS(SELECT 1 FROM stray_payments WHERE store_id='s' AND order_id='o' AND confirmed=1)".into(),
+            "sqlite_autoindex_stray_payments",
+        ),
+        (
+            "a webhook already received",
+            "SELECT body_hash FROM received_events WHERE store_id='s' AND connection_id='c' AND id='e'".into(),
+            "sqlite_autoindex_received_events",
+        ),
+        (
             "what a key holds",
             "SELECT sku,starts_at,ends_at FROM access_effective WHERE store_id='s' AND key_hash=x'00'".into(),
             "access_grant_key",
@@ -195,7 +190,12 @@ async fn the_hot_queries_are_served_by_their_indexes() {
         ),
         (
             "orders that expired unpaid",
-            "SELECT store_id,id FROM orders o WHERE status IN ('expired','failed') AND expires_at<1 LIMIT 500".into(),
+            "SELECT store_id,id FROM orders o WHERE status IN ('expired','failed') AND expires_at<1
+               AND NOT EXISTS(SELECT 1 FROM payments p WHERE p.store_id=o.store_id AND p.order_id=o.id)
+               AND NOT EXISTS(SELECT 1 FROM stray_payments p WHERE p.store_id=o.store_id AND p.order_id=o.id)
+               AND NOT EXISTS(SELECT 1 FROM history_outbox h WHERE h.store_id=o.store_id AND h.order_id=o.id)
+               AND NOT EXISTS(SELECT 1 FROM event_outbox e WHERE e.store_id=o.store_id AND e.order_id=o.id)
+             LIMIT 500".into(),
             "order_dead",
         ),
         (

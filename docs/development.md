@@ -1,3 +1,8 @@
+---
+title: Development
+description: Build Stor, run the checks that CI runs, and release.
+---
+
 # Development
 
 ```sh
@@ -8,6 +13,17 @@ for f in web/*.js web/*/*.js; do node --check "$f"; done
 node --test tests/*.test.mjs          # browser code: UI, proof of work, QR codes
 cargo build --locked --release
 docker build -t stor:dev .
+```
+
+## Documentation
+
+This site is built from `docs/` with [VitePress](https://vitepress.dev) and published to GitHub
+Pages when `main` changes.
+
+```sh
+cd docs && npm ci
+npm run dev      # preview while writing
+npm run build    # what CI runs; fails on a dead link
 ```
 
 ## Release

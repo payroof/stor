@@ -225,12 +225,13 @@ const USDC: &str = "eip155:1/erc20:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
 const CONTENT_HEADER: [&str; 5] = ["Date", "Requires", "Title", "Text", "Media"];
 const ACCESS_HEADER: [&str; 7] = ["Key", "SKU", "Product", "From", "Until", "Revoked", "Order"];
 
-/// A payment server for project `shop` that accepts the key `prf_key`.
+/// A payment server for project `shop` that accepts the key `prf_key`. Once `full` is
+/// among its calls, it takes no new references.
 async fn payment_server() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let (hooks, views) = (calls.clone(), calls.clone());
+    let (hooks, views, references) = (calls.clone(), calls.clone(), calls.clone());
     // Each order gets its own payment address.
     let addresses = Arc::new(Mutex::new(0u32));
     let authorized = |h: &HeaderMap| h["authorization"] == "Bearer prf_key";
@@ -239,9 +240,16 @@ async fn payment_server() -> (String, Arc<Mutex<Vec<String>>>) {
             "/v1/projects/shop/references/{reference}",
             axum::routing::put(move |h: HeaderMap| {
                 let addresses = addresses.clone();
+                let full = references.lock().unwrap().iter().any(|c| c == "full");
                 async move {
                     if !authorized(&h) {
-                        return Err(StatusCode::UNAUTHORIZED);
+                        return Err((StatusCode::UNAUTHORIZED, Json(Value::Null)));
+                    }
+                    if full {
+                        return Err((
+                            StatusCode::INSUFFICIENT_STORAGE,
+                            Json(json!({"error":"storage_low"})),
+                        ));
                     }
                     let n = {
                         let mut n = addresses.lock().unwrap();
@@ -753,7 +761,7 @@ async fn paid_orders_are_appended_to_history_once() {
         .execute(&app.db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,address,items_json,delivery_ciphertext,created_at,expires_at) VALUES(?,'ord_1',?,?,'ord_1','awaiting_payment','eip155:1',?,'50000000','0xabc',?,'unused',86400,?)")
+    sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,items_json,delivery_ciphertext,created_at,expires_at) VALUES(?,'ord_1',?,?,'ord_1','awaiting_payment','eip155:1',?,'50000000',?,'unused',86400,?)")
         .bind(&shop.0)
         .bind(&customer)
         .bind(&connection)
@@ -1017,7 +1025,8 @@ async fn report(
     let body = json!({"id": id, "event": event, "project": "shop",
         "reference": order["id"], "chain": asset.split('/').next().unwrap(), "asset": asset,
         "address": order["address"], "transfer": format!("{id}:0"), "transaction": "0xtx",
-        "amount": amount, "block": {"height": "1", "hash": "0xblock"}})
+        "amount": amount, "index": 0, "block": {"height": "1", "hash": "0xblock",
+            "time": stortop::time::rfc(stortop::time::now())}})
     .to_string();
     let now = stortop::time::now();
     let signature = stortop::payroof::signature::sign_webhook(&[3; 32], now, body.as_bytes());
@@ -3256,7 +3265,7 @@ async fn direct_order(app: &App, store: &StoreId, id: &str, items: &str) {
         .execute(&app.db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,address,items_json,delivery_ciphertext,created_at,expires_at) VALUES(?,?,?,?,?,'awaiting_payment','eip155:1',?,'2500000','0xabc',?,'unused',86400,?)")
+    sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,items_json,delivery_ciphertext,created_at,expires_at) VALUES(?,?,?,?,?,'awaiting_payment','eip155:1',?,'2500000',?,'unused',86400,?)")
         .bind(&store.0)
         .bind(id)
         .bind(stortop::crypto::hash("customer"))
@@ -3797,7 +3806,7 @@ async fn one_stores_endpoint_failing_stops_only_its_own_events() {
         .execute(&app.db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,address,items_json,delivery_ciphertext,created_at,expires_at) VALUES('first','ord_bad',?,'conn','ord_bad','awaiting_payment','eip155:1',?,'1','0xabc','not json','unused',0,?)")
+    sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,items_json,delivery_ciphertext,created_at,expires_at) VALUES('first','ord_bad',?,'conn','ord_bad','awaiting_payment','eip155:1',?,'1','not json','unused',0,?)")
         .bind(stortop::crypto::hash("customer"))
         .bind(USDC)
         .bind(stortop::time::now() + 600)
@@ -3953,7 +3962,7 @@ async fn an_event_names_who_paid_when_the_payment_server_said() {
         ("t4", Some("0xseen"), 0),
         ("t5", None, 1),
     ] {
-        sqlx::query("INSERT INTO payments(store_id,order_id,transfer,amount,payer,confirmed) VALUES('shop','ord_1',?,'1',?,?)")
+        sqlx::query("INSERT INTO payments(store_id,order_id,transfer,amount,payer,confirmed,block_time) VALUES('shop','ord_1',?,'1',?,?,0)")
             .bind(transfer)
             .bind(payer)
             .bind(confirmed)
@@ -3967,4 +3976,51 @@ async fn an_event_names_who_paid_when_the_payment_server_said() {
         endpoint.body(0)["order"]["payment"]["payers"],
         json!(["0xfeed", "0xbeef"])
     );
+}
+
+#[tokio::test]
+async fn a_full_payment_server_tells_the_buyer_and_the_seller_and_keeps_the_bag_and_stock() {
+    let (api, calls) = payment_server().await;
+    let (app, memory) = stor(&api).await;
+    memory.add("sheet", vec![]);
+    let payments = json!({"url": format!("{api}/v1/projects/shop"), "key": "prf_key"});
+    let (status, body) = create(
+        &app,
+        json!({"subdomain":"shop","source":"mem:sheet","payments":payments}),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let shop = store(&app, "shop").await;
+    memory.set("sheet", "Tokens", 2, 4, "3000");
+    let products: &[&[&str]] = &[&[
+        "one", "One", "", "5 USDC", "1", "", "", "", "", "", "Secret",
+    ]];
+    memory.fill("sheet", "Catalog", &CATALOG_HEADER, products);
+    memory.fill("sheet", "Content", &CONTENT_HEADER, &[]);
+    stortop::source::sync(&app, &shop).await.unwrap();
+    let buyer = Buyer::visit(&app, "shop").await;
+    buyer
+        .send(&app, "PUT", "/v1/cart/one", Some(json!({"quantity": 1})))
+        .await;
+    calls.lock().unwrap().push("full".into());
+    let (status, refused) = buyer.checkout(&app, &shop).await;
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("orders_unavailable"))
+    );
+    assert_eq!(available(&app, "one").await, 1);
+    let (_, bag) = buyer.send(&app, "GET", "/v1/cart", None).await;
+    assert_eq!(bag["items"].as_array().unwrap().len(), 1);
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert_eq!(
+        status_line(&memory),
+        "Live · 1 product · not taking new orders: the payment server is low on disk space"
+    );
+    // Once it takes orders again, the next one clears the line.
+    calls.lock().unwrap().retain(|c| c != "full");
+    let (status, order) = buyer.checkout(&app, &shop).await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert_eq!(status_line(&memory), "Live · 1 product");
 }

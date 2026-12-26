@@ -19,7 +19,6 @@ async fn main() -> anyhow::Result<()> {
     let workers = [
         stortop::workers::start(app.clone()),
         stortop::workers::start_sync(app.clone()),
-        stortop::workers::start_reconcile(app.clone()),
         stortop::workers::start_events(app.clone()),
     ];
     let listener = tokio::net::TcpListener::bind(app.config.bind).await?;

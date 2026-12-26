@@ -33,10 +33,17 @@ pub struct Config {
     /// public catalog images last until the end of the next UTC day, whatever this says.
     #[serde(default = "content_link_seconds")]
     pub content_link_seconds: i64,
-    /// How long after its window ends an order is still asked about at the payment server,
-    /// so a payment sent late (or whose webhook never came) still reaches it.
-    #[serde(default = "reconcile_days")]
-    pub reconcile_days: i64,
+    /// How long after its payment window an order still counts a transfer whose block is
+    /// that late: what a payment sent just in time may take to be included.
+    #[serde(default = "inclusion_grace_minutes")]
+    pub inclusion_grace_minutes: i64,
+    /// How long after that deadline a payment made in time but not yet confirmed keeps
+    /// the order's stock reserved, before the order is left to the merchant.
+    #[serde(default = "seen_hold_hours")]
+    pub seen_hold_hours: i64,
+    /// How long a received webhook is remembered, to answer a repeat without applying it.
+    #[serde(default = "received_events_days")]
+    pub received_events_days: i64,
     #[serde(default)]
     pub trusted_proxies: Vec<crate::trusted_proxy::Cidr>,
     /// Store names refused whole (impersonation, phishing bait). Given, it replaces the
@@ -59,8 +66,14 @@ fn deactivate_after_days() -> i64 {
 fn content_link_seconds() -> i64 {
     3600
 }
-fn reconcile_days() -> i64 {
-    7
+fn inclusion_grace_minutes() -> i64 {
+    5
+}
+fn seen_hold_hours() -> i64 {
+    24
+}
+fn received_events_days() -> i64 {
+    30
 }
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -193,8 +206,17 @@ impl Config {
             "invalid content_link_seconds (60 to 86400)"
         );
         anyhow::ensure!(
-            (1..=90).contains(&c.reconcile_days),
-            "invalid reconcile_days (1 to 90)"
+            (0..=60).contains(&c.inclusion_grace_minutes),
+            "invalid inclusion_grace_minutes (0 to 60)"
+        );
+        anyhow::ensure!(
+            (1..=720).contains(&c.seen_hold_hours),
+            "invalid seen_hold_hours (1 to 720)"
+        );
+        // Payroof retries for 14 days: a webhook is remembered well beyond that.
+        anyhow::ensure!(
+            (30..=365).contains(&c.received_events_days),
+            "invalid received_events_days (30 to 365)"
         );
         c.limits.validate()?;
         Ok(c)
@@ -272,16 +294,23 @@ mod tests {
             (120, 7)
         );
         assert_eq!(config.content_link_seconds, 3600);
-        assert_eq!(config.reconcile_days, 7);
+        assert_eq!(
+            (
+                config.inclusion_grace_minutes,
+                config.seen_hold_hours,
+                config.received_events_days
+            ),
+            (5, 24, 30)
+        );
     }
     #[test]
-    fn an_expired_order_is_looked_into_for_a_day_to_three_months() {
-        let file = |days: i64| {
-            let path = std::env::temp_dir().join(format!("stortop-config-reconcile-{days}.toml"));
+    fn payment_times_are_bounded_and_webhooks_are_remembered_for_a_month_at_least() {
+        let file = |line: &str| {
+            let path = std::env::temp_dir().join(format!("stortop-config-{line}.toml"));
             std::fs::write(
                 &path,
                 format!(
-                    "bind=\"127.0.0.1:1\"\norigin=\"https://stor.example\"\nstore_suffix=\"stor.example\"\ndatabase=\"sqlite::memory:\"\npayroof_origins=[\"https://api.example\"]\nreconcile_days={days}\n"
+                    "bind=\"127.0.0.1:1\"\norigin=\"https://stor.example\"\nstore_suffix=\"stor.example\"\ndatabase=\"sqlite::memory:\"\npayroof_origins=[\"https://api.example\"]\n{line}\n"
                 ),
             )
             .unwrap();
@@ -289,7 +318,25 @@ mod tests {
             std::fs::remove_file(path).unwrap();
             loaded.is_ok()
         };
-        assert!(file(1) && file(7) && file(90));
-        assert!(!file(0) && !file(91) && !file(-1));
+        for good in [
+            "inclusion_grace_minutes=0",
+            "inclusion_grace_minutes=60",
+            "seen_hold_hours=1",
+            "seen_hold_hours=720",
+            "received_events_days=30",
+            "received_events_days=365",
+        ] {
+            assert!(file(good), "{good}");
+        }
+        for bad in [
+            "inclusion_grace_minutes=-1",
+            "inclusion_grace_minutes=61",
+            "seen_hold_hours=0",
+            "seen_hold_hours=721",
+            "received_events_days=29",
+            "received_events_days=366",
+        ] {
+            assert!(!file(bad), "{bad}");
+        }
     }
 }

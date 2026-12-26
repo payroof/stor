@@ -36,26 +36,12 @@ pub async fn active(app: &App, store: &StoreId) -> anyhow::Result<Connection> {
     by_id(app, store, &id).await
 }
 pub async fn by_id(app: &App, store: &StoreId, connection: &str) -> anyhow::Result<Connection> {
-    load(app, store, connection, false).await
-}
-/// The connection an order was made through, retired or not: its key still reads what
-/// the order's address received.
-pub async fn of_order(app: &App, store: &StoreId, connection: &str) -> anyhow::Result<Connection> {
-    load(app, store, connection, true).await
-}
-async fn load(
-    app: &App,
-    store: &StoreId,
-    connection: &str,
-    retired: bool,
-) -> anyhow::Result<Connection> {
     let r = sqlx::query(
         "SELECT id,origin,project,access_ciphertext,view_json FROM connections
-         WHERE store_id=? AND id=? AND (status='active' OR ?)",
+         WHERE store_id=? AND id=? AND status='active'",
     )
     .bind(&store.0)
     .bind(connection)
-    .bind(retired)
     .fetch_one(&app.db)
     .await?;
     let id: String = r.get("id");
@@ -73,6 +59,51 @@ async fn load(
         token: Zeroizing::new(String::from_utf8(b.to_vec())?),
         view: serde_json::from_str(r.get("view_json"))?,
     })
+}
+/// An answer of the payment server other than success.
+#[derive(Debug)]
+pub struct Rejection {
+    pub status: u16,
+    /// Its public error code, empty when the answer has none.
+    pub code: String,
+}
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the payment server answered {} {}",
+            self.status, self.code
+        )
+    }
+}
+impl std::error::Error for Rejection {}
+impl Rejection {
+    /// Why the server takes no new orders for now, for the seller: None when the answer
+    /// means something else.
+    pub fn refusal(&self) -> Option<&'static str> {
+        Some(match (self.status, self.code.as_str()) {
+            (409, "address_quota_exceeded") => {
+                "the payment server's limit of unpaid addresses for this project is reached"
+            }
+            (503, "address_capacity") => "the payment server has no room for new addresses",
+            (503, "chains_not_ready") => "the payment server is still starting",
+            (507, "storage_low") => "the payment server is low on disk space",
+            _ => return None,
+        })
+    }
+}
+/// How long a refusal is shown to the seller after the last one.
+const REFUSAL_SECONDS: i64 = 3600;
+/// Why the store's payment server lately took no new order, for its status line.
+pub async fn refusal(app: &App, store: &StoreId) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
+        "SELECT refusal FROM connections
+         WHERE store_id=? AND status='active' AND refusal IS NOT NULL AND refused_at>?",
+    )
+    .bind(&store.0)
+    .bind(crate::time::now() - REFUSAL_SECONDS)
+    .fetch_optional(&app.db)
+    .await
 }
 /// The project a Payments URL names, `<origin>/v1/projects/<project>`, on an allowed
 /// payment server.
@@ -129,7 +160,21 @@ pub async fn call(
     if let Some(b) = body {
         request = request.json(&b);
     }
-    crate::fetch::json(request.send().await?.error_for_status()?).await
+    let response = request.send().await?;
+    let status = response.status();
+    if !status.is_success() {
+        let code = crate::fetch::json(response)
+            .await
+            .ok()
+            .and_then(|body| body["error"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        return Err(Rejection {
+            status: status.as_u16(),
+            code,
+        }
+        .into());
+    }
+    crate::fetch::json(response).await
 }
 pub fn encrypt(
     app: &App,

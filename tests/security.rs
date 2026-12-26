@@ -380,12 +380,18 @@ development=true
             .execute(&app.db)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,address,items_json,delivery_ciphertext,created_at,expires_at) VALUES(?,'order',?,'conn','ref','awaiting_payment','eip155:1','eip155:1/slip44:60','10','0xabc','[]','unused',0,?)").bind(store).bind(stortop::crypto::hash("customer")).bind(stortop::time::now()+3600).execute(&app.db).await.unwrap();
+        sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,items_json,delivery_ciphertext,created_at,expires_at) VALUES(?,'order',?,'conn','ref','awaiting_payment','eip155:1','eip155:1/slip44:60','10','[]','unused',0,?)").bind(store).bind(stortop::crypto::hash("customer")).bind(stortop::time::now()+3600).execute(&app.db).await.unwrap();
+        sqlx::query("INSERT INTO order_addresses(store_id,order_id,chain,address) VALUES(?,'order','eip155:1','0xabc')")
+            .bind(store)
+            .execute(&app.db)
+            .await
+            .unwrap();
     }
     app
 }
 fn event() -> Value {
-    json!({"id":"evt-1","event":"confirmed","project":"project","reference":"ref","chain":"eip155:1","asset":"eip155:1/slip44:60","address":"0xabc","transfer":"t1","transaction":"tx","amount":"10","block":{"height":"1","hash":"hash"}})
+    json!({"id":"evt-1","event":"confirmed","project":"project","reference":"ref","chain":"eip155:1","asset":"eip155:1/slip44:60","address":"0xabc","transfer":"t1","transaction":"tx","amount":"10","index":0,
+        "block":{"height":"1","hash":"hash","time":stortop::time::rfc(stortop::time::now() - 7300)}})
 }
 async fn send(
     app: &App,
@@ -529,14 +535,14 @@ async fn several_payments_settle_one_order() {
     assert_eq!(paid, 2);
 }
 #[tokio::test]
-async fn expiry_with_a_partial_payment_needs_review() {
+async fn expiry_with_a_confirmed_partial_payment_needs_review() {
     let app = fixture().await;
-    deliver(&app, payment("e1", "seen", "t1", "4")).await;
-    sqlx::query("UPDATE orders SET expires_at=0")
+    deliver(&app, payment("e1", "confirmed", "t1", "4")).await;
+    sqlx::query("UPDATE orders SET expires_at=0,due_at=1")
         .execute(&app.db)
         .await
         .unwrap();
-    stortop::commerce::inventory::expire(&app).await.unwrap();
+    stortop::commerce::payment::settle_due(&app).await.unwrap();
     assert_eq!(status(&app, "a").await, "manual_review");
     assert_eq!(status(&app, "b").await, "expired");
 }
@@ -550,7 +556,8 @@ async fn expired_order_with_stock(app: &App, sold: i64) {
         .execute(&app.db)
         .await
         .unwrap();
-    sqlx::query("UPDATE orders SET status='expired',expires_at=0 WHERE store_id='a'")
+    sqlx::query("UPDATE orders SET status='expired',expires_at=? WHERE store_id='a'")
+        .bind(stortop::time::now() - 7200)
         .execute(&app.db)
         .await
         .unwrap();
@@ -567,7 +574,7 @@ async fn stock(app: &App) -> (i64, String) {
     (sold, state)
 }
 #[tokio::test]
-async fn a_late_full_payment_is_delivered_while_the_stock_remains() {
+async fn a_payment_heard_of_late_is_delivered_while_the_stock_remains() {
     let app = fixture().await;
     expired_order_with_stock(&app, 0).await;
     deliver(&app, payment("late", "confirmed", "t1", "10")).await;
@@ -575,7 +582,7 @@ async fn a_late_full_payment_is_delivered_while_the_stock_remains() {
     assert_eq!(stock(&app).await, (1, "sold".into()));
 }
 #[tokio::test]
-async fn a_late_full_payment_without_stock_is_left_for_the_merchant() {
+async fn a_payment_heard_of_late_without_stock_is_left_for_the_merchant() {
     let app = fixture().await;
     expired_order_with_stock(&app, 1).await;
     deliver(&app, payment("late", "confirmed", "t1", "10")).await;
@@ -1060,11 +1067,15 @@ async fn a_renewal_paid_after_its_slot_was_taken_is_left_for_the_merchant() {
             .unwrap();
     }
     // The renewal set no unit aside: its key held the slot at checkout.
-    sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,address,items_json,delivery_ciphertext,created_at,expires_at,access_hash,access_ciphertext) VALUES('a','renewal',?,'conn','ref-renewal','awaiting_payment','eip155:1','eip155:1/slip44:60','10','0xabc',?,'unused',0,?,?,'unused')")
+    sqlx::query("INSERT INTO orders(store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,items_json,delivery_ciphertext,created_at,expires_at,access_hash,access_ciphertext) VALUES('a','renewal',?,'conn','ref-renewal','awaiting_payment','eip155:1','eip155:1/slip44:60','10',?,'unused',0,?,?,'unused')")
         .bind(stortop::crypto::hash("customer"))
         .bind(r#"[{"sku":"slot","title":"Slot","quantity":1,"access":"1 month","unit_amount":"10"}]"#)
         .bind(now + 600)
         .bind(stortop::commerce::access::hash("renewing-key-000000"))
+        .execute(&app.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO order_addresses(store_id,order_id,chain,address) VALUES('a','renewal','eip155:1','0xabc')")
         .execute(&app.db)
         .await
         .unwrap();

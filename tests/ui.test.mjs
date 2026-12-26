@@ -15,6 +15,7 @@ import {
   defaultAsset,
   networkTone,
   tokenTone,
+  orderState,
   orderTone,
   countdown,
   progressPercent,
@@ -217,6 +218,27 @@ test("colour keys are stable and orders map to a status tone", () => {
   assert.equal(orderTone("late_payment"), "warning");
   assert.equal(orderTone("failed"), "danger");
   assert.equal(orderTone("awaiting_payment", true), "danger");
+});
+test("after the window a seen payment waits for confirmation and the rest is over", () => {
+  const now = Date.parse("2026-12-26T12:00:00Z");
+  const open = { status: "seen", expires_at: "2026-12-26T12:00:01Z" };
+  const over = { ...open, expires_at: "2026-12-26T12:00:00Z" };
+  assert.equal(orderState(open, now).title, "Payment detected");
+  assert.equal(orderState(over, now).title, "Waiting for confirmation");
+  assert.match(orderState(over, now).help, /Don't send it again\.$/);
+  assert.equal(orderState(over, now).paying, false);
+  for (const status of ["awaiting_payment", "partial"]) {
+    assert.equal(orderState({ ...open, status }, now).paying, true);
+    const lapsed = orderState({ ...over, status }, now);
+    assert.deepEqual([lapsed.title, lapsed.tone, lapsed.paying], ["Expired", "danger", false]);
+  }
+  const review = orderState({ ...over, status: "manual_review" }, now);
+  assert.deepEqual([review.title, review.tone, review.problem], ["Under review", "warning", true]);
+  assert.match(review.help, /late or still unconfirmed.*Don't pay again\.$/);
+  const late = orderState({ ...over, status: "late_payment" }, now);
+  assert.equal(late.title, "Paid, but sold out");
+  assert.match(late.help, /Contact the merchant for a refund/);
+  assert.equal(orderState({ ...over, status: "unheard" }, now).title, "Checking");
 });
 test("the payment window counts down as m:ss and never goes negative", () => {
   assert.equal(countdown(0), "0:00");

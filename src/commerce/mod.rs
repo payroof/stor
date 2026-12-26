@@ -1,5 +1,5 @@
 //! Commerce: the catalog, bags, orders, stock, codes, access, questions and content, and
-//! the one path payments take into an order ([`payment`]).
+//! the one path payments take into an order ([`payment`]) under its state rules ([`rules`]).
 pub mod access;
 pub mod amount;
 pub mod ask;
@@ -10,3 +10,4 @@ pub mod content;
 pub mod inventory;
 pub mod order;
 pub mod payment;
+pub mod rules;

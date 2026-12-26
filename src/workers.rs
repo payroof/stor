@@ -1,13 +1,12 @@
 //! The background workers `main` starts: payment windows and retention (`start`), source
-//! syncs and outboxes (`start_sync`), payment reconciliation (`start_reconcile`) and events
-//! (`start_events`). Each is a loop of bounded ticks that logs a failure and goes on.
-use crate::{App, stores::StoreId};
+//! syncs and outboxes (`start_sync`) and events (`start_events`). Each is a loop of bounded ticks that logs a failure and goes on.
+use crate::{App, commerce::order::MapError, stores::StoreId};
 use sqlx::Row;
 
-/// Every second: expired payment windows and orders whose payment address is still being
-/// created. Once a minute: what is forgotten (see [`crate::retention`]).
+/// Every second: orders whose deadline or hold end has passed, and orders whose payment
+/// address is still being created. Once a minute: what is forgotten (see [`crate::retention`]).
 async fn commerce_tick(app: &App, last_retention: &mut i64) -> anyhow::Result<()> {
-    crate::commerce::inventory::expire(app).await?;
+    crate::commerce::payment::settle_due(app).await?;
     let rows = sqlx::query(
         "SELECT store_id,id,connection_id FROM orders WHERE status='creating' AND created_at<? LIMIT 10",
     )
@@ -16,9 +15,16 @@ async fn commerce_tick(app: &App, last_retention: &mut i64) -> anyhow::Result<()
     .await?;
     for r in rows {
         let store = StoreId(r.get("store_id"));
+        let id: String = r.get("id");
         let result = async {
             let c = crate::payroof::client::by_id(app, &store, r.get("connection_id")).await?;
-            crate::commerce::order::map(app, &store, r.get("id"), &c).await
+            match crate::commerce::order::map(app, &store, &id, &c).await {
+                Err(error @ MapError::Unavailable(_)) => {
+                    anyhow::bail!("payment server unavailable: {error:?}")
+                }
+                Err(error) => crate::commerce::order::abandon(app, &store, &id, &c, &error).await,
+                Ok(()) => Ok(()),
+            }
         }
         .await;
         if result.is_err() {
@@ -89,19 +95,6 @@ pub fn start_sync(app: App) -> tokio::task::JoinHandle<()> {
                 tracing::error!(worker = "sync", %error, "worker tick unavailable");
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        }
-    })
-}
-
-/// Every few seconds: what the payment servers say the open orders received, for the
-/// payments no webhook reported (see [`crate::payroof::reconcile`]).
-pub fn start_reconcile(app: App) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            if let Err(error) = crate::payroof::reconcile::tick(&app).await {
-                tracing::error!(worker = "reconcile", %error, "worker tick unavailable");
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
     })
 }

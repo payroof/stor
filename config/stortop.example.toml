@@ -28,9 +28,14 @@ deactivate_after_days = 7
 # Seconds the media links of gated content last (60-86400). Public catalog images
 # link until the end of the next UTC day, whatever this says.
 content_link_seconds = 3600
-# Days after its payment window an order is still asked about at the payment server, so a
-# payment sent late (or whose webhook never came) still reaches it (1-90).
-reconcile_days = 7
+# A buyer has an hour to pay. A transfer is in time when its block's timestamp is no later
+# than the end of that window plus these minutes (0-60): what inclusion may take.
+inclusion_grace_minutes = 5
+# Hours after that deadline a payment made in time but still unconfirmed keeps the order's
+# stock reserved, before the order is left to the merchant (1-720).
+seen_hold_hours = 24
+# Days a received webhook is remembered, to answer a repeat (30-365).
+received_events_days = 30
 # Default: trust no forwarding headers. Only explicitly listed socket peers
 # may supply X-Forwarded-For. The chain is walked right-to-left.
 trusted_proxies = []

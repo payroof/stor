@@ -1,7 +1,8 @@
-//! `POST /v1/webhooks/{hook}`: a signed report of a transfer, applied to its order.
+//! `POST /v1/webhooks/{hook}`: a signed report of a transfer, applied to its order. It is
+//! answered 2xx only once what it says is committed, so whatever fails is sent again.
 use crate::{
     App,
-    commerce::payment::{self, Block, State, Transfer},
+    commerce::payment::{self, Applied, Block, State, Transfer},
     http::error::{Error, Result},
     stores::StoreId,
 };
@@ -11,7 +12,8 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use serde::Deserialize;
-use sqlx::Row;
+use sha2::{Digest, Sha256};
+use sqlx::{Row, sqlite::SqliteRow};
 /// A webhook body: a transfer and the event that reports it (`seen`, `confirmed`, or
 /// `orphaned` when a reorg takes back a `seen` one). Fields the server adds later are
 /// ignored, since the signature already vouches for the whole body.
@@ -29,6 +31,8 @@ pub struct Event {
     pub transfer: String,
     pub transaction: String,
     pub amount: String,
+    /// The address index of the order's reference.
+    pub index: u64,
     pub block: Block,
 }
 pub async fn receive(
@@ -85,54 +89,93 @@ pub async fn receive(
         state: event.event,
         block: event.block,
     };
-    transfer.checked()?;
-    let mut tx = crate::db::write(&app.db).await?;
-    let previous: Option<Vec<u8>> = sqlx::query_scalar(
-        "SELECT body_hash FROM received_events WHERE store_id=? AND connection_id=? AND id=?",
-    )
-    .bind(&store.0)
-    .bind(&connection)
-    .bind(&id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(&body).to_vec();
-    if let Some(previous) = previous {
-        if previous != digest {
-            return Err(Error::conflict("event_identity_collision"));
+    let checked = transfer.checked()?;
+    // Whatever fails here, a full disk included, is a 5xx: nothing was applied, and the
+    // server sends the event again.
+    let taken = async {
+        let mut tx = crate::db::write(&app.db).await?;
+        let previous: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT body_hash FROM received_events WHERE store_id=? AND connection_id=? AND id=?",
+        )
+        .bind(&store.0)
+        .bind(&connection)
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let digest = Sha256::digest(&body).to_vec();
+        if let Some(previous) = previous {
+            return Ok(if previous == digest {
+                Ok(())
+            } else {
+                Err(Error::conflict("event_identity_collision"))
+            });
         }
-        return Ok(StatusCode::NO_CONTENT);
+        let applied = match order_of(&mut tx, &store, &c, &reference).await? {
+            Some(order) => {
+                payment::apply(&app, &mut tx, &store, &order, &transfer, &checked).await?
+            }
+            None => Applied::Elsewhere,
+        };
+        match applied {
+            Applied::Done => {}
+            // No retry can change it: taken as received, counting for nothing.
+            Applied::Elsewhere => tracing::warn!(
+                worker = "payments",
+                "a webhook matches no order and address: nothing counted"
+            ),
+            Applied::Initializing => {
+                return Ok(Err(Error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "order_initializing",
+                )));
+            }
+            Applied::Refused => {
+                tracing::warn!(
+                    worker = "payments",
+                    "a confirmed transfer was reported orphaned: refused"
+                );
+                return Ok(Err(Error::bad("invalid_event")));
+            }
+        }
+        sqlx::query(
+            "INSERT INTO received_events(store_id,connection_id,id,body_hash,received_at)
+             VALUES(?,?,?,?,?)",
+        )
+        .bind(&store.0)
+        .bind(&connection)
+        .bind(&id)
+        .bind(digest)
+        .bind(crate::time::now())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        anyhow::Ok(Ok(()))
     }
-    // Any order of this project: a store that changed its key keeps one webhook per
-    // project, and older orders settle through the newer one.
-    let order: Option<String> = sqlx::query_scalar(
+    .await;
+    taken.map_err(|error| {
+        tracing::error!(worker = "payments", %error, "webhook not stored");
+        Error::internal()
+    })??;
+    Ok(StatusCode::NO_CONTENT)
+}
+/// Any order of this project: a store that changed its key keeps one webhook per project,
+/// and older orders settle through the newer one.
+async fn order_of(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    store: &StoreId,
+    connection: &SqliteRow,
+    reference: &str,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
         "SELECT id FROM orders
          WHERE store_id=? AND reference=? AND connection_id IN
                (SELECT id FROM connections WHERE store_id=? AND origin=? AND project=?)",
     )
     .bind(&store.0)
-    .bind(&reference)
+    .bind(reference)
     .bind(&store.0)
-    .bind(c.get::<String, _>("origin"))
-    .bind(c.get::<String, _>("project"))
-    .fetch_optional(&mut *tx)
-    .await?;
-    if let Some(order) = order
-        && payment::apply(&app, &mut tx, &store, &order, &[transfer]).await? > 0
-    {
-        return Err(Error::bad("invalid_event"));
-    }
-    sqlx::query(
-        "INSERT INTO received_events(store_id,connection_id,id,body_hash,received_at)
-         VALUES(?,?,?,?,?)",
-    )
-    .bind(&store.0)
-    .bind(&connection)
-    .bind(&id)
-    .bind(digest)
-    .bind(crate::time::now())
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    .bind(connection.get::<String, _>("origin"))
+    .bind(connection.get::<String, _>("project"))
+    .fetch_optional(&mut **tx)
+    .await
 }

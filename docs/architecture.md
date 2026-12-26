@@ -1,3 +1,8 @@
+---
+title: How Stor works
+description: The payment path, security rules and what keeps a Stor server small for years.
+---
+
 # How Stor works
 
 Customers pay the merchant's own address directly. Stor never holds a blockchain key,
@@ -8,10 +13,20 @@ POST /v1/stores {subdomain, source} --> sheet prepared (Catalog, Branding, Payme
                                                         |
 Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payment address
                                                         |
-             signed webhook / reconciliation poll --> one payment path --> order paid
+             signed webhook --> one payment path --> state rules --> order paid
                                                         |
                        delivery shown, row added to History, event sent to the seller
 ```
+
+## The payment path
+
+Payroof's signed webhooks are the only source of payment events. One function,
+`commerce::payment::apply`, records a transfer (`payments`, or `stray_payments` for another
+token or network) at the address the order has on its chain (`order_addresses`), and the
+order then becomes what one pure function, `commerce::rules::decide`, says from the timely
+and confirmed totals, the time and the stock. The same function runs when the order's
+deadline or hold end passes. A transfer is timely by its block's timestamp, never by when
+the webhook arrived. See [the statuses](http-api.md) in the HTTP reference.
 
 ## Features in detail
 
@@ -23,19 +38,11 @@ Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payme
   smallest unit on every network the [Payroof](https://github.com/payroof/payroof)
   server offers it on, a QR code and a payment window. Partial payments add up across
   transfers.
-- **Two sources of truth for payments**: a signed `seen`, `confirmed` or `orphaned` webhook,
-  and a reconciliation worker that asks the payment server what an open order's address
-  received (every minute; for an expired order at half its age, 15 minutes to a day, until
-  `reconcile_days` after it expired, so a late payment is found). Both become the same transfers and go
-  through one function, `commerce::payment::apply`, in one transaction: exact integer
-  totals, confirmed-only fulfilment, stock, codes and access taken atomically, and
-  idempotence per transfer, so a webhook and a poll racing over a transfer change nothing
-  twice. An orphaned transfer is taken back unless it is confirmed (then it is refused).
-  A transfer to the address in another token or network is a stray: recorded apart, it
-  counts toward nothing and never blocks the order (a correct payment still delivers it,
-  even after a wrong one). Once confirmed it is flagged to the seller for a refund
-  (a History row and an `order.stray_payment` event); an order that expires with one goes
-  to `manual_review`, like one that expires part-paid.
+- **Strays**: a transfer to an order's address in another token or network is recorded
+  apart, counts toward nothing and never blocks the order (a correct payment still delivers
+  it). Once confirmed it is flagged to the seller for a refund (a History row and an
+  `order.stray_payment` event); an order that ends undelivered with one goes to
+  `manual_review`.
 - **Events for the seller's own systems**: the Payments tab's `EVENTS` URL gets a signed
   JSON request when an order is paid, late, in review or has a stray payment to refund. The event is queued by a trigger
   in the status change's transaction (only for a store with a URL then), built when it is
@@ -47,7 +54,8 @@ Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payme
   per day, token, network and product.
 - **Delivery on confirmation**: each product's encrypted delivery text (a code, a
   link, instructions) is revealed to the buyer only after the payment confirms.
-- **Inventory**: stock is reserved at checkout and released when a window expires.
+- **Inventory**: stock is reserved at checkout and released when an order ends unpaid, and
+  reserved again, if still there, for a timely payment heard of late.
 - **Codes**: a product listed in the optional Codes tab delivers one code per unit.
   Codes are sealed and found by a keyed hash. Checkout holds them as it holds stock
   (what can be bought is the smaller of both); the payment's confirmation assigns the
@@ -92,10 +100,8 @@ Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payme
 - Payment keys, webhook secrets and delivery snapshots use tenant/connection-bound
   encryption. Back up SQLite **and** the master key securely. Do not log either.
 - Webhooks verify HMAC over the exact raw body with timestamp/replay checks,
-  integration/Project/order matching and idempotent event storage. Exact integer
-  payment totals determine fulfillment, not display values or token symbols. A
-  reconciliation answer is accepted only when its project, reference and address are the
-  order's and every transfer is well formed (fields Stor doesn't know are ignored).
+  integration/Project/order/chain/address matching and idempotent event storage. Exact
+  integer payment totals determine fulfillment, not display values or token symbols.
 - Outgoing events go only where a merchant's sheet says, so they are treated as a request
   to an untrusted address: HTTPS on port 443, every resolved address public (DNS is
   resolved and pinned per attempt), no redirects, no proxy, short timeouts, the response
@@ -113,7 +119,7 @@ Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payme
   file and an expiry, and opens nothing else: not another store's file, not a file
   no tab names, not a type Stor doesn't serve (files are served with `nosniff`, a sandboxing
   CSP and `inline` disposition). The library never shows what a row requires.
-- Inventory reservation, expiration and delivery transitions are transactional.
+- Inventory reservation, settlement and delivery transitions are transactional.
   Remote calls run outside SQLite write transactions. Pending payment addresses and
   History rows persist across restarts and retry without exposing secrets.
 
@@ -123,9 +129,9 @@ Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payme
   `healthcheck [URL]` command probes readiness and the image uses it.
 - `SIGTERM` drains HTTP requests, then stops the background workers.
 - Pending payment addresses, History rows, Access grants, Codes orders and events persist
-  and retry across restarts. Four workers run: commerce (expiry, payment addresses,
-  retention), sync (sheets and their outboxes), reconcile (payment servers) and events (the
-  sellers' endpoints).
+  and retry across restarts. Three workers run: commerce (deadlines and hold ends, payment
+  addresses, retention), sync (sheets and their outboxes) and events (the sellers'
+  endpoints).
 - The schema is one file in [`migrations/`](../migrations), applied at startup.
 
 ## Running for years
@@ -133,11 +139,9 @@ Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payme
 Nothing a worker does grows with the number of rows it ignores, and nothing grows for good.
 `tests/indexes.rs` asks SQLite for the plan of every hot query and fails on a table scan.
 
-- **Reconciliation** keeps a `next_check` on each order that can still change (an index
-  holds only those). A tick takes the 8 connections whose oldest question is the most
-  overdue and asks 60 orders of each, oldest first; the next question is scheduled from
-  the order's status and age. A payment server that answers `429` is skipped until it
-  allows more. An order stops being asked about `reconcile_days` after it expired.
+- **Deadlines**: an order only a webhook can change costs nothing. One still to be looked
+  at has a `due_at` (just after its deadline, then at its hold end), in an index that holds
+  only those; each second the 100 longest due are settled, each in its own transaction.
 - **Events** are read by store and sequence. Each store has one `events_after`: a failing
   endpoint is tried once per backoff (20 seconds doubling to four hours) however long its
   queue, and never delays another store. After a day an event is failed, and failed events
@@ -146,13 +150,13 @@ Nothing a worker does grows with the number of rows it ignores, and nothing grow
   store whose sheet can't be written, or an order that can't be turned into rows, is
   retried later and delays only itself.
 - **Retention** (once a minute, in batches of 500): unpaid orders that expired or failed
-  go `reconcile_days` + 30 days after their window, with their stock holds; customers with
+  go 30 days after their window, with their addresses and stock holds; customers with
   no order go after 30 days unseen, and ones with nothing at all (no bag, order or key) after
-  a day; received webhooks after 30 days; anti-abuse records when they expire. Paid orders,
+  a day; received webhooks after `received_events_days`; anti-abuse records when they expire. Paid orders,
   payments, codes and access are the records and stay.
 - **Payment server load**: a store's token list is read again every 15 minutes, not at every
   sync, and webhooks have their own per-address limit (`webhook_per_minute`).
-- **SQLite**: WAL, `synchronous=NORMAL`, a 5 second `busy_timeout`, 8 connections, the log
+- **SQLite**: WAL, `synchronous=FULL`, a 5 second `busy_timeout`, 8 connections, the log
   capped at 64 MiB after a checkpoint, planner statistics refreshed when a connection closes.
   One writer at a time: every write that reads first begins with `BEGIN IMMEDIATE`.
 - **Google's quota** is the real ceiling on how many stores one Stor serves: each sync reads

@@ -750,6 +750,9 @@ async fn settings(
     if !stale.is_empty() {
         status += &format!(" · USD rate out of date for {}", stale.join(", "));
     }
+    if let Some(reason) = crate::payroof::client::refusal(app, store).await? {
+        status += &format!(" · not taking new orders: {reason}");
+    }
     Ok(status)
 }
 /// Takes in the Payments tab's EVENTS and EVENTS SECRET: where the store's own systems are

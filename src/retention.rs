@@ -4,10 +4,10 @@
 //! | Kept | For |
 //! |---|---|
 //! | paid orders, their payments, codes and access | for good: they are the records |
-//! | orders that expired or failed with nothing paid | `reconcile_days` + [`EXPIRED_KEEP_DAYS`] after their window |
+//! | orders that expired or failed with nothing paid | [`EXPIRED_KEEP_DAYS`] after their window |
 //! | customers with no order, and their bags | [`CUSTOMER_KEEP_DAYS`] after they were last seen |
 //! | customers with nothing at all (no bag, order or key) | [`IDLE_KEEP_DAYS`] after they were last seen |
-//! | received webhooks (to answer repeats) | [`RECEIVED_KEEP_DAYS`] |
+//! | received webhooks (to answer repeats) | `received_events_days` |
 //! | failed events | see [`crate::events`] |
 //! | proofs and rate-limit counters | until they expire |
 //!
@@ -16,16 +16,14 @@
 //! writer for long. Every selection is by an index (see `migrations/0001_initial.sql`).
 use crate::{App, time::now};
 
-/// Days an order that expired or failed unpaid is kept after the days it is still asked
-/// about at the payment server (`reconcile_days`).
+/// Days an order that expired or failed unpaid is kept after its window: longer than the
+/// payment server retries a webhook, so a payment made in time still finds its order.
 pub const EXPIRED_KEEP_DAYS: i64 = 30;
 /// Days a customer with no order is kept after they were last seen.
 pub const CUSTOMER_KEEP_DAYS: i64 = 30;
 /// Days a customer who did nothing (no bag, no order, no access key) is kept: a visitor
 /// costs a row, and rows are limited per store (`customers_per_store`), so empty ones go fast.
 pub const IDLE_KEEP_DAYS: i64 = 1;
-/// Days a received webhook is remembered. The server stops retrying long before.
-pub const RECEIVED_KEEP_DAYS: i64 = 30;
 /// Seconds an anti-abuse record is kept after it expired.
 const GRACE: i64 = 300;
 /// Rows deleted per batch, and batches per kind per pass.
@@ -39,13 +37,9 @@ pub async fn tick(app: &App) -> anyhow::Result<u64> {
     let mut removed = 0;
     removed += batches(app, "DELETE FROM altcha_replay WHERE rowid IN (SELECT rowid FROM altcha_replay WHERE expires_at<?1 LIMIT ?2)", now - GRACE).await?;
     removed += batches(app, "DELETE FROM rate_limits WHERE rowid IN (SELECT rowid FROM rate_limits WHERE expires_at<?1 LIMIT ?2)", now - GRACE).await?;
-    removed += batches(app, "DELETE FROM received_events WHERE rowid IN (SELECT rowid FROM received_events WHERE received_at<?1 LIMIT ?2)", now - RECEIVED_KEEP_DAYS * day).await?;
+    removed += batches(app, "DELETE FROM received_events WHERE rowid IN (SELECT rowid FROM received_events WHERE received_at<?1 LIMIT ?2)", now - app.config.received_events_days * day).await?;
     removed += crate::events::prune(app).await?;
-    removed += orders(
-        app,
-        now - (app.config.reconcile_days + EXPIRED_KEEP_DAYS) * day,
-    )
-    .await?;
+    removed += orders(app, now - EXPIRED_KEEP_DAYS * day).await?;
     removed += customers(app, now - CUSTOMER_KEEP_DAYS * day).await?;
     removed += batches(app, "DELETE FROM customers WHERE rowid IN (SELECT c.rowid FROM customers c WHERE c.seen_at<?1 AND c.access_hash IS NULL AND NOT EXISTS(SELECT 1 FROM carts k WHERE k.store_id=c.store_id AND k.customer_hash=c.id_hash) AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.store_id=c.store_id AND o.customer_hash=c.id_hash) LIMIT ?2)", now - IDLE_KEEP_DAYS * day).await?;
     Ok(removed)
@@ -69,8 +63,8 @@ async fn batches(app: &App, sql: &'static str, before: i64) -> anyhow::Result<u6
     Ok(removed)
 }
 
-/// Orders that expired or failed with nothing paid into them, whose window ended before
-/// `before`, and the stock holds they left.
+/// Orders that expired or failed with nothing paid into them and nothing left to tell of
+/// them, whose window ended before `before`, with their addresses and stock holds.
 async fn orders(app: &App, before: i64) -> anyhow::Result<u64> {
     macro_rules! dead {
         () => {
@@ -78,6 +72,8 @@ async fn orders(app: &App, before: i64) -> anyhow::Result<u64> {
              WHERE status IN ('expired','failed') AND expires_at<?1
                AND NOT EXISTS(SELECT 1 FROM payments p WHERE p.store_id=o.store_id AND p.order_id=o.id)
                AND NOT EXISTS(SELECT 1 FROM stray_payments p WHERE p.store_id=o.store_id AND p.order_id=o.id)
+               AND NOT EXISTS(SELECT 1 FROM history_outbox h WHERE h.store_id=o.store_id AND h.order_id=o.id)
+               AND NOT EXISTS(SELECT 1 FROM event_outbox e WHERE e.store_id=o.store_id AND e.order_id=o.id)
              LIMIT ?2"
         };
     }
@@ -86,6 +82,15 @@ async fn orders(app: &App, before: i64) -> anyhow::Result<u64> {
         let mut tx = crate::db::write(&app.db).await?;
         sqlx::query(concat!(
             "DELETE FROM allocations WHERE (store_id,order_id) IN (",
+            dead!(),
+            ")"
+        ))
+        .bind(before)
+        .bind(BATCH)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(concat!(
+            "DELETE FROM order_addresses WHERE (store_id,order_id) IN (",
             dead!(),
             ")"
         ))

@@ -1,5 +1,6 @@
-//! Stock: holding it for an order in checkout, selling it when the payment confirms and
-//! putting it back when the window ends.
+//! Stock: holding it for an order in checkout, selling it when the payment confirms,
+//! putting it back when the order ends unpaid, and holding it again for a payment made in
+//! time that is heard of late.
 use crate::{App, stores::StoreId};
 use sqlx::Row;
 pub async fn transition(
@@ -72,18 +73,9 @@ pub async fn take(
         transition(tx, store, order, true).await?;
         return Ok(true);
     }
-    let short: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM allocations a
-         LEFT JOIN products p ON p.store_id=a.store_id AND p.sku=a.sku
-         LEFT JOIN stock s ON s.store_id=a.store_id AND s.sku=a.sku
-         WHERE a.store_id=? AND a.order_id=? AND a.state='released'
-           AND (p.sku IS NULL OR p.active=0 OR s.available<a.quantity OR s.pooled<a.codes))",
-    )
-    .bind(&store.0)
-    .bind(order)
-    .fetch_one(&mut **tx)
-    .await?;
-    if short || !super::codes::assign(app, tx, store, order, "released").await? {
+    if short(tx, store, order).await?
+        || !super::codes::assign(app, tx, store, order, "released").await?
+    {
         return Ok(false);
     }
     let rows = sqlx::query(
@@ -118,54 +110,51 @@ pub async fn take(
     }
     Ok(true)
 }
-/// Most orders closed in one pass.
-const EXPIRE_BATCH: i64 = 100;
-
-/// Ends the payment window of the orders whose time is up: their stock goes back on sale,
-/// and the order is `expired`, or left to the merchant (`manual_review`) when something was
-/// paid into it, even in another token or on another network. A correct payment that
-/// arrives later still pays it. Looks without taking the writer first, so a quiet second costs a read.
-pub async fn expire(app: &App) -> anyhow::Result<()> {
-    let due: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM orders
-         WHERE status IN ('creating','awaiting_payment','partial','seen') AND expires_at<=?)",
+/// Whether what the order released can no longer all be had.
+async fn short(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    store: &StoreId,
+    order: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM allocations a
+         LEFT JOIN products p ON p.store_id=a.store_id AND p.sku=a.sku
+         LEFT JOIN stock s ON s.store_id=a.store_id AND s.sku=a.sku
+         WHERE a.store_id=? AND a.order_id=? AND a.state='released'
+           AND (p.sku IS NULL OR p.active=0 OR s.available<a.quantity OR s.pooled<a.codes))",
     )
-    .bind(crate::time::now())
-    .fetch_one(&app.db)
-    .await?;
-    if !due {
-        return Ok(());
+    .bind(&store.0)
+    .bind(order)
+    .fetch_one(&mut **tx)
+    .await
+}
+/// Reserves again the units and codes the order released, all of them or none. Returns
+/// whether the order holds its stock.
+pub async fn hold(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    store: &StoreId,
+    order: &str,
+) -> anyhow::Result<bool> {
+    if short(tx, store, order).await? {
+        return Ok(false);
     }
-    let mut tx = crate::db::write(&app.db).await?;
-    let orders = sqlx::query(
-        "SELECT store_id,id FROM orders
-         WHERE status IN ('creating','awaiting_payment','partial','seen') AND expires_at<=?
-         ORDER BY expires_at LIMIT ?",
+    sqlx::query(
+        "UPDATE products SET reserved=reserved+a.quantity,codes_reserved=codes_reserved+a.codes
+         FROM allocations a
+         WHERE a.store_id=?1 AND a.order_id=?2 AND a.state='released'
+           AND products.store_id=a.store_id AND products.sku=a.sku",
     )
-    .bind(crate::time::now())
-    .bind(EXPIRE_BATCH)
-    .fetch_all(&mut *tx)
+    .bind(&store.0)
+    .bind(order)
+    .execute(&mut **tx)
     .await?;
-    for r in orders {
-        let store = StoreId(r.get("store_id"));
-        let id: String = r.get("id");
-        transition(&mut tx, &store, &id, false).await?;
-        sqlx::query(
-            "UPDATE orders SET status=CASE WHEN EXISTS(
-                 SELECT 1 FROM payments WHERE store_id=orders.store_id AND order_id=orders.id)
-             OR EXISTS(
-                 SELECT 1 FROM stray_payments
-                 WHERE store_id=orders.store_id AND order_id=orders.id AND confirmed=1)
-             THEN 'manual_review' ELSE 'expired' END WHERE store_id=? AND id=?",
-        )
-        .bind(&store.0)
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
-        // An expired order is still asked about for a while: the buyer may pay late.
-        crate::payroof::reconcile::schedule(&mut *tx, &store, &id, app.config.reconcile_days)
-            .await?;
-    }
-    tx.commit().await?;
-    Ok(())
+    sqlx::query(
+        "UPDATE allocations SET state='reserved'
+         WHERE store_id=? AND order_id=? AND state='released'",
+    )
+    .bind(&store.0)
+    .bind(order)
+    .execute(&mut **tx)
+    .await?;
+    Ok(true)
 }
