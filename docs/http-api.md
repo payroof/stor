@@ -550,7 +550,8 @@ Drive failing.
 
 The response carries `Accept-Ranges: bytes`, `Content-Length`, `Cache-Control: private,
 max-age=<seconds the link has left>`, `X-Content-Type-Options: nosniff`,
-`Content-Security-Policy: default-src 'none'; sandbox`, `Content-Disposition: inline` and
+`Content-Security-Policy: default-src 'none'; sandbox` (video and audio may load themselves
+instead, so that their link opens in a tab), `Content-Disposition: inline` and
 `Cross-Origin-Resource-Policy: cross-origin` (the link is the credential, and sellers'
 sites and apps embed it). Media has its own rate limit (`media_per_minute`), and the
 request deadline covers the headers only: the body is streamed for as long as it is read.

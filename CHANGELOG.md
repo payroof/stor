@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.2] - 2026-12-27
+
+### Fixed
+- A video or audio file from Google Drive plays when its link is opened in a tab of its own. It was a black page: the file's security policy also kept the browser's player from loading it.
+
 ## [0.7.1] - 2026-12-27
 
 ### Fixed

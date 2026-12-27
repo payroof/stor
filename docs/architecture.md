@@ -125,8 +125,8 @@ the webhook arrived. See [the statuses](http-api.md) in the HTTP reference.
 - Media links and feed cursors are signed with keys derived from the master key (one
   label per purpose), so one can't stand for the other. A media link names a store, a
   file and an expiry, and opens nothing else: not another store's file, not a file
-  no tab names, not a type Stor doesn't serve (files are served with `nosniff`, a sandboxing
-  CSP and `inline` disposition). A locked post is described by a summary kept
+  no tab names, not a type Stor doesn't serve (files are served with `nosniff`, a CSP
+  that lets them do nothing but play, and `inline` disposition). A locked post is described by a summary kept
   apart from its sealed body, so its content can't leak through a view of the feed.
 - Inventory reservation, settlement and delivery transitions are transactional.
   Remote calls run outside SQLite write transactions. Pending payment addresses and

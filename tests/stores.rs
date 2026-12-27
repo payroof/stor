@@ -2443,6 +2443,11 @@ async fn drive_files_are_streamed_through_capability_links_and_nothing_else_is()
     let (status, headers, body) = fetch(&app, SHOP, &clip, &[]).await;
     assert_eq!((status, body.len()), (StatusCode::OK, 1000));
     assert_eq!(headers["content-type"], "video/mp4");
+    // Opened by its link, a video is a page with a player that loads the same address.
+    assert_eq!(
+        headers["content-security-policy"],
+        "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'"
+    );
     let seconds: i64 = headers["cache-control"]
         .to_str()
         .unwrap()

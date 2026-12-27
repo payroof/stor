@@ -9,6 +9,15 @@ use axum::{
     response::Response,
 };
 
+/// What a file may do when it is a page of its own, opened by its link. An image (an SVG may
+/// carry scripts) and a PDF do nothing. For video and audio the browser builds a page
+/// around a player that loads this same address, which a sandbox would forbid.
+fn policy(mime: &str) -> &'static str {
+    match media::kind_of_mime(mime) {
+        "video" | "audio" => "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'",
+        _ => "default-src 'none'; sandbox",
+    }
+}
 /// The `Range` header when it asks for one stretch of bytes (`bytes=0-1023`, `bytes=5-`,
 /// `bytes=-500`). Anything else is ignored, and the whole file is sent.
 fn range(h: &HeaderMap) -> Option<&str> {
@@ -80,7 +89,7 @@ pub async fn serve(
     // A file is shown as what it is and does nothing else, wherever it is embedded.
     for (k, v) in [
         ("x-content-type-options", "nosniff"),
-        ("content-security-policy", "default-src 'none'; sandbox"),
+        ("content-security-policy", policy(&download.content_type)),
         ("content-disposition", "inline"),
         ("cross-origin-resource-policy", "cross-origin"),
     ] {
