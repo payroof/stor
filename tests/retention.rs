@@ -31,7 +31,7 @@ development=true
         .execute(&app.db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO products(store_id,sku,title,description,payments_json,capacity,delivery_ciphertext,source_revision) VALUES('a','sku','T','','[]',100,'x',1)")
+    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,delivery_ciphertext,source_revision) VALUES('a','sku','goods','T','','[]',100,'x',1)")
         .execute(&app.db)
         .await
         .unwrap();
@@ -86,10 +86,10 @@ async fn unpaid_orders_are_forgotten_a_month_after_their_window() {
         .execute(&app.db)
         .await
         .unwrap();
-    // One whose History row is still to be written stays until it is.
+    // One whose Orders row is still to be written stays until it is.
     order(&app, "untold", "expired", 400).await;
     sqlx::query(
-        "INSERT INTO history_outbox(store_id,order_id,status) VALUES('a','untold','manual_review')",
+        "INSERT INTO sales_outbox(store_id,order_id,status) VALUES('a','untold','manual_review')",
     )
     .execute(&app.db)
     .await

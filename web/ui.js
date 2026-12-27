@@ -56,6 +56,16 @@ const symbols = {
   undo: "M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3",
   edit: "M4 20h4L19 9l-4-4L4 16v4Zm9-13 4 4",
   grid: "M4 4h6v6H4ZM14 4h6v6h-6ZM4 14h6v6H4ZM14 14h6v6h-6Z",
+  calendar: "M4 6h16v15H4ZM4 11h16M8 3v5M16 3v5",
+  ticket: "M3 7h18v4a2 2 0 0 0 0 4v4H3v-4a2 2 0 0 0 0-4V7Zm11 0v3m0 3v3m0 3v1",
+  heart: "M12 20s-8-5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 9c0 6-8 11-8 11Z",
+  users: "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 10a7 7 0 0 1 14 0M16 3.5a4 4 0 0 1 0 7M18 14.5a7 7 0 0 1 4 6.5",
+  flag: "M5 21V4h13l-3 4.5 3 4.5H5",
+  chat: "M4 5h16v12h-8l-5 4v-4H4Z",
+  music: "M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm11-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
+  image: "M3 5h18v14H3Zm0 11 5-5 4 4 3-3 6 5M15.5 9.5h.01",
+  file: "M6 3h8l5 5v13H6ZM14 3v5h5",
+  post: "M4 5h16M4 10h16M4 15h10M4 20h7",
   list: "M9 6h11M9 12h11M9 18h11M4 6h1M4 12h1M4 18h1",
 };
 export function icon(name) {
@@ -742,16 +752,6 @@ export function strayNotice(order) {
       : "Don't pay again."
   }`;
 }
-export function canonicalOrders(value) {
-  if (!Array.isArray(value)) return [];
-  return [
-    ...new Set(
-      value.filter(
-        (id) => typeof id === "string" && /^ord_[A-Za-z0-9_-]{1,120}$/.test(id),
-      ),
-    ),
-  ].slice(-20);
-}
 // Delivery grouped by purchased item. The backend stores one delivery per unit in
 // item order. Each item takes as many as it has units. Any surplus forms a final
 // group with no item.
@@ -768,7 +768,6 @@ export function deliveryGroups(order) {
   return groups;
 }
 // Access keys: products may grant "lifetime" access or a period like "1 month".
-export const ACCESS_LIMIT = 100;
 export const ACCESS_KEY = /^[A-Za-z0-9._~-]{16,128}$/;
 // The key in a `#access=<key>` fragment, or null. Anything else is not a key link.
 export function parseAccessFragment(hash) {
@@ -794,17 +793,21 @@ export function accessLabel(access) {
   const period = parsePeriod(access);
   return period ? `Access for ${formatDuration(access, 1)}` : "";
 }
-// Whether a product can be bought and how many more of it fit in the bag.
-// Periodic: bought while a holder slot is free or the bag's key already holds it
-// (renewal); quantity counts periods, capped at 100. Otherwise stock caps it.
-export function accessLimit({ access = null, available = 0, renewal = false } = {}, inBag = 0) {
+// Whether a product can be bought and how many more of it fit in the bag. `available` is
+// what is left, null without a limit. A product with a period can also be bought by whoever
+// holds it already (renewal), and its quantity counts periods, which take one place whatever
+// their number. A bag line holds LINE_LIMIT at most.
+export const LINE_LIMIT = 100;
+export function accessLimit({ access = null, available = null, renewal = false } = {}, inBag = 0) {
   const periodic = isPeriodic(access);
-  const buyable = periodic ? available >= 1 || renewal === true : available >= 1;
-  const cap = periodic ? ACCESS_LIMIT : Math.max(0, Number(available) || 0);
+  const left = available == null ? Infinity : Math.max(0, Number(available) || 0);
+  const renews = periodic && renewal === true;
+  const buyable = left >= 1 || renews;
+  const cap = periodic ? LINE_LIMIT : Math.min(LINE_LIMIT, left);
   return {
     periodic,
     buyable,
-    renewal: periodic && renewal === true,
+    renewal: renews,
     max: buyable ? Math.max(0, cap - Math.max(0, inBag)) : 0,
   };
 }
@@ -822,8 +825,6 @@ export function safeURL(raw) {
     return null;
   }
 }
-// Library: what a viewer can open (see `GET /v1/library`). Everything a merchant wrote is
-// set as text or as an attribute, never as HTML.
 // A text split into plain parts and `https://` links, which end where a space does, less
 // the punctuation that closes a sentence (or a parenthesis the link didn't open).
 export function linkify(text) {
@@ -847,73 +848,6 @@ export function linkify(text) {
   if (end < value.length) parts.push({ text: value.slice(end) });
   return parts;
 }
-// A paragraph of text: its line breaks kept (by the style), its links clickable.
-export function richText(text) {
-  const value = node("p", null, "library-text");
-  for (const part of linkify(text)) {
-    if (!part.href) {
-      value.append(part.text);
-      continue;
-    }
-    const link = node("a", part.text);
-    link.href = part.href;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    value.append(link);
-  }
-  return value;
-}
-function mediaLink(url, label) {
-  const link = node("a", null, "library-link");
-  link.href = url;
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  link.append(icon("external"), node("span", label || new URL(url).host));
-  return link;
-}
-// One media of an item, by its type: an image, a video or audio with controls, or a link.
-export function mediaNode(media) {
-  const url = safeURL(media?.url);
-  if (!url) return null;
-  const name = String(media.name || "");
-  if (media.type === "image") {
-    const image = node("img");
-    image.alt = name;
-    image.loading = "lazy";
-    image.decoding = "async";
-    image.referrerPolicy = "no-referrer";
-    image.addEventListener("error", () => image.replaceWith(mediaLink(url, name)));
-    image.src = url;
-    return image;
-  }
-  if (media.type === "video" || media.type === "audio") {
-    const player = node(media.type);
-    player.setAttribute("controls", "");
-    player.setAttribute("preload", "metadata");
-    if (name) player.setAttribute("aria-label", name);
-    player.src = url;
-    return player;
-  }
-  return mediaLink(url, name);
-}
-// An item of the library: its date, title, text and media.
-export function libraryItem(item) {
-  const card = node("article", null, "library-item");
-  if (item.date) {
-    const date = node("time", String(item.date).slice(0, 10), "caption muted");
-    date.setAttribute("datetime", item.date);
-    card.append(date);
-  }
-  if (item.title) card.append(node("h3", item.title, "library-title"));
-  if (item.text) card.append(richText(item.text));
-  const media = (item.media || []).map(mediaNode).filter(Boolean);
-  if (media.length) {
-    const list = node("div", null, "library-media");
-    list.append(...media);
-    card.append(list);
-  }
-  return card;
-}
 // Sale windows: a product listed before its From says when it goes on sale.
 // "2026-12-24T00:00:00Z" -> "2026-12-24", "2026-12-24T18:30:00Z" -> "2026-12-24 18:30 UTC".
 export function whenLabel(value) {
@@ -927,7 +861,7 @@ export function saleLabel({ on_sale = true, on_sale_from = null } = {}) {
   const when = on_sale ? "" : whenLabel(on_sale_from);
   return when ? `On sale from ${when}` : "";
 }
-// Questions to the buyer (Catalog `Ask`): a label and a text field each. The merchant's words
+// Questions to the buyer (the product's `Ask`): a label and a text field each. The merchant's words
 // are set as text. `answers` fills the fields in. Returns the element, and `read()` for what
 // was typed, one trimmed answer per question.
 export const ANSWER_LIMIT = 1000;
@@ -956,9 +890,10 @@ export const unanswered = (questions, answers) =>
   (questions || []).some((question, index) => question.required && !String(answers?.[index] ?? "").trim());
 export async function request(
   path,
-  { method = "GET", body, signal } = {},
+  // With `key`, the request is that access key's, not this browser's.
+  { method = "GET", body, signal, key } = {},
 ) {
-  const headers = {};
+  const headers = key ? { Authorization: `Bearer ${key}` } : {};
   if (body && !(body instanceof FormData))
     headers["Content-Type"] = "application/json";
   const response = await fetch(path, {

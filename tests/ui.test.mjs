@@ -8,7 +8,6 @@ import {
   safeURL,
   orderAssets,
   deliveryGroups,
-  canonicalOrders,
   paymentGroups,
   paymentOffers,
   cheapest,
@@ -109,19 +108,6 @@ test("delivery is grouped by purchased item, unit by unit", () => {
       { item: one, units: ["one"] },
       { item: null, units: ["extra"] },
     ],
-  );
-});
-test("canonical browser orders are bounded, unique public identifiers only", () => {
-  assert.deepEqual(canonicalOrders(null), []);
-  assert.deepEqual(canonicalOrders("ord_one"), []);
-  assert.deepEqual(
-    canonicalOrders(["ord_one", "ord_one", "javascript:bad", null, "ord_two"]),
-    ["ord_one", "ord_two"],
-  );
-  assert.equal(
-    canonicalOrders(Array.from({ length: 30 }, (_, index) => `ord_${index}`))
-      .length,
-    20,
   );
 });
 const L1 = "eip155:31337";
@@ -300,7 +286,11 @@ test("access decides buyability and the quantity limit", () => {
     periodic: false, buyable: true, renewal: false, max: 3,
   });
   assert.equal(accessLimit({ access: "lifetime", available: 0 }).buyable, false);
-  assert.equal(accessLimit({ access: null, available: 500 }).max, 500);
+  assert.equal(accessLimit({ access: null, available: 500 }).max, 100);
+  // No Stock or Seats: no limit but the bag's own.
+  assert.deepEqual(accessLimit({ access: null, available: null }, 1), {
+    periodic: false, buyable: true, renewal: false, max: 99,
+  });
   const slot = { access: "1 month", available: 0, renewal: false };
   assert.equal(accessLimit(slot).buyable, false);
   assert.equal(accessLimit(slot).max, 0);

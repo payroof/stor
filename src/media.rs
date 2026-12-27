@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use std::collections::BTreeMap;
 
-/// Most references in a Catalog `Images` cell.
-pub const CATALOG_MAX: usize = 5;
-/// Most references in a Content `Media` cell.
-pub const CONTENT_MAX: usize = 10;
+/// Most references in a product's `Images` cell.
+pub const IMAGES_MAX: usize = 5;
+/// Most references in a post's `Media` cell.
+pub const POST_MAX: usize = 30;
 /// Longest external link.
 const URL_MAX: usize = 2048;
 /// Longest file name kept from Drive.
@@ -187,12 +187,26 @@ impl<'a> Links<'a> {
             Reference::Link(url) => json!({"type": kind_of_url(&url), "url": url}),
         })
     }
-    /// Stored references as API media, public links.
-    pub fn public(&self, references: &[String]) -> Vec<Value> {
+    /// A stored reference's kind, without a link to it.
+    pub fn kind(&self, reference: &str) -> Option<&'static str> {
+        Some(match Reference::parse(reference).ok()? {
+            Reference::Drive(id) => kind_of_mime(&self.files.get(&id)?.0),
+            Reference::Link(url) => kind_of_url(&url),
+        })
+    }
+    /// A product's images as API media, public links. What the merchant lists there is an
+    /// image, even when its link has no extension to tell (an image server's often don't).
+    pub fn images(&self, references: &[String]) -> Vec<Value> {
         let expires = public_expiry(crate::time::now());
         references
             .iter()
             .filter_map(|r| self.view(r, expires))
+            .map(|mut media| {
+                if media["type"] == "link" {
+                    media["type"] = json!("image");
+                }
+                media
+            })
             .collect()
     }
 }

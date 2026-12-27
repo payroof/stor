@@ -3,8 +3,8 @@
 pub mod access;
 pub mod create;
 pub mod error;
-pub mod library;
 pub mod media;
+pub mod posts;
 pub mod storefront;
 use crate::App;
 use axum::{
@@ -18,6 +18,10 @@ use axum::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
+/// How long a browser keeps the customer cookie: the longest browsers allow. What someone
+/// bought opens by it, so it outlives the visit, and it comes along when they follow a link
+/// to the store (`Lax`). It changes nothing by itself: every write is checked for its Origin.
+const COOKIE_SECONDS: i64 = 400 * 86_400;
 /// The client's address, as the trusted proxies report it.
 #[derive(Clone)]
 pub struct Client(pub String);
@@ -56,28 +60,24 @@ async fn challenge(
     };
     Ok(Json(crate::altcha::challenge(&app.altcha_key, &purpose)?))
 }
-async fn product(
+/// Any page of a store: one document, which shows the view its address names.
+async fn storefront_page(
     State(app): State<App>,
-    Path(sku): Path<String>,
     h: axum::http::HeaderMap,
-) -> error::Result<Html<String>> {
-    if !crate::commerce::catalog::valid_sku(&sku) {
+) -> error::Result<Html<&'static str>> {
+    crate::stores::from_host(&app, &h).await?;
+    Ok(Html(include_str!("../../web/storefront/index.html")))
+}
+/// The page of one product (`/p/{sku}`) or post (`/post/{id}`).
+async fn named_page(
+    state: State<App>,
+    Path(name): Path<String>,
+    h: axum::http::HeaderMap,
+) -> error::Result<Html<&'static str>> {
+    if !crate::commerce::catalog::valid_sku(&name) {
         return Err(error::Error::not_found());
     }
-    crate::stores::from_host(&app, &h).await?;
-    Ok(Html(
-        include_str!("../../web/storefront/index.html").to_owned(),
-    ))
-}
-/// The Library page: the storefront's own, which shows the view its address names.
-async fn library_page(
-    State(app): State<App>,
-    h: axum::http::HeaderMap,
-) -> error::Result<Html<String>> {
-    crate::stores::from_host(&app, &h).await?;
-    Ok(Html(
-        include_str!("../../web/storefront/index.html").to_owned(),
-    ))
+    storefront_page(state, h).await
 }
 async fn index(State(app): State<App>, h: axum::http::HeaderMap) -> error::Result<Html<String>> {
     if crate::stores::management_host(&app, &h).is_ok() {
@@ -113,6 +113,24 @@ async fn ui_script() -> impl IntoResponse {
         include_str!("../../web/ui.js"),
     )
 }
+async fn markdown_script() -> impl IntoResponse {
+    (
+        [("content-type", "text/javascript; charset=utf-8")],
+        include_str!("../../web/markdown.js"),
+    )
+}
+async fn posts_script() -> impl IntoResponse {
+    (
+        [("content-type", "text/javascript; charset=utf-8")],
+        include_str!("../../web/posts.js"),
+    )
+}
+async fn products_script() -> impl IntoResponse {
+    (
+        [("content-type", "text/javascript; charset=utf-8")],
+        include_str!("../../web/products.js"),
+    )
+}
 async fn ready(State(app): State<App>) -> error::Result<Json<serde_json::Value>> {
     let _: i64 = sqlx::query_scalar("SELECT 1").fetch_one(&app.db).await?;
     Ok(Json(json!({"ready":true})))
@@ -122,10 +140,10 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
     let path = req.uri().path().to_string();
     let method = req.method().clone();
     // Access checks come from apps, servers and other sites' pages: no cookie, no Origin,
-    // and nothing they could change. So do library requests that name a key (and the
-    // preflights that ask whether they may). Without one, the library is the storefront's.
+    // and nothing they could change. So do requests for posts that name a key (and the
+    // preflights that ask whether they may). Without one, the feed is the storefront's.
     let is_access = path == "/v1/access"
-        || path == "/v1/library"
+        || (path == "/v1/posts" || path.starts_with("/v1/posts/"))
             && (req.headers().contains_key("authorization") || method == Method::OPTIONS);
     let mut new_cookie = None;
     let mut response = async {
@@ -243,7 +261,7 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
                         .map_err(|_| error::Error::bad("invalid_cookie"))?,
                 );
                 new_cookie = Some(format!(
-                    "{cookie}; HttpOnly; SameSite=Strict; Path=/{}",
+                    "{cookie}; HttpOnly; SameSite=Lax; Path=/; Max-Age={COOKIE_SECONDS}{}",
                     if app.config.development {
                         ""
                     } else {
@@ -348,8 +366,13 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
 pub fn router(app: App) -> Router {
     Router::new()
         .route("/", get(index))
-        .route("/p/{sku}", get(product))
-        .route("/library", get(library_page))
+        .route("/shop", get(storefront_page))
+        .route("/posts", get(storefront_page))
+        .route("/p/{sku}", get(named_page))
+        .route("/post/{id}", get(named_page))
+        .route("/markdown.js", get(markdown_script))
+        .route("/posts.js", get(posts_script))
+        .route("/products.js", get(products_script))
         .route("/app.js", get(script))
         .route("/proof.js", get(proof_script))
         .route("/ui.js", get(ui_script))
@@ -419,9 +442,11 @@ pub fn router(app: App) -> Router {
             put(storefront::quantity).delete(storefront::remove),
         )
         .route("/v1/checkout", post(storefront::checkout))
+        .route("/v1/orders", get(storefront::orders))
         .route("/v1/orders/{id}", get(storefront::order))
         .route("/v1/access", get(access::check).options(access::preflight))
-        .route("/v1/library", get(library::list).options(access::preflight))
+        .route("/v1/posts", get(posts::list).options(access::preflight))
+        .route("/v1/posts/{id}", get(posts::one).options(access::preflight))
         .route("/media/{token}", get(media::serve))
         .route(
             "/v1/webhooks/{hook}",

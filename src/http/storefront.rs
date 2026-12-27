@@ -1,5 +1,10 @@
 //! The storefront API: catalog, bag, checkout and orders.
-use crate::{App, stores};
+use crate::{
+    App,
+    commerce::{catalog::Kind, posts},
+    stores,
+};
+use std::collections::BTreeSet;
 
 use super::{CheckedJson, error::Result};
 use axum::{
@@ -78,11 +83,11 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
     let metadata: crate::commerce::catalog::Metadata = serde_json::from_str(&raw)?;
     let now = crate::time::now();
     let rows = sqlx::query(
-        "SELECT p.sku,p.title,p.description,p.price,p.payments_json,p.images_json,p.access,
+        "SELECT p.sku,p.kind,p.title,p.description,p.price,p.payments_json,p.images_json,p.access,
                 p.sale_from,p.sale_until,p.questions_json,s.available
          FROM products p JOIN stock s ON s.store_id=p.store_id AND s.sku=p.sku
-         WHERE p.store_id=?1 AND p.active=1 AND (p.sale_until IS NULL OR p.sale_until>?2)
-         ORDER BY p.sku",
+         WHERE p.store_id=?1 AND p.active=1 AND p.kind<>'post' AND (p.sale_until IS NULL OR p.sale_until>?2)
+         ORDER BY p.position",
     )
     .bind(&store.0)
     .bind(now)
@@ -105,8 +110,21 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
         }
         Err(_) => Default::default(),
     };
+    let opened = posts::opened(&app, &store, now).await?;
+    let kinds: Vec<Kind> = rows.iter().map(|r| Kind::stored(r.get("kind"))).collect();
     let mut products = Vec::new();
     for row in rows {
+        let kind = Kind::stored(row.get("kind"));
+        // How many posts buying it opens.
+        let own = opened.get(row.get::<&str, _>("sku"));
+        let members = opened
+            .get(posts::MEMBERS)
+            .filter(|_| kind == Kind::Subscription);
+        let opens = own
+            .into_iter()
+            .chain(members)
+            .flatten()
+            .collect::<BTreeSet<_>>();
         let payments =
             crate::commerce::catalog::persisted_payments(row.get("payments_json"), &decimals)?;
         let (from, until) = (
@@ -115,11 +133,12 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
         );
         products.push(json!({
             "sku": row.get::<String,_>("sku"),
+            "kind": kind, "opens": opens.len(),
             "title": row.get::<String,_>("title"),
             "description": row.get::<String,_>("description"),
             "price": row.get::<String,_>("price"),
-            "images": links.public(&serde_json::from_str::<Vec<String>>(row.get("images_json"))?),
-            "payment_options": payments, "available": row.get::<i64,_>("available"),
+            "images": links.images(&serde_json::from_str::<Vec<String>>(row.get("images_json"))?),
+            "payment_options": payments, "available": row.get::<Option<i64>,_>("available"),
             "access": row.get::<Option<String>,_>("access"),
             "on_sale": crate::commerce::cart::on_sale(from, until, now),
             "on_sale_from": from.map(crate::time::rfc),
@@ -129,9 +148,10 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 && held.contains(&row.get::<String,_>("sku")),
         }));
     }
+    let posts = posts::any(&app, &store, now).await?;
     Ok(Json(
         json!({"store":{"title":metadata.title,"description":metadata.description,"website":metadata.website,"theme":metadata.theme,
-            "library":crate::commerce::content::any(&app,&store).await?},"status":stores::status(&app,&store).await?,"products":products,
+            "layout":metadata.layout.of(&kinds,posts),"posts":posts},"status":stores::status(&app,&store).await?,"products":products,
             "assets":crate::payroof::client::store_display_assets(&app,&store).await?}),
     ))
 }
@@ -195,6 +215,12 @@ pub async fn checkout(
         crate::commerce::order::checkout(&app, &s, &c, &b.asset, &b.skus, &b.altcha, &origin)
             .await?,
     ))
+}
+pub async fn orders(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+    let s = stores::from_host(&app, &h).await?;
+    let c = crate::auth::customer(&app, &s, &h).await?;
+    let orders = crate::commerce::order::list(&app, &s, &c).await?;
+    Ok(Json(json!({"orders": orders})))
 }
 pub async fn order(
     State(app): State<App>,

@@ -37,7 +37,7 @@ set is never sent.
 An event is queued in the same moment the order's status changes (or the stray transfer
 confirms), so none is lost between a payment and the request. A stray payment never
 changes or blocks the order: the buyer can still pay it correctly, and then you also get
-`order.paid`. Each stray transfer is its own event, and has its own History row (Status
+`order.paid`. Each stray transfer is its own event, and has its own Orders row (Status
 `stray payment`, the Transaction to refund; no Stats table counts it).
 
 ## Payload
@@ -171,16 +171,16 @@ Discord, Slack or email account of yours: the order's `items`, the `answers` (a 
 the product asked for with `Ask`), and what to do next. Stor sends no message itself and
 holds no bot token.
 
-**A paid group or channel.** Make the membership a product with `Access`, and ask the buyer
+**A paid group or channel.** Make the membership a product with a `Duration`, and ask the buyer
 for their handle with `Ask`. On `order.paid` your service invites that handle (or adds them
 to a group). To keep it paid, ask `GET /v1/access` with the order's `access_key` (see
 [Access](access.md)) on a schedule and remove members whose answer is `active: false`, so a
 subscription that lapsed, or access you revoked in the Access tab, ends the membership. The
-same key opens the members' posts in [`GET /v1/library`](http-api.md#library): you can post
-once, to the Content tab, and let a group's pinned message link to it.
+same key opens the members' posts in [`GET /v1/posts`](http-api.md#posts): you can post
+once, to the Posts tab, and let a group's pinned message link to it.
 
 **Watching what needs you.** `order.manual_review`, `order.late_payment` and
 `order.stray_payment` are the ones only you can settle (a refund, a replacement, a payment
 sent in the wrong token or on the wrong network). Route
 them to a channel you read, with the order ID in the message: the payment itself is in
-your wallet, and the order is in History.
+your wallet, and the order is in the Orders tab.

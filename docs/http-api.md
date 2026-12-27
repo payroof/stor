@@ -17,19 +17,20 @@ isolation.
 | Auth | Method · route | Body / result |
 |---|---|---|
 | Public | `GET /v1/info` | `share_with` (the account to share a sheet with), `store_suffix` |
-| Public | `GET /v1/templates/{Tab}.csv` | A new store's tab as Stor would add it, for making it by hand: `Catalog`, `Tokens`, `Branding`, `Payments`, `Access`, `Content`, `Codes` or `History` (Stor's own host only. Else `404`) |
+| Public | `GET /v1/templates/{Tab}.csv` | A new store's tab as Stor would add it, for making it by hand: `Store`, `Products`, `Posts`, `Payments`, `Orders`, `Access`, `Tokens` or `Codes` (Stor's own host only. Else `404`) |
 | Public | `GET /v1/altcha?purpose=store` | Store-creation proof challenge |
 | Proof | `POST /v1/stores` | `subdomain`, `source`, optional `payments`, `altcha` → `201` |
 | Public | `GET /v1/altcha?purpose=checkout` | Store-bound checkout challenge |
-| Public | `GET /` · `GET /p/{sku}` · `GET /library` | Storefront page. `/p/{sku}` is a product's own URL (same page, same headers, `sku` follows the catalog rules, else `404`). `/library` is the library view (store hosts only) |
+| Public | `GET /` · `/shop` · `/posts` · `/p/{sku}` · `/post/{id}` | Storefront page, one document for all (store hosts only). A malformed `sku` or `id` is `404` |
 | Cookie | `GET /v1/catalog` · `GET /v1/cart` | Catalog / current cart |
 | Cookie | `PUT /v1/cart/{sku}` | `{"quantity":2}` → **set**, not increment. With questions: `{"quantity":2,"answers":["Ada",""]}` ([answers](#questions-and-sale-windows)) |
 | Cookie | `DELETE /v1/cart/{sku}` · `DELETE /v1/cart` | Remove item / clear cart |
 | Cookie | `PATCH /v1/cart` | `{"access":"<key>"}` or `{"access":null}`: the access key the bag buys for |
 | Cookie + proof | `POST /v1/checkout` | `asset`, `skus`, `altcha` → order for one payment group |
-| Cookie | `GET /v1/orders/{id}` | Customer-scoped order and confirmed delivery |
+| Cookie | `GET /v1/orders` | The customer's orders, newest first, at most 50. See [Orders](#orders) |
+| Cookie | `GET /v1/orders/{id}` | One of them, with its confirmed delivery |
 | Access key | `GET /v1/access[?sku=]` | `Authorization: Bearer <key>` → what the key holds. No cookie, open CORS. See [Access](access.md) |
-| Access key, or cookie | `GET /v1/library[?limit=&cursor=]` | What the viewer can open now, from the Content tab. With `Authorization: Bearer <key>`: no cookie, open CORS, read-only. Without: the customer cookie. See [Library](#library) |
+| Access key, or cookie | `GET /v1/posts[?limit=&cursor=&unlocked=]` · `GET /v1/posts/{id}` | The feed, or one post, as this reader sees it. With `Authorization: Bearer <key>`: no cookie, open CORS, read-only. Without: the customer cookie. See [Posts](#posts) |
 | Link | `GET /media/{token}` | A Drive file, streamed. The link is the credential. See [Media](#media) |
 | HMAC | `POST /v1/webhooks/{hook}` | Raw signed payment event |
 
@@ -59,9 +60,9 @@ into the sheet's Payments tab and keeps nothing else from the request. On the we
 the merchant fills in Payments later.
 
 Preparing the sheet adds what it lacks, by content, whatever the tabs are named (an
-empty tab, such as a new sheet's `Sheet1`, is reused): **Catalog** with 32 sample
-products, **Tokens** (the payment server's tokens with USD rates), **Branding**,
-**Payments**, and **History** with a **Stats** tab charting it.
+empty tab, such as a new sheet's `Sheet1`, is reused): **Store**, **Products** with a sample of
+each type, **Posts** with a few samples, **Orders** with a **Stats** tab charting it, **Access**,
+**Payments** and **Tokens** (the payment server's tokens with USD rates).
 Tabs already there and filled in are kept. See [Google Sheets](google-sheets.md).
 
 | Code | Meaning |
@@ -80,32 +81,35 @@ Tabs already there and filled in are kept. See [Google Sheets](google-sheets.md)
 
 ## Stores after creation
 
-Every `sync_seconds` Stor reads the sheet: Branding (title, description, website,
-style), Payments (URL, KEY), Tokens and the Catalog, then Content and, when the sheet has
-it, Codes (the pool of per-unit deliveries; Stor never adds it). A changed URL or KEY registers Stor's
-webhook with the payment server, which proves the key works. Catalog prices resolve
-against the payment server's tokens. All of it is published in one transaction. A sheet
-with a mistake keeps the last good catalog live, and Stor writes the outcome on the
-Payments tab's STATUS line (`Live · 12 products`, or what to fix). Paid orders are
-appended to History. A sheet that can't be read (deleted, or no longer shared) for
+Every `sync_seconds` Stor reads the sheet: Store, Payments, Tokens, Products, Posts, Access and,
+when the sheet has it, Codes (the pool of per-unit deliveries; Stor never adds it). A changed URL or KEY registers Stor's
+webhook with the payment server, which proves the key works. Prices resolve
+against the payment server's tokens. Each tab is published in one transaction, and one with a
+mistake keeps its last good version live while the others go on. Stor writes the outcome in
+each product's and post's Status and sums it up in the Store tab's STATUS (`Live · 12 products ·
+40 posts`, or what to fix). Paid orders are appended to Orders. A sheet that can't be read (deleted, or no longer shared) for
 `deactivate_after_days` deactivates the store for good.
 
 ## Storefront
 
-Storefronts show a product grid, each card opens that product's page at
-`/p/{sku}` (History API navigation: Back/Forward, reloads and shared links work, an
-unknown sku shows a not-found state). The product page has a gallery of up to 5
+The front page is what the store's `layout` says: a grid of products with a filter by type, a few
+plans side by side, or the feed of posts. The other view, when there is one, is at `/shop` or
+`/posts`. A card opens the product's page at `/p/{sku}`, a post its own at `/post/{id}` (History API
+navigation: Back/Forward, reloads and shared links work, an unknown one shows a not-found
+state). A product's `kind` decides its button, how its stock is worded and whether a quantity
+is asked. The product page has a gallery of up to 5
 photos, payment options, the product's questions (if it asks any), quantity and add to
 bag, a sold-out state, "On sale from …" before a sale window opens, and the
-description with its line breaks preserved. Checkout offers shared-asset payment
+description, in Markdown. Checkout offers shared-asset payment
 choices, then a reserved order with address QR/copy, payment window, progress and
-confirmed-only delivery. Recent public order IDs may be retained in sessionStorage.
-Customer cookies still authorize every lookup.
+confirmed-only delivery. **Access** shows the buyer's key and what it holds, and takes a key from
+another device. **Orders** lists `GET /v1/orders`.
 
 `/ui.js` provides dependency-free, tested exact amount, request, toast, empty-state
-and safe DOM helpers. Merchant content never becomes `innerHTML`. CSP is self-only except
+and safe DOM helpers. `/markdown.js` builds a merchant's Markdown as DOM nodes from an allowlist of
+elements and checked links. Merchant content never becomes `innerHTML`. CSP is self-only except
 `img-src https:` for product photos (loaded without a referrer) and `media-src https:`
-for the library's video and audio: no external fonts,
+for the posts' video and audio: no external fonts,
 scripts, connections, injected styles, or widened script permissions.
 Public catalog `assets` contains only symbol/decimal/identity display metadata.
 Orders use their own connection's `asset_display`, not a newer provider's metadata.
@@ -113,7 +117,7 @@ Unknown decimals are explicitly shown as atomic units, never guessed.
 
 ## Store theme and CSS · v1
 
-The first word of `Style` on the sheet's Branding tab is the theme (any case):
+The first word of `Style` on the sheet's Store tab is the theme (any case):
 
 | Style begins with | Behaviour |
 |---|---|
@@ -121,7 +125,7 @@ The first word of `Style` on the sheet's Branding tab is the theme (any case):
 | `auto`, or anything else | The default. The page follows the visitor's system, and the switch in the header lets them choose (kept on their device) |
 
 Whatever follows the theme word is the store's CSS. A `Style` that does not begin
-with one of the three words is all CSS and the theme is `auto`, as it always was.
+with one of the three words is all CSS and the theme is `auto`.
 The theme is `store.theme` in `GET /v1/catalog` (`auto`, `light` or `dark`). A fixed
 theme is applied before the first paint by `/store-theme.js`, a same-origin script
 that the CSP allows and that is empty for `auto`. It sets `data-lock` on `<html>`,
@@ -146,7 +150,7 @@ the Wallet.
 
 Stable classes: `.store`, `.store-header`, `.store-brand`, `.store-hero` (title intro),
 `.product-grid`, `.product-card`, `.product-title`, `.product-description`,
-`.product-price`, `.product-action`, `.cart`, `.cart-item`, `.cart-summary`,
+`.product-price`, `.product-action`, `.plan`, `.post`, `.post-title`, `.lock`, `.cart`, `.cart-item`, `.cart-summary`,
 `.checkout`, `.payment`, `.delivery`. Other DOM details are internal.
 
 ```css
@@ -164,7 +168,7 @@ Written in the cell as `dark` followed by the CSS, the first rule fixes the dark
 
 Health endpoints accept no body: `/healthz` returns `{"alive":true}`.
 `/readyz` returns `{"ready":true}`, or an error when the database can't answer. Static browser resources are `/`,
-`/app.js`, `/proof.js`, `/ui.js`, `/qr.js`, `/theme.js`, `/style.css` and `/favicon.svg`. `/store.css` and `/store-theme.js` are a store's own style and theme. They contain no credentials.
+`/app.js`, `/proof.js`, `/ui.js`, `/markdown.js`, `/posts.js`, `/products.js`, `/qr.js`, `/theme.js`, `/style.css` and `/favicon.svg`. `/store.css` and `/store-theme.js` are a store's own style and theme. They contain no credentials.
 ALTCHA returns the challenge object. Solve it and submit
 `{"challenge":{…},"solution":{…}}` with the purpose-bound operation.
 
@@ -177,7 +181,8 @@ On the tenant host, GET catalog establishes a host-only customer cookie:
     "description": "Digital goods",
     "website": null,
     "theme": "auto",
-    "library": false
+    "layout": "shop",
+    "posts": true
   },
   "status": {
     "status": "active"
@@ -185,6 +190,8 @@ On the tenant host, GET catalog establishes a host-only customer cookie:
   "products": [
     {
       "sku": "guide",
+      "kind": "download",
+      "opens": 0,
       "title": "Guide",
       "description": "Download",
       "price": "$12",
@@ -275,13 +282,13 @@ the exact tenant Origin and customer cookie.
 
 ## Questions and sale windows
 
-A product's `questions` (from the Catalog's `Ask`) are `[{"text","required"}]`, at most 5.
+A product's `questions` (from the Products tab's `Ask`) are `[{"text","required"}]`, at most 5.
 Its answers belong to the bag line: send them with `PUT /v1/cart/{sku}` as `answers`, one
 string per question in order, each trimmed, at most 1000 characters of plain text (an
 optional question may be `""`). Left out, the line keeps the answers it has. A product that
 asks nothing takes `[]` or none. A cart item shows its `questions`, its `answers` and
 `answered` (every required question has an answer). The answers are kept sealed, bound
-to the questions they answer: when the Catalog's `Ask` changes they are void, and
+to the questions they answer: when the `Ask` changes they are void, and
 `answered` goes `false` until the buyer answers again.
 
 | Code | Meaning |
@@ -382,14 +389,28 @@ token's display metadata when the connection knows it:
 (`[]` when none). A stray transfer never blocks the order: it stays payable, and a correct
 payment confirmed in time delivers it. Once a stray transfer is confirmed the storefront tells
 the buyer what arrived and that the seller will sort it out, and the seller is told to refund
-it: a History row (Status `stray payment`, with the transaction) and an `order.stray_payment`
+it: an Orders row (Status `stray payment`, with the transaction) and an `order.stray_payment`
 [event](events.md), one for each stray transfer.
-There is no cross-customer or cross-tenant order lookup.
+
+### Orders
+
+`GET /v1/orders` answers `{"orders":[…]}`: the orders the customer placed, and the **delivered**
+ones that granted the access key their bag names, so a buyer who entered their key on another
+device finds what they bought. Each has `id`, `status`, `created_at`, `expires_at`, `asset`,
+`amount`, `asset_display` and `items`. `GET /v1/orders/{id}` opens the same orders and no others.
+Through a key, an order's `answers` are left out. There is no cross-tenant order lookup.
+
+
+`kind` is the product's Type (`goods`, `download`, `license`, `subscription`, `service`, `ticket`,
+`slot`, `donation`), or `post` for a post sold by itself, which is in carts and orders and never
+in the catalog: put it in the cart by the post's ID. `opens` is how many posts a product opens.
+`available` is how many can be bought now, `null` when there is no limit. `description` is
+Markdown. `store.layout` is `shop`, `plans` or `feed`, already chosen when the sheet says `auto`.
 
 Catalog products and cart items carry `access` and `renewal` (the bag's key holds the
 product already, so buying it again extends it and takes no stock). The cart carries
 `access`, the bag's key. For a product with a period, `available` is how many more keys
-may hold it now and the quantity counts periods.
+may hold it now (`null`: any number) and the quantity counts periods.
 
 The Payroof server sends POST `/v1/webhooks/{hook}` with `Payroof-Id`,
 `Payroof-Timestamp`, and `Payroof-Signature`. Webhooks are the only source of payment
@@ -438,8 +459,8 @@ fields are ignored.
   recorded. A body that can never be valid is a 4xx.
 - Received events are remembered for `received_events_days` (30 at least).
 
-`store.library` tells whether the store has any content, so a client can offer the
-library only when it makes sense. `images` (and an order item's `image`, its first
+`store.posts` tells whether the store has any post, so a client can offer the feed only when
+it makes sense. `images` (and an order item's `image`, its first
 image, or `null`) are [media](#media-objects).
 
 ## Media objects
@@ -450,25 +471,44 @@ its MIME type (`file` for a PDF), `name` is its name in Drive and `url` is a lin
 store's own host (`https://shop.example.com/media/<token>`). For any other link, `url` is the
 link as written and `type` comes from its extension (`link` otherwise).
 
-## Library
+## Posts
 
-`GET /v1/library` returns everything the viewer can open now, newest first:
+`GET /v1/posts` returns the published posts, newest first, as the reader sees them:
 
 ```json
 {
   "checked_at": "2026-11-01T10:00:00Z",
-  "items": [
+  "posts": [
     {
-      "id": "itm_4kQ1…",
-      "date": "2026-10-30T00:00:00Z",
+      "id": "episode-3",
+      "published_at": "2026-10-30T00:00:00Z",
+      "updated_at": "2026-10-30T00:01:12Z",
       "title": "Episode 3",
-      "text": "New this week.",
+      "teaser": "",
+      "layout": "auto",
+      "contains": {"video": 1},
+      "words": 4,
+      "free": false,
+      "locked": false,
+      "body": "New **this** week.",
       "media": [
-        {
-          "url": "https://shop.example.com/media/…",
-          "type": "video",
-          "name": "ep3.mp4"
-        }
+        {"url": "https://shop.example.com/media/…", "type": "video", "name": "ep3.mp4"}
+      ]
+    },
+    {
+      "id": "field-notes",
+      "published_at": "2026-10-28T00:00:00Z",
+      "updated_at": "2026-10-28T00:00:40Z",
+      "title": "Field notes",
+      "teaser": "How it was made.",
+      "layout": "slider",
+      "contains": {"image": 3},
+      "words": 850,
+      "free": false,
+      "locked": true,
+      "unlock": [
+        {"sku": "field-notes", "kind": "post", "title": "Field notes", "price": "$3", "access": "lifetime"},
+        {"sku": "club", "kind": "subscription", "title": "The club", "price": "$10", "access": "1 month"}
       ]
     }
   ],
@@ -476,9 +516,12 @@ link as written and `type` comes from its extension (`link` otherwise).
 }
 ```
 
-An item is visible when its Date has come and its `Requires` are met: empty, or the
-viewer holds one of its SKUs now (the same coverage as `GET /v1/access`, including grants
-Stor appended and hasn't read back), or owns one of its orders, paid. Who is the viewer:
+A post the reader can open has `body` (Markdown) and `media`, one entry per file in the order
+of the sheet: `![](2)` in the body is the second (`null` for a file that is gone). A **locked** one
+has neither, only what is inside (`contains`, `words`) and `unlock`, the products on sale that
+open it. A post that nothing on sale would open is not listed to who can't read it.
+
+Who is the reader:
 
 - **`Authorization: Bearer <access key>`** (`400 invalid_access_key` when malformed): the
   key's holdings, and the orders that granted that key. No cookie is read or set, no
@@ -486,12 +529,10 @@ Stor appended and hasn't read back), or owns one of its orders, paid. Who is the
 - **Without it**, the customer cookie (the storefront): the bag's key and the keys of the
   customer's own orders, and those orders.
 
-`Requires` is never shown. `date` is `null` for an item without one (those come last).
-`id` is stable while the row's content is: an app polling for news compares IDs.
-Pages: `limit` (1–200, default 50) and `cursor`, the `next` of the page before (opaque,
-signed by Stor: an edited or foreign one is `400 invalid_cursor`). `next` is `null` on the
-last page. The media links of an item last `content_link_seconds` (default 1 hour): read
-the library again for fresh ones.
+`limit` is 1–100 (default 20), `cursor` the `next` of the page before (opaque, signed by Stor: an
+edited or foreign one is `400 invalid_cursor`), and `unlocked=true` leaves out what is locked.
+`next` is `null` on the last page. Media links last `content_link_seconds` (default 1 hour): read
+the post again for fresh ones. `GET /v1/posts/{id}` returns one post in the same shape, or `404`.
 
 ## Media
 
@@ -500,8 +541,8 @@ with Stor. Stor keeps no copy: the file comes from Drive as it is read, with `Ra
 passed through (`206` with `Content-Range`, `416` when the range lies outside the file), so
 video seeks and resumes. The token is an HMAC capability for one file of one store until
 a time, made under a key derived from the master key for this purpose alone. Links to
-public catalog images last until the end of the next UTC day (the same all day, so
-browsers keep the file), those of the library for `content_link_seconds`. It is `404
+product images last until the end of the next UTC day (the same all day, so
+browsers keep the file), those of posts for `content_link_seconds`. It is `404
 not_found`, whatever the reason, when the signature or the host's store doesn't match, the
 link has ended, no tab names the file any more, the type is not `image/*`, `video/*`,
 `audio/*` or `application/pdf`, or Drive no longer shows it. A `502 media_unavailable` is

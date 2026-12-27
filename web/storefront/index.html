@@ -25,20 +25,21 @@
           <span id="brand-name">Stor</span>
         </a>
         <div class="row" data-theme-slot>
-          <a
-            id="library-open"
+          <button
+            id="access-open"
             class="icon-button toolbar-button"
-            href="/library"
-            data-nav
-            data-icon="tray"
-            hidden
+            type="button"
+            aria-haspopup="dialog"
+            aria-label="Your access"
+            data-icon="key"
           >
-            <span class="label">Library</span>
-          </a>
+            <span class="label">Access</span>
+          </button>
           <button
             id="history-open"
             class="icon-button toolbar-button"
             type="button"
+            aria-haspopup="dialog"
             aria-label="Your orders"
             data-icon="clock"
           >
@@ -58,7 +59,7 @@
       </div>
     </header>
     <main id="main" class="store-main" tabindex="-1">
-      <div id="shop-view">
+      <div id="home-view">
         <p id="order-resume" class="resume" hidden>
           <span data-icon="clock" aria-hidden="true"></span>
           <span id="order-resume-text"></span>
@@ -74,21 +75,40 @@
         <p id="store-status" class="note warning" hidden>
           <span data-icon="alert" aria-hidden="true"></span><span>Not taking orders</span>
         </p>
-        <div class="catalog-tools">
-          <label id="search-field" class="search-field" hidden>
-            <span class="sr-only">Search products</span>
-            <span class="search-icon" data-icon="search" aria-hidden="true"></span>
-            <input id="search" type="search" placeholder="Search" autocomplete="off" />
-          </label>
-          <p id="catalog-count" class="catalog-count" aria-live="polite"></p>
-          <div id="catalog-view" class="segmented" role="group" aria-label="View" hidden>
-            <button type="button" data-view="cards" aria-pressed="true" data-icon="grid">Cards</button>
-            <button type="button" data-view="list" aria-pressed="false" data-icon="list">List</button>
+        <nav id="tabs" class="tabs" aria-label="Store" hidden></nav>
+        <div id="shop-view">
+          <div id="kinds" class="kinds" role="group" aria-label="Type" hidden></div>
+          <div class="catalog-tools">
+            <label id="search-field" class="search-field" hidden>
+              <span class="sr-only">Search products</span>
+              <span class="search-icon" data-icon="search" aria-hidden="true"></span>
+              <input id="search" type="search" placeholder="Search" autocomplete="off" />
+            </label>
+            <p id="catalog-count" class="catalog-count" aria-live="polite"></p>
+            <div id="catalog-view" class="segmented" role="group" aria-label="View" hidden>
+              <button type="button" data-view="cards" aria-pressed="true" data-icon="grid">Cards</button>
+              <button type="button" data-view="list" aria-pressed="false" data-icon="list">List</button>
+            </div>
+          </div>
+          <section id="catalog" class="product-grid" aria-label="Products">
+            <p class="loading-text"><span class="spinner" role="img" aria-label="Loading"></span></p>
+          </section>
+        </div>
+        <div id="posts-view" class="feed" hidden>
+          <aside id="feed-offers" class="feed-offers" aria-label="Support this store" hidden></aside>
+          <div class="feed-main">
+            <div id="feed-filter" class="kinds" role="group" aria-label="Posts" hidden>
+              <button type="button" class="kind" data-feed="all" aria-pressed="true">All</button>
+              <button type="button" class="kind" data-feed="unlocked" aria-pressed="false">Unlocked</button>
+            </div>
+            <div id="posts" class="posts" aria-live="polite"></div>
+            <button id="posts-more" class="button secondary" type="button" hidden>Show more</button>
           </div>
         </div>
-        <section id="catalog" class="product-grid" aria-label="Products">
-          <p class="loading-text"><span class="spinner" role="img" aria-label="Loading"></span></p>
-        </section>
+      </div>
+      <div id="post-view" class="post-page" hidden>
+        <a id="post-back" class="back-link" href="/" data-nav data-icon="back">All posts</a>
+        <div id="post"></div>
       </div>
       <article id="product-view" class="product-page" hidden>
         <div id="product-missing" hidden></div>
@@ -100,7 +120,7 @@
             </div>
             <section id="product-about" class="product-about" aria-labelledby="about-heading">
               <h2 id="about-heading" class="section-label">About</h2>
-              <p id="product-description" class="product-description"></p>
+              <div id="product-description" class="product-description"></div>
               <dl id="product-facts" class="facts"></dl>
             </section>
           </div>
@@ -117,30 +137,17 @@
               <div id="product-asks"></div>
             </section>
             <div id="product-buy" class="product-action">
-              <div class="quantity-control" role="group" aria-label="Quantity">
+              <div id="product-quantity" class="quantity-control" role="group" aria-label="Quantity">
                 <button id="qty-minus" class="icon-button" type="button" data-icon="minus" data-icon-only>Decrease quantity</button>
                 <output id="qty-value" aria-live="polite">1</output>
                 <button id="qty-plus" class="icon-button" type="button" data-icon="plus" data-icon-only>Increase quantity</button>
               </div>
               <p id="product-total" class="buy-total"></p>
-              <button id="product-add" class="button" type="button" data-icon="bag">
-                Add to bag
-              </button>
+              <button id="product-add" class="button" type="button"></button>
             </div>
           </div>
         </div>
       </article>
-      <section id="library-view" class="library-page" hidden aria-labelledby="library-heading">
-        <a class="back-link" href="/" data-nav data-icon="back">All products</a>
-        <div class="library-head">
-          <h1 id="library-heading" tabindex="-1">Library</h1>
-          <button id="library-refresh" class="icon-button" type="button" data-icon="refresh" data-icon-only>
-            Refresh library
-          </button>
-        </div>
-        <div id="library-list" class="library-list" aria-live="polite"></div>
-        <button id="library-more" class="button secondary" type="button" hidden>Show more</button>
-      </section>
       <section id="order-panel" class="order-panel payment" hidden aria-labelledby="order-heading">
         <div class="order-head">
           <button id="order-back" class="icon-button" type="button" data-icon="back" data-icon-only>
@@ -256,6 +263,37 @@
         </ol>
         <div id="cart" class="cart-list"></div>
         <div id="cart-summary" class="cart-summary"></div>
+      </div>
+    </dialog>
+    <dialog id="access-dialog" class="wide" aria-labelledby="access-title">
+      <div class="dialog-body stack">
+        <div class="dialog-heading">
+          <h2 id="access-title">Your access</h2>
+          <button class="icon-button" type="button" data-close="access-dialog" data-icon="close" data-icon-only>
+            Close access
+          </button>
+        </div>
+        <div id="access" class="stack"></div>
+        <form id="access-form" class="access-form">
+          <label for="access-key" class="question-label">Use a key on this device</label>
+          <p id="access-help" class="caption muted">
+            The key you got with an order brings back what it holds. No account needed.
+          </p>
+          <div class="access-entry">
+            <input
+              id="access-key"
+              class="mono"
+              type="text"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              maxlength="128"
+              placeholder="key_…"
+              aria-describedby="access-help"
+            />
+            <button class="button" type="submit" data-icon="key">Use key</button>
+          </div>
+        </form>
       </div>
     </dialog>
     <dialog id="history-dialog" class="wide" aria-labelledby="history-title">

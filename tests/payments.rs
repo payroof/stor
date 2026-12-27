@@ -72,7 +72,7 @@ async fn seed(app: &App, origin: &str) {
         .execute(&app.db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO products(store_id,sku,title,description,payments_json,capacity,reserved,delivery_ciphertext,source_revision) VALUES('a','sku','Title','','[]',1,1,'unused',1)")
+    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,reserved,delivery_ciphertext,source_revision) VALUES('a','sku','goods','Title','','[]',1,1,'unused',1)")
         .execute(&app.db)
         .await
         .unwrap();
@@ -213,9 +213,9 @@ async fn sold_out(app: &App) {
         .await
         .unwrap();
 }
-/// Every History row waiting, as `status`, sorted.
+/// Every Orders row waiting, as `status`, sorted.
 async fn history(app: &App) -> Vec<String> {
-    sqlx::query_scalar("SELECT status FROM history_outbox ORDER BY status")
+    sqlx::query_scalar("SELECT status FROM sales_outbox ORDER BY status")
         .fetch_all(&app.db)
         .await
         .unwrap()
@@ -223,7 +223,7 @@ async fn history(app: &App) -> Vec<String> {
 /// The stray transfers the seller is to be told of.
 async fn flagged(app: &App) -> Vec<String> {
     sqlx::query_scalar(
-        "SELECT transfer FROM history_outbox WHERE status='stray_payment' ORDER BY transfer",
+        "SELECT transfer FROM sales_outbox WHERE status='stray_payment' ORDER BY transfer",
     )
     .fetch_all(&app.db)
     .await

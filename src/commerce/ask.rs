@@ -1,5 +1,5 @@
 //! Questions to the buyer: what a product asks before it goes in the bag (a name for a
-//! ticket, a link to review, a size). The Catalog's `Ask` cell lists them, the bag line
+//! ticket, a link to review, a size). The Products tab's `Ask` cell lists them, the bag line
 //! keeps the answers, and the order seals them for the merchant (and, later, for the
 //! events it sends).
 use crate::{App, stores::StoreId};
@@ -131,7 +131,7 @@ pub fn seal_order(
 }
 
 /// An order's answers, by SKU. Empty when no line asked anything. This is what the
-/// order's view, its History rows and the events it sends are made from.
+/// order's view, its Orders rows and the events it sends are made from.
 pub async fn of_order(app: &App, store: &StoreId, order: &str) -> anyhow::Result<Answers> {
     let sealed: Option<String> =
         sqlx::query_scalar("SELECT answers_ciphertext FROM orders WHERE store_id=? AND id=?")
@@ -146,7 +146,7 @@ pub async fn of_order(app: &App, store: &StoreId, order: &str) -> anyhow::Result
     Ok(serde_json::from_slice(&plain)?)
 }
 
-/// A line's answers as History keeps them: `Question: answer`, a line each, only for the
+/// A line's answers as Orders keeps them: `Question: answer`, a line each, only for the
 /// questions that were answered.
 pub fn lines(answers: &[Answer]) -> String {
     answers

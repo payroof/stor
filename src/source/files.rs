@@ -1,58 +1,78 @@
-//! The Drive files a store's Catalog and Content tabs point at. Stor learns what each is
+//! The Drive files a store's Products and Posts tabs point at. Stor learns what each is
 //! (its type and name) once, when a row first names it, and keeps that in the `media`
 //! table. That table is also what a media link is checked against: only a file a tab
 //! still names is served.
 use super::{File, Source, failure};
 use crate::{App, media, stores::StoreId};
 use sqlx::{Row, SqliteConnection};
+use std::collections::{HashMap, HashSet};
 
-/// A Drive file a row names: `(what to call the row in an error, file ID)`.
-pub type Wanted = (String, String);
+/// A Drive file a row names: the row's index and the file's ID.
+pub type Wanted = (usize, String);
 
 /// What the tab's rows name, each file once: the type and name already known from an
 /// earlier read, else what the source says. A file the source can't show, or one Stor
-/// would not serve, is an error naming the first row that has it.
+/// would not serve, is a problem of the first row that has it.
 pub async fn learn(
     app: &App,
     source: &dyn Source,
     store: &StoreId,
     wanted: &[Wanted],
-) -> anyhow::Result<Vec<(String, File)>> {
-    let mut files: Vec<(String, File)> = Vec::new();
+) -> anyhow::Result<(Vec<(String, File)>, Vec<(usize, String)>)> {
+    let known: HashMap<String, File> =
+        sqlx::query("SELECT file_id,mime_type,name FROM media WHERE store_id=?")
+            .bind(&store.0)
+            .fetch_all(&app.db)
+            .await?
+            .into_iter()
+            .map(|r| {
+                (
+                    r.get("file_id"),
+                    File {
+                        mime: r.get("mime_type"),
+                        name: r.get("name"),
+                    },
+                )
+            })
+            .collect();
+    let mut asked = HashSet::new();
+    let (mut files, mut wrong) = (Vec::new(), Vec::new());
     for (row, id) in wanted {
-        if files.iter().any(|(known, _)| known == id) {
+        if !asked.insert(id) {
             continue;
         }
-        let kept = sqlx::query("SELECT mime_type,name FROM media WHERE store_id=? AND file_id=?")
-            .bind(&store.0)
-            .bind(id)
-            .fetch_optional(&app.db)
-            .await?
-            .map(|r| File {
-                mime: r.get("mime_type"),
-                name: r.get("name"),
-            });
-        let file = match kept {
-            Some(file) => file,
-            None => source
-                .file(id)
-                .await
-                .map_err(|error| match failure(&error) {
-                    super::Failure::Unavailable => {
-                        anyhow::anyhow!("{row}: Google Drive didn't answer. Stor tries again")
-                    }
-                    _ => anyhow::anyhow!("{row}: Drive file {id} is not shared with Stor"),
-                })?,
+        let file = match known.get(id) {
+            Some(file) => file.clone(),
+            None => match source.file(id).await {
+                Ok(file) => file,
+                Err(error) => {
+                    wrong.push((
+                        *row,
+                        match failure(&error) {
+                            super::Failure::Unavailable => {
+                                "Google Drive didn't answer. Stor tries again".into()
+                            }
+                            _ => format!("Drive file {id} is not shared with Stor"),
+                        },
+                    ));
+                    continue;
+                }
+            },
         };
-        anyhow::ensure!(
-            media::servable(&file.mime),
-            "{row}: Drive file {id} is {}. Use an image, a video, an audio file or a PDF",
-            if file.mime.is_empty() {
-                "of unknown type"
-            } else {
-                &file.mime
-            }
-        );
+        if !media::servable(&file.mime) {
+            wrong.push((
+                *row,
+                format!(
+                    "Drive file {id} is {}. Use an image, a video, an audio file or a PDF",
+                    if file.mime.is_empty() {
+                        "of unknown type"
+                    } else {
+                        &file.mime
+                    }
+                ),
+            ));
+            continue;
+        }
         files.push((
             id.clone(),
             File {
@@ -61,10 +81,10 @@ pub async fn learn(
             },
         ));
     }
-    Ok(files)
+    Ok((files, wrong))
 }
 
-/// Makes `files` what `tab` (`catalog` or `content`) names, in the transaction that
+/// Makes `files` what `tab` (`products` or `posts`) names, in the transaction that
 /// publishes the tab.
 pub async fn keep(
     db: &mut SqliteConnection,
@@ -90,12 +110,12 @@ pub async fn keep(
     Ok(())
 }
 
-/// The Drive files among `references` (as stored), for the row `label`.
-pub fn wanted<'a>(label: &str, references: impl IntoIterator<Item = &'a String>) -> Vec<Wanted> {
+/// The Drive files among `references` (as stored), for the row `at`.
+pub fn wanted<'a>(at: usize, references: impl IntoIterator<Item = &'a String>) -> Vec<Wanted> {
     references
         .into_iter()
         .filter_map(|r| match media::Reference::parse(r) {
-            Ok(media::Reference::Drive(id)) => Some((label.to_string(), id)),
+            Ok(media::Reference::Drive(id)) => Some((at, id)),
             _ => None,
         })
         .collect()

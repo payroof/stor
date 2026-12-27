@@ -24,7 +24,6 @@ import {
   confirmAction,
   setIconLabel,
   deliveryGroups,
-  canonicalOrders,
   emptyState,
   safeURL,
   assetInfo,
@@ -37,14 +36,25 @@ import {
   accessLabel,
   accessLimit,
   formatDuration,
+  ACCESS_KEY,
   isPeriodic,
   keyTail,
-  libraryItem,
   questionFields,
-  richText,
   saleLabel,
   unanswered,
+  whenLabel,
 } from "/ui.js";
+import { article, plain } from "/markdown.js";
+import { placing, postNode, postPath } from "/posts.js";
+import {
+  actionLabel,
+  countable,
+  gathers,
+  kindOf,
+  kindsOf,
+  priceTerm,
+  stockLabel,
+} from "/products.js";
 
 initializeUI();
 
@@ -66,8 +76,12 @@ const state = {
   pick: null,
   // The question fields of the product page, with what the buyer typed.
   ask: null,
-  // The library: the items shown so far, where the next page starts, and how it went.
-  library: { items: [], next: null, loading: false, failed: false },
+  // The type of product the shop shows, or all.
+  kind: "",
+  // The feed: the posts shown so far, where the next page starts, and how it went.
+  feed: { posts: [], next: null, loading: false, failed: false, unlocked: false, at: 0 },
+  // The post on its own page.
+  post: "",
 };
 // An order is polled until it is delivered or failed. Once its payment window has
 // ended it is polled slowly, since a payment made in time can still be heard of.
@@ -75,23 +89,8 @@ const final = new Set(["delivered", "failed"]);
 const active = new Set(["creating", "awaiting_payment", "partial", "seen"]);
 let pollTimer;
 let orderGeneration = 0;
-function storedOrders() {
-  try {
-    return canonicalOrders(JSON.parse(sessionStorage.getItem("stor_orders") || "[]"));
-  } catch {
-    return [];
-  }
-}
-function remember(id) {
-  try {
-    sessionStorage.setItem(
-      "stor_orders",
-      JSON.stringify([...storedOrders().filter((value) => value !== id), id].slice(-20)),
-    );
-  } catch {
-    /* Cookie authorization still works without browser storage. */
-  }
-}
+// The orders of this browser and of its access key, newest first.
+const orders = async () => (await request("/v1/orders")).orders;
 // One operation at a time. The control that started it shows its progress
 // (its spinner replaces the icon). Problems and confirmations are toasts.
 async function run(work, success = "") {
@@ -140,16 +139,24 @@ async function adoptAccessKey() {
   let problem = "";
   try {
     await request("/v1/cart", { method: "PATCH", body: { access: key } });
+    state.adopted = true;
   } catch (error) {
     problem = error.message || "That access key is not valid";
   }
   history.replaceState(history.state, "", location.pathname + location.search);
   return problem;
 }
-async function load() {
-  const problem = await adoptAccessKey();
+// The catalog and the bag, as the key the bag names sees them.
+async function refresh() {
   state.catalog = await request("/v1/catalog");
   state.cart = await request("/v1/cart");
+  // What is open to the reader may have changed.
+  state.feed.at = 0;
+  renderCatalog();
+}
+async function load() {
+  const problem = await adoptAccessKey();
+  await refresh();
   const { title, description, website } = state.catalog.store;
   el("name").textContent = title;
   el("brand-name").textContent = title;
@@ -162,14 +169,11 @@ async function load() {
     el("website").lastChild.textContent = new URL(site).host;
   }
   el("store-intro").hidden = !description && !site;
-  // The library is offered when the store has anything in its Content tab.
-  el("library-open").hidden = !state.catalog.store.library;
   el("store-status").hidden = state.catalog.status.status === "active";
   el("search-field").hidden = state.catalog.products.length <= 6;
-  el("catalog-view").hidden = !state.catalog.products.length;
-  renderCatalog();
   renderCart();
   if (problem) notice(problem, true);
+  else if (state.adopted) notice("Your access key is in this browser now");
 }
 // Merchant photos load from their host without a referrer. A missing or broken one
 // becomes the box icon. A photo is an image of the API's media list.
@@ -207,14 +211,133 @@ try {
 } catch {
   catalogView("cards");
 }
+// The tabs of a store that has both: its posts and its products. The front page is the one
+// its layout names; the other has its own address.
+const feedFirst = () => state.catalog.store.layout === "feed";
+const shopPath = () => (feedFirst() ? "/shop" : "/");
+const postsPath = () => (feedFirst() ? "/" : "/posts");
+function renderTabs(view) {
+  const { posts, layout } = state.catalog.store;
+  const tabs = [
+    [postsPath(), "Posts", "posts"],
+    [shopPath(), layout === "plans" ? "Plans" : "Shop", "shop"],
+  ];
+  if (!feedFirst()) tabs.reverse();
+  el("tabs").hidden = !posts || !state.catalog.products.length;
+  el("tabs").replaceChildren(
+    ...tabs.map(([href, label, name]) => {
+      const link = node("a", label, "tab");
+      link.href = href;
+      link.dataset.nav = "";
+      if (name === view) link.setAttribute("aria-current", "page");
+      return link;
+    }),
+  );
+}
+// The price as the merchant wrote it ($25), or the first token's when there is none.
+function costOf(product) {
+  const [lead] = paymentOffers(product.payment_options, state.catalog.assets);
+  if (!lead) return "–";
+  return product.price || `${lead.amount} ${lead.unit}`;
+}
+function priceLine(product, className) {
+  const line = node("span", costOf(product), className);
+  const term = priceTerm(product.access);
+  if (term) line.append(node("small", term));
+  return line;
+}
+const soldOut = (product) => !accessLimit(product).buyable || product.on_sale === false;
+function productCard(product) {
+  const card = node("a", null, "product-card");
+  card.href = productPath(product.sku);
+  card.dataset.nav = "";
+  card.dataset.kind = product.kind;
+  const media = node("span", null, "product-media");
+  const [cover] = pictures(product);
+  media.append(cover ? photo(cover) : icon(kindOf(product).icon));
+  if (soldOut(product)) card.classList.add("sold-out");
+  const body = node("span", null, "product-body");
+  body.append(node("h3", product.title, "product-title"));
+  // Then what it costs and what is left, as two cells of a row. The tokens it can be paid
+  // in, with their exact amounts, are on its page.
+  const meta = node("span", null, "product-meta");
+  const [stock, tone] = stockLabel(product);
+  meta.append(priceLine(product, "cell product-price"));
+  if (stock) meta.append(node("span", stock, `cell stock ${tone}`));
+  body.append(meta);
+  const groups = paymentGroups(product.payment_options, state.catalog.assets);
+  if (groups.length) {
+    const tokens = node("span", null, "product-tokens");
+    tokens.setAttribute("aria-label", `Pay with ${groups.map((group) => group.symbol).join(", ")}`);
+    for (const group of groups.slice(0, 3)) {
+      const chip = node("span", group.symbol, "token-chip");
+      chip.dataset.tone = tokenTone(group.symbol);
+      tokens.append(chip);
+    }
+    if (groups.length > 3) tokens.append(node("span", `+${groups.length - 3}`, "token-more"));
+    body.append(tokens);
+  }
+  card.append(media, body);
+  return card;
+}
+// How many posts a product opens, in words.
+const opensLabel = ({ opens }) => (opens ? `Opens ${opens} ${opens === 1 ? "post" : "posts"}` : "");
+// A plan: all it says at once, to be compared with the ones beside it.
+function planCard(product) {
+  const card = node("article", null, "plan");
+  if (soldOut(product)) card.classList.add("sold-out");
+  const title = node("h3", product.title, "plan-title");
+  const text = product.description ? article(product.description, placing()) : null;
+  const [stock, tone] = stockLabel(product);
+  const link = node("a", null, soldOut(product) ? "button secondary full" : "button full");
+  link.href = productPath(product.sku);
+  link.dataset.nav = "";
+  link.append(node("span", soldOut(product) ? "See details" : actionLabel(product)));
+  link.setAttribute("aria-label", `${link.textContent}: ${product.title}`);
+  const opens = opensLabel(product);
+  card.append(
+    title,
+    priceLine(product, "plan-price"),
+    ...(text ? [text] : []),
+    ...(opens ? [node("p", opens, "caption muted")] : []),
+    ...(stock ? [node("p", stock, `plan-stock stock ${tone}`)] : []),
+    link,
+  );
+  return card;
+}
+function renderKinds() {
+  const kinds = kindsOf(state.catalog.products);
+  if (!kinds.includes(state.kind)) state.kind = "";
+  el("kinds").hidden = kinds.length < 2 || state.catalog.store.layout === "plans";
+  el("kinds").replaceChildren(
+    ...["", ...kinds].map((kind) => {
+      const button = node("button", null, "kind");
+      button.type = "button";
+      button.setAttribute("aria-pressed", String(kind === state.kind));
+      if (kind) button.append(icon(kindOf({ kind }).icon));
+      button.append(node("span", kind ? kindOf({ kind }).name : "All"));
+      button.addEventListener("click", () => {
+        state.kind = kind;
+        renderCatalog();
+        el("kinds").querySelector('[aria-pressed="true"]')?.focus();
+      });
+      return button;
+    }),
+  );
+}
+// The products in the order of the sheet: the merchant decides what comes first.
 function renderCatalog() {
   if (!state.catalog) return;
+  renderKinds();
+  const plans = state.catalog.store.layout === "plans";
   const search = el("search").value.trim().toLocaleLowerCase();
   const products = state.catalog.products
-    .filter((p) => `${p.title} ${p.description}`.toLocaleLowerCase().includes(search))
-    .sort((a, b) => a.title.localeCompare(b.title));
-  el("catalog").replaceChildren();
+    .filter((p) => !state.kind || p.kind === state.kind)
+    .filter((p) => `${p.title} ${p.description}`.toLocaleLowerCase().includes(search));
   const total = state.catalog.products.length;
+  el("catalog").classList.toggle("plans", plans);
+  el("catalog-view").hidden = plans || !total;
+  el("catalog-count").hidden = plans;
   el("catalog-count").textContent = !total
     ? ""
     : products.length === total
@@ -223,57 +346,10 @@ function renderCatalog() {
   if (!products.length) {
     const empty = emptyState(search ? "search" : "box", search ? "No matches" : "No products");
     empty.classList.add("catalog-empty");
-    el("catalog").append(empty);
+    el("catalog").replaceChildren(empty);
     return;
   }
-  for (const product of products) {
-    const card = node("a", null, "product-card");
-    card.href = productPath(product.sku);
-    card.dataset.nav = "";
-    const media = node("span", null, "product-media");
-    media.append(photo(pictures(product)[0]));
-    const soldOut = !accessLimit(product).buyable;
-    if (soldOut || product.on_sale === false) card.classList.add("sold-out");
-    const body = node("span", null, "product-body");
-    body.append(node("h3", product.title, "product-title"));
-    // The price as the merchant wrote it ($25), then what is left, as two cells of a
-    // row. The tokens it can be paid in, with their exact amounts, are on its page.
-    const groups = paymentGroups(product.payment_options, state.catalog.assets);
-    const [lead] = paymentOffers(product.payment_options, state.catalog.assets);
-    const meta = node("span", null, "product-meta");
-    const [stock, tone] = stockLabel(product);
-    const cost = node("span", null, "cell product-price");
-    cost.textContent = product.price && lead ? product.price : lead ? `${lead.amount} ${lead.unit}` : "–";
-    meta.append(cost, node("span", stock, `cell stock ${tone}`));
-    body.append(meta);
-    const kind = accessLabel(product.access);
-    if (kind) body.append(node("span", kind, "caption muted product-access"));
-    if (groups.length) {
-      const tokens = node("span", null, "product-tokens");
-      tokens.setAttribute("aria-label", `Pay with ${groups.map((group) => group.symbol).join(", ")}`);
-      for (const group of groups.slice(0, 3)) {
-        const chip = node("span", group.symbol, "token-chip");
-        chip.dataset.tone = tokenTone(group.symbol);
-        tokens.append(chip);
-      }
-      if (groups.length > 3) tokens.append(node("span", `+${groups.length - 3}`, "token-more"));
-      body.append(tokens);
-    }
-    card.append(media, body);
-    el("catalog").append(card);
-  }
-}
-// What is left, for a cell: a text and its tone (a few left or none are flagged).
-function stockLabel(product) {
-  const { available } = product;
-  const { periodic, buyable, renewal } = accessLimit(product);
-  const sale = saleLabel(product);
-  if (sale) return [sale, "low"];
-  if (renewal) return ["Renewal", "in"];
-  if (periodic && !buyable) return ["Sold out", "out"];
-  if (available <= 0) return ["Sold out", "out"];
-  if (available < 10) return [`Only ${available} left`, "low"];
-  return [`${available} in stock`, "in"];
+  el("catalog").replaceChildren(...products.map(plans ? planCard : productCard));
 }
 async function addProduct(product, count) {
   // What the product asks is answered before it goes in the bag, and kept on its line.
@@ -292,6 +368,30 @@ async function addProduct(product, count) {
   });
   if (state.view) state.asset = state.view;
   state.quantity = 1;
+}
+// Goods stay in the bag until the buyer is done. Anything else is ready to be paid.
+async function buyProduct(product, count) {
+  await addProduct(product, count);
+  if (gathers(product)) notice("Added to bag");
+  else openBag();
+}
+function openBag() {
+  renderCart();
+  if (!el("cart-dialog").open) openDialog("cart-dialog");
+}
+// What opens a locked post: the post itself goes in the bag, a product is read about first.
+function unlock(offer) {
+  if (offer.kind !== "post") {
+    navigate(productPath(offer.sku));
+    return;
+  }
+  run(async () => {
+    state.cart = await request(`/v1/cart/${encodeURIComponent(offer.sku)}`, {
+      method: "PUT",
+      body: { quantity: 1 },
+    });
+    openBag();
+  });
 }
 function setQuantity(sku, quantity) {
   return run(async () => {
@@ -330,7 +430,7 @@ function cartRow(item, asset, assets) {
   const periodic = isPeriodic(item.access);
   const row = node("div", null, "cart-row cart-item");
   const link = node("a", null, "cart-name");
-  link.href = productPath(item.sku);
+  link.href = item.kind === "post" ? postPath(item.sku) : productPath(item.sku);
   link.dataset.nav = "";
   link.append(node("h3", item.title));
   if (option)
@@ -341,14 +441,14 @@ function cartRow(item, asset, assets) {
     link.append(node("small", saleLabel(item) || "Not on sale", "cart-note"));
   else if (item.answered === false)
     link.append(node("small", "Needs your answers: open it to answer", "cart-note"));
-  row.append(thumbnail(pictures(product)[0], item.title), link);
+  row.append(thumbnail(pictures(product)[0], item.title, item), link);
   if (option)
     row.append(
       node("p", price({ asset: option.asset, amount: option.line_total }, assets), "cart-line-price"),
     );
   const controls = node("div", null, "cart-controls");
   const quantity = node("div", null, "quantity-control");
-  const most = periodic ? 100 : Math.max(1, Math.min(100, item.available));
+  const most = Math.max(1, accessLimit(item).max);
   // The count can be typed: it is applied when the field is left or Enter is pressed.
   const field = node("input", null, "quantity-input");
   field.type = "number";
@@ -377,11 +477,11 @@ function cartRow(item, asset, assets) {
       `Increase quantity of ${item.title}`,
       "plus",
       () => setQuantity(item.sku, item.quantity + 1),
-      state.busy || item.quantity >= 100 || (!periodic && item.quantity >= item.available),
+      state.busy || item.quantity >= most,
     ),
   );
   controls.append(
-    quantity,
+    ...(countable(item) ? [quantity] : []),
     stepper(`Remove ${item.title}`, "trash", () => setQuantity(item.sku, 0), state.busy),
   );
   row.append(controls);
@@ -442,23 +542,18 @@ function paySection(group, index, count, assets) {
   section.append(choices, total, pay);
   return section;
 }
-// The key this bag renews or buys access for, with a way to forget it.
+// The key this bag renews or buys access for: the buyer's access says more.
 function accessLine(key) {
   const line = node("div", null, "access-bag row between");
   line.append(icon("key"), node("span", `For access key …${keyTail(key)}`, "access-bag-text"));
-  const forget = node("button", "Forget", "text-button");
-  forget.type = "button";
-  forget.disabled = state.busy;
-  forget.setAttribute("aria-label", "Forget access key");
-  forget.addEventListener("click", () =>
-    run(async () => {
-      state.cart = await request("/v1/cart", { method: "PATCH", body: { access: null } });
-      state.catalog = await request("/v1/catalog");
-      state.cart = await request("/v1/cart");
-      renderCatalog();
-    }, "Access key forgotten"),
-  );
-  line.append(forget);
+  const manage = node("button", "Your access", "text-button");
+  manage.type = "button";
+  manage.disabled = state.busy;
+  manage.addEventListener("click", () => {
+    el("cart-dialog").close();
+    openAccess();
+  });
+  line.append(manage);
   return line;
 }
 // Lines in a bordered sheet, numbered like its rows.
@@ -475,7 +570,7 @@ function renderCart() {
   el("cart-count").dataset.count = String(count);
   el("cart-open").setAttribute("aria-label", `Open bag, ${count} items`);
   el("cart").replaceChildren();
-  if (cart.access) el("cart").append(accessLine(cart.access));
+  if (cart.access && cart.items.some((item) => item.access)) el("cart").append(accessLine(cart.access));
   if (!cart.items.length) el("cart").append(emptyState("bag", "Your bag is empty"));
   el("cart-steps").hidden = !cart.items.length;
   setStepper(el("cart-steps"), ["current", "", "", ""]);
@@ -519,14 +614,12 @@ function checkout(group, asset) {
       method: "POST",
       body: { asset, skus: group.skus, altcha },
     });
-    remember(order.id);
     el("cart-dialog").close();
     clearTimeout(pollTimer);
     orderGeneration++;
     renderOrder(order);
     await navigate(`${location.pathname}#order/${order.id}`);
-    state.cart = await request("/v1/cart");
-    state.catalog = await request("/v1/catalog");
+    await refresh();
     // The rest of a split bag waits there for its own payment.
     if (state.cart.items.length) notice("The rest is still in your bag");
   }).finally(() => (state.paying = ""));
@@ -559,6 +652,8 @@ function renderPayments(product) {
   // Exact amounts can carry up to 36 decimals: long ones get a smaller size.
   main.classList.toggle("long", pick.amount.length > 10);
   main.append(node("strong", pick.amount), node("span", pick.unit));
+  const term = priceTerm(product.access);
+  if (term) main.append(node("small", term, "price-network"));
   if (pick.network) main.append(node("small", `on ${pick.network}`, "price-network"));
   el("product-payments").replaceChildren(
     main,
@@ -574,15 +669,16 @@ function renderPayments(product) {
     ),
   );
 }
-// SKU, what is left and what it can be paid in, as the rows of a small table.
+// What it is, what it gives, what is left and what it can be paid in, as a small table.
 function renderFacts(product) {
   const groups = paymentGroups(product.payment_options, state.catalog.assets);
   const rows = [
-    ["SKU", product.sku, "mono"],
+    ["Type", kindOf(product).name, ""],
     ...(accessLabel(product.access)
       ? [["Access", product.access === "lifetime" ? "Lifetime" : formatDuration(product.access, 1), ""]]
       : []),
-    ["Stock", stockLabel(product)[0], ""],
+    ...(product.opens ? [["Includes", opensLabel(product), ""]] : []),
+    ...(stockLabel(product)[0] ? [["Available", stockLabel(product)[0], ""]] : []),
     [
       "Accepts",
       groups
@@ -593,6 +689,7 @@ function renderFacts(product) {
         .join("\n"),
       "lines",
     ],
+    ["SKU", product.sku, "mono"],
   ];
   el("product-facts").replaceChildren(
     ...rows.map(([name, value, kind]) => {
@@ -610,7 +707,7 @@ function renderProduct() {
   const store = state.catalog.store.title;
   if (!product) {
     const back = node("a", null, "button secondary");
-    back.href = "/";
+    back.href = shopPath();
     back.dataset.nav = "";
     back.append(icon("back"), node("span", store));
     el("product-missing").replaceChildren(emptyState("search", "Not found", back));
@@ -618,8 +715,11 @@ function renderProduct() {
     return;
   }
   document.title = `${product.title} · ${store}`;
+  el("product-back").href = shopPath();
   el("product-title").textContent = product.title;
-  el("product-description").textContent = product.description;
+  el("product-description").replaceChildren(
+    ...(product.description ? [article(product.description, placing())] : []),
+  );
   el("product-description").hidden = !product.description;
   // The main photo and, with several, thumbnails that switch it. A photo that fails to
   // load leaves a compact placeholder, and its thumbnail disappears.
@@ -632,7 +732,9 @@ function renderProduct() {
   gallery.show = (index) => {
     gallery.index = index;
     el("product-image").replaceChildren(
-      photo(photos[index], `${product.title}, photo ${index + 1}`),
+      photos.length
+        ? photo(photos[index], `${product.title}, photo ${index + 1}`)
+        : icon(kindOf(product).icon),
     );
     [...el("product-thumbs").children].forEach((thumb, position) =>
       thumb.setAttribute("aria-pressed", String(position === index)),
@@ -665,9 +767,9 @@ function updateBuy() {
   const room = limit.max;
   const sale = saleLabel(product);
   // Before its date a product is shown, with when it goes on sale, and can't be bought.
-  const soldOut = !limit.buyable || product.on_sale === false;
+  const closed = soldOut(product);
   const buyable =
-    !state.busy && !soldOut && room > 0 && state.catalog.status.status === "active";
+    !state.busy && !closed && room > 0 && state.catalog.status.status === "active";
   state.quantity = Math.max(1, Math.min(state.quantity, room));
   const flags = [];
   const flag = (symbol, text, tone) => {
@@ -675,18 +777,25 @@ function updateBuy() {
     value.append(icon(symbol), node("span", text));
     flags.push(value);
   };
+  const [stock, tone] = stockLabel(product);
   if (sale) flag("clock", sale, "warning");
-  else if (soldOut) flag("alert", "Sold out", "danger");
+  else if (closed) flag("alert", stock, "danger");
   else {
-    if (limit.renewal) flag("refresh", "Renewal", "success");
-    else if (product.available < 10) flag("alert", `${product.available} left`, "warning");
-    if (inBag) flag("bag", `${inBag} in bag`, "success");
+    if (limit.renewal) flag("refresh", stock, "success");
+    else if (tone === "low") flag("alert", stock, "warning");
+    if (inBag) flag("bag", countable(product) ? `${inBag} in bag` : "In your bag", "success");
   }
   el("product-status").replaceChildren(...flags);
-  el("product-buy").hidden = soldOut;
-  el("product-questions").hidden = soldOut || !product.questions?.length;
-  el("qty-value").textContent = String(state.quantity);
+  el("product-buy").hidden = closed;
+  el("product-questions").hidden = closed || !product.questions?.length;
+  // A file, or access for good, is bought once: nothing to count, and in the bag once.
+  const counted = countable(product);
+  const again = !counted && inBag > 0;
   const periods = limit.periodic;
+  el("product-quantity").hidden = !counted;
+  el("qty-value").textContent = periods
+    ? formatDuration(product.access, state.quantity)
+    : String(state.quantity);
   el("qty-value").closest(".quantity-control").setAttribute("aria-label", periods ? "Periods" : "Quantity");
   el("qty-minus").setAttribute("aria-label", periods ? "Decrease periods" : "Decrease quantity");
   el("qty-plus").setAttribute("aria-label", periods ? "Increase periods" : "Increase quantity");
@@ -697,12 +806,15 @@ function updateBuy() {
   try {
     const { asset, option } = state.pick;
     const cost = (BigInt(option.amount) * BigInt(state.quantity)).toString();
-    total = `${periods ? `${formatDuration(product.access, state.quantity)} · ` : ""}Total ${price({ asset, amount: cost }, state.catalog.assets)}`;
+    total = `Total ${price({ asset, amount: cost }, state.catalog.assets)}`;
   } catch {
     /* No exact total without an exact amount. */
   }
-  el("product-total").textContent = soldOut ? "" : total;
-  el("product-add").disabled = !buyable;
+  el("product-total").textContent = closed ? "" : total;
+  const label = again ? "Open the bag" : actionLabel(product);
+  const symbol = again || gathers(product) ? "bag" : limit.renewal ? "refresh" : kindOf(product).icon;
+  el("product-add").replaceChildren(icon(symbol), node("span", label));
+  el("product-add").disabled = again ? state.busy : !buyable;
 }
 let expiryTimer;
 function renderExpiry(order) {
@@ -730,59 +842,138 @@ function showAddress(address) {
     node("b", address.slice(-4)),
   );
 }
-function thumbnail(media, label) {
+function thumbnail(media, label, product) {
   const frame = node("span", null, "thumb");
-  frame.append(photo(media));
+  frame.append(media ? photo(media) : icon(kindOf(product).icon));
   frame.setAttribute("aria-hidden", "true");
   frame.title = label;
   return frame;
 }
-// The access key an order granted: kept by the buyer, checked by the app or site.
+function copyControl(label, value) {
+  const button = node("button", null, "icon-button");
+  button.type = "button";
+  setIconLabel(button, label, "copy");
+  button.addEventListener("click", () =>
+    copy(value, button)
+      .then(() => notice("Copied"))
+      .catch((error) => notice(error.message, true)),
+  );
+  return button;
+}
+// A key with the ways to keep it: copied, or as a link that opens this store with it.
+function keyBox(key) {
+  const box = node("div", null, "stack");
+  const line = node("div", null, "delivery-item");
+  line.append(node("pre", key, "delivery"), copyControl("Copy access key", key));
+  const link = action("Copy a link for another device", () =>
+    copy(`${location.origin}/#access=${key}`, link)
+      .then(() => notice("Copied. Open it on your other device"))
+      .catch((error) => notice(error.message, true)),
+  );
+  box.append(
+    line,
+    node(
+      "p",
+      "Keep this key: it brings back what you bought on any device. Don't share it. It works in a few browsers at a time, and a new one signs out the oldest.",
+      "muted access-help",
+    ),
+    link,
+  );
+  return box;
+}
+// Puts `key` in this browser, or takes the one there out (null).
+const useKey = async (key) => {
+  await request("/v1/cart", { method: "PATCH", body: { access: key } });
+  await refresh();
+};
+// The access key an order granted.
 function accessCard(order) {
   const key = order.access;
   const card = node("section", null, "delivery-card access-card");
   const head = node("div", null, "delivery-head");
-  head.append(icon("key"), node("span", "Access key"));
-  card.append(head);
-  const unit = node("div", null, "delivery-item");
-  const actions = node("span", null, "row");
-  const copyButton = node("button", null, "icon-button");
-  copyButton.type = "button";
-  setIconLabel(copyButton, "Copy access key", "copy");
-  copyButton.addEventListener("click", () =>
-    copy(key, copyButton)
-      .then(() => notice("Copied"))
-      .catch((error) => notice(error.message, true)),
-  );
-  actions.append(copyButton);
-  unit.append(node("pre", key, "delivery"), actions);
-  card.append(unit, node("p", "Keep this key. The app or site you bought for checks it.", "muted access-help"));
+  head.append(icon("key"), node("span", "Your access key"));
+  card.append(head, keyBox(key));
   const renewable = (order.items || []).filter((item) => item.sku && isPeriodic(item.access));
   if (renewable.length) {
     const links = node("div", null, "row wrap access-renew");
-    for (const item of renewable) {
-      const link = node("a", null, "button secondary");
-      link.href = `${productPath(item.sku)}#access=${key}`;
-      link.append(icon("refresh"), node("span", renewable.length > 1 ? `Renew ${item.title}` : "Renew"));
-      // The key must be set on the bag before the product opens, and a link that only
-      // changes the fragment would not reload the page: do both here.
-      link.addEventListener("click", (event) => {
-        if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        run(async () => {
-          state.cart = await request("/v1/cart", { method: "PATCH", body: { access: key } });
-          state.catalog = await request("/v1/catalog");
-          state.cart = await request("/v1/cart");
-          renderCatalog();
-          await navigate(productPath(item.sku));
-        });
-      });
-      links.append(link);
-    }
+    for (const item of renewable) links.append(renewButton(item, key, renewable.length > 1));
     card.append(links);
   }
   return card;
 }
+// Renewing buys for the key that has it, whichever this browser's bag names now.
+function renewButton(item, key, named = false) {
+  const button = node("button", null, "button secondary");
+  button.type = "button";
+  button.append(icon("refresh"), node("span", named ? `Renew ${item.title}` : "Renew"));
+  button.setAttribute("aria-label", `Renew ${item.title}`);
+  button.addEventListener("click", () =>
+    run(async () => {
+      if (state.cart.access !== key) await useKey(key);
+      el("access-dialog").close();
+      await navigate(productPath(item.sku));
+    }),
+  );
+  return button;
+}
+// What a key holds, one row each, with when it ends.
+function holding(item, key) {
+  const row = node("li", null, "holding");
+  const until = item.until ? `until ${whenLabel(item.until)}` : "for good";
+  const text = node("div", null, "grow");
+  text.append(node("strong", item.title || item.sku), node("small", item.active ? until : "Ended", "muted"));
+  const chip = node("span", item.active ? "Active" : "Ended", "status-chip");
+  chip.dataset.tone = item.active ? "success" : "warning";
+  row.append(text, chip);
+  const product = state.catalog.products.find((value) => value.sku === item.sku);
+  if (product && isPeriodic(product.access)) row.append(renewButton(product, key));
+  return row;
+}
+async function renderAccess() {
+  const key = state.cart.access;
+  if (!key) {
+    el("access").replaceChildren(emptyState("key", "No access key in this browser yet"));
+    return;
+  }
+  const { access } = await request("/v1/access", { key });
+  const list = node("ul", null, "holdings");
+  list.append(...access.map((item) => holding(item, key)));
+  const forget = action("Forget this key here", async () => {
+    const sure = await confirmAction(
+      "Forget this key?",
+      "What it holds closes in this browser. Keep a copy of the key to come back.",
+      true,
+      { confirm: "Forget" },
+    );
+    if (sure) run(async () => (await useKey(null), await renderAccess()), "Key forgotten");
+  }, "button tertiary");
+  el("access").replaceChildren(
+    ...(access.length ? [list] : [node("p", "Nothing is paid for with this key yet.", "muted")]),
+    keyBox(key),
+    forget,
+  );
+}
+const openAccess = () =>
+  run(async () => {
+    await renderAccess();
+    openDialog("access-dialog");
+  });
+el("access-open").addEventListener("click", openAccess);
+el("access-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  // A pasted link holds the key too.
+  const typed = el("access-key").value.trim();
+  const key = parseAccessFragment(typed.slice(Math.max(0, typed.indexOf("#")))) || typed;
+  run(async () => {
+    if (!ACCESS_KEY.test(key)) throw new Error("That is not an access key");
+    const { access } = await request("/v1/access", { key });
+    if (!access.length) throw new Error("This key holds nothing in this store");
+    await useKey(key);
+    el("access-key").value = "";
+    await renderAccess();
+    route();
+  }, "Your access is back");
+});
 function renderOrder(order) {
   state.order = order;
   const { step, problem, title, help, tone, paying } = orderState(order);
@@ -860,7 +1051,7 @@ function renderOrder(order) {
       const row = node("li", null, "order-line");
       const name = node("span", item.title);
       name.append(
-        node("small", isPeriodic(item.access) ? formatDuration(item.access, item.quantity) : `× ${item.quantity}`),
+        node("small", isPeriodic(item.access) ? formatDuration(item.access, item.quantity) : countable(item) ? `× ${item.quantity}` : ""),
       );
       let total = "";
       try {
@@ -873,59 +1064,69 @@ function renderOrder(order) {
       }
       const asked = answersList(item);
       if (asked) name.append(asked);
-      row.append(thumbnail(item.image, item.title), name, node("strong", total));
+      row.append(thumbnail(item.image, item.title, item), name, node("strong", total));
       return row;
     }),
   );
   el("order-total-label").textContent = order.transaction ? "Paid" : "Total";
   el("order-total").textContent = price({ asset: order.asset, amount: order.amount }, assets);
-  // Delivery: one card per purchased item, holding each unit it delivered.
+  // Delivery: one card per purchased item, holding each unit it delivered, then the key.
   el("delivery").hidden = !delivered;
   el("delivery").replaceChildren(
+    ...(delivered ? deliveryGroups(order).map(deliveryCard) : []),
     ...(delivered && order.access ? [accessCard(order)] : []),
-    ...(delivered
-      ? deliveryGroups(order).map(({ item, units }) => {
-          const card = node("section", null, "delivery-card");
-          const head = node("div", null, "delivery-head");
-          const name = node("span", item?.title || "Delivery");
-          if (units.length > 1) name.append(node("small", `× ${units.length}`));
-          head.append(thumbnail(item?.image, item?.title || ""), name);
-          card.append(head);
-          // What the merchant wrote for the buyer beside the codes, and what the buyer told them.
-          if (item?.instructions) card.append(richText(item.instructions));
-          const asked = item && answersList(item);
-          if (asked) card.append(asked);
-          units.forEach((value) => {
-            const unit = node("div", null, "delivery-item");
-            const actions = node("span", null, "row");
-            const link = safeURL(value.trim());
-            if (link?.startsWith("https:") && !/\s/.test(value.trim())) {
-              const open = node("a", null, "icon-button");
-              open.href = link;
-              open.target = "_blank";
-              open.rel = "noopener noreferrer";
-              open.append(icon("external"));
-              open.setAttribute("aria-label", "Open link");
-              open.title = "Open link";
-              actions.append(open);
-            }
-            const copyButton = node("button", null, "icon-button");
-            copyButton.type = "button";
-            setIconLabel(copyButton, "Copy delivery", "copy");
-            copyButton.addEventListener("click", () =>
-              copy(value, copyButton)
-                .then(() => notice("Copied"))
-                .catch((error) => notice(error.message, true)),
-            );
-            actions.append(copyButton);
-            unit.append(node("pre", value, "delivery"), actions);
-            card.append(unit);
-          });
-          return card;
-        })
-      : []),
-    ...(delivered && state.catalog?.store.library ? [libraryLink()] : []),
   );
+}
+function deliveryCard({ item, units }) {
+  const card = node("section", null, "delivery-card");
+  const head = node("div", null, "delivery-head");
+  const name = node("span", item?.title || "Delivery");
+  if (units.length > 1) name.append(node("small", `× ${units.length}`));
+  head.append(thumbnail(item?.image, item?.title || "", item), name);
+  card.append(head);
+  // What the merchant wrote for the buyer beside the codes, and what the buyer told them.
+  if (item?.instructions) {
+    const text = node("p", null, "delivery-text");
+    text.append(...plain(item.instructions));
+    card.append(text);
+  }
+  const asked = item && answersList(item);
+  if (asked) card.append(asked);
+  for (const value of units.filter((unit) => unit.trim())) card.append(deliveryUnit(value, item));
+  // A post is read where it is, and access may have opened some too.
+  const product = state.catalog?.products.find((p) => p.sku === item?.sku);
+  if (item?.kind === "post") card.append(pageLink(postPath(item.sku), "Read the post"));
+  else if (product?.opens) card.append(pageLink(postsPath(), "Read the posts"));
+  return card;
+}
+function pageLink(href, label) {
+  const link = node("a", null, "button");
+  link.href = href;
+  link.dataset.nav = "";
+  link.append(icon("post"), node("span", label));
+  return link;
+}
+// One delivered unit: a link as the button that opens it, anything else as text to copy.
+function deliveryUnit(value, item) {
+  const unit = node("div", null, "delivery-item");
+  const link = /\s/.test(value.trim()) ? null : safeURL(value.trim());
+  if (link?.startsWith("https:")) {
+    const open = node("a", null, "button grow");
+    open.href = link;
+    open.target = "_blank";
+    open.rel = "noopener noreferrer";
+    open.append(
+      icon(item?.kind === "download" ? "download" : "external"),
+      node("span", item?.kind === "download" ? "Download" : "Open link"),
+    );
+    unit.append(open);
+  } else {
+    const text = node("pre", null, "delivery");
+    text.append(...plain(value));
+    unit.append(text);
+  }
+  unit.append(copyControl("Copy delivery", value));
+  return unit;
 }
 // The answers the buyer gave to an item's questions, one `Question: answer` line each.
 function answersList(item) {
@@ -935,35 +1136,40 @@ function answersList(item) {
   for (const { question, answer } of given) list.append(node("li", `${question}: ${answer}`));
   return list;
 }
-// What a delivered order may have unlocked: a way into the library.
-function libraryLink() {
-  const link = node("a", null, "button secondary library-entry");
-  link.href = "/library";
-  link.dataset.nav = "";
-  link.append(icon("tray"), node("span", "Open the library"));
-  return link;
-}
-// Four views, each with its own URL: the shop (/), a product (/p/<sku>), the library
-// (/library) and one order (#order/<id>, with the page it was opened from kept
-// underneath). History API navigation keeps Back and Forward, reloads and shared links
-// working.
+// Each view has its own URL: the front page (/), the shop (/shop) or the posts (/posts), a
+// product (/p/<sku>), a post (/post/<id>) and one order (#order/<id>, with the page it was
+// opened from kept underneath). History API navigation keeps Back and Forward, reloads and
+// shared links working.
 function orderInURL() {
   return /^#order\/(ord_[A-Za-z0-9_-]{1,120})$/.exec(location.hash)?.[1] || "";
 }
 const skuInURL = () => /^\/p\/([A-Za-z0-9._~-]{1,64})$/.exec(location.pathname)?.[1] || "";
-const libraryInURL = () => location.pathname === "/library";
+const postInURL = () => /^\/post\/([A-Za-z0-9._~-]{1,64})$/.exec(location.pathname)?.[1] || "";
+// The front page is the posts or the shop, as the store's layout says.
+const homeView = () => {
+  if (location.pathname === "/shop") return "shop";
+  if (location.pathname === "/posts") return "posts";
+  return feedFirst() ? "posts" : "shop";
+};
 function navigate(url) {
+  history.replaceState({ ...history.state, y: scrollY }, "");
   history.pushState({ app: true }, "", url);
   return route();
 }
-async function route() {
+// How long a feed can be returned to as it was, well within the life of its media links.
+const FEED_KEPT = 10 * 60_000;
+// `back` is the history entry returned to, when it is one: the page goes where it was left.
+async function route(back = null) {
   if (!state.catalog) return;
   const id = orderInURL();
   state.sku = skuInURL();
-  const library = libraryInURL();
-  el("shop-view").hidden = !!id || !!state.sku || library;
+  state.post = postInURL();
+  const home = !state.sku && !state.post && homeView();
+  el("home-view").hidden = !!id || !home;
+  el("shop-view").hidden = home !== "shop";
+  el("posts-view").hidden = home !== "posts";
+  el("post-view").hidden = !!id || !state.post;
   el("product-view").hidden = !!id || !state.sku;
-  el("library-view").hidden = !!id || !library;
   el("order-panel").hidden = !id;
   window.scrollTo(0, 0);
   if (!id) {
@@ -972,11 +1178,15 @@ async function route() {
     clearTimeout(expiryTimer);
     state.order = null;
     document.title = state.catalog.store.title;
-    if (library) {
-      document.title = `Library · ${state.catalog.store.title}`;
-      loadLibrary();
-      el("library-heading").focus({ preventScroll: true });
-    } else libraryGeneration++;
+    postsGeneration++;
+    const kept = back && Date.now() - state.feed.at < FEED_KEPT;
+    if (home) renderTabs(home);
+    if (home === "posts") {
+      if (!feedFirst()) document.title = `Posts · ${state.catalog.store.title}`;
+      if (!kept) loadPosts();
+    }
+    if (home && back?.y) window.scrollTo(0, back.y);
+    if (state.post) loadPost();
     if (state.sku) {
       state.quantity = 1;
       renderProduct();
@@ -996,11 +1206,11 @@ async function route() {
     } catch {
       history.replaceState(null, "", location.pathname);
       route();
-      throw new Error("Only the browser that placed this order can open it.");
+      throw new Error("This order isn't in this browser. Your access key can bring it back.");
     }
   });
 }
-window.addEventListener("popstate", route);
+window.addEventListener("popstate", (event) => route(event.state || {}));
 document.addEventListener("click", (event) => {
   const link = event.target.closest?.("a[data-nav]");
   if (
@@ -1051,21 +1261,94 @@ function schedulePoll(generation) {
     if (generation === orderGeneration) schedulePoll(generation);
   }, active.has(state.order.status) ? 5000 : 15000);
 }
-// The library is read from the first page each time it is opened, so the links to its
-// media are fresh. More pages are added below it.
-let libraryGeneration = 0;
-function renderLibrary() {
-  const { items, next, loading, failed } = state.library;
-  el("library-more").hidden = !next;
-  el("library-more").disabled = loading;
-  el("library-refresh").disabled = loading;
-  if (items.length) el("library-list").replaceChildren(...items.map(libraryItem));
-  else if (failed) el("library-list").replaceChildren(emptyState("alert", "Unavailable"));
+// The feed is read from its first page each time it is opened, so the links to its media are
+// fresh. More pages are added below it.
+let postsGeneration = 0;
+function renderPosts() {
+  const { posts, next, loading, failed, unlocked } = state.feed;
+  el("posts-more").hidden = !next;
+  el("posts-more").disabled = loading;
+  for (const button of el("feed-filter").children)
+    button.setAttribute("aria-pressed", String((button.dataset.feed === "unlocked") === unlocked));
+  if (posts.length) return;
+  if (failed) el("posts").replaceChildren(emptyState("alert", "Unavailable"));
   else if (loading) {
     const waiting = node("p", null, "loading-text");
     waiting.append(spinner());
-    el("library-list").replaceChildren(waiting);
-  } else el("library-list").replaceChildren(emptyState("tray", "Nothing here yet"));
+    el("posts").replaceChildren(waiting);
+  } else el("posts").replaceChildren(emptyState("post", unlocked ? "Nothing unlocked yet" : "No posts yet"));
+}
+// What supports the store, beside its feed: its subscriptions and donations first.
+function renderOffers() {
+  const supports = (product) => ["subscription", "donation"].includes(product.kind);
+  const products = state.catalog.products.filter((p) => supports(p) && !soldOut(p)).slice(0, 4);
+  el("feed-offers").hidden = !feedFirst() || !products.length;
+  el("feed-offers").replaceChildren(
+    ...products.map((product) => {
+      const card = node("a", null, "offer");
+      card.href = productPath(product.sku);
+      card.dataset.nav = "";
+      const text = node("span", null, "offer-text");
+      text.append(node("strong", product.title), priceLine(product, "offer-price"));
+      const held = accessLimit(product).renewal;
+      card.append(icon(kindOf(product).icon), text, node("span", held ? "Renew" : actionLabel(product), "offer-action"));
+      return card;
+    }),
+  );
+}
+async function loadPosts(more = false) {
+  const generation = ++postsGeneration;
+  const { unlocked } = state.feed;
+  if (!more) state.feed = { posts: [], next: null, loading: false, failed: false, unlocked, at: 0 };
+  const feed = state.feed;
+  feed.loading = true;
+  feed.failed = false;
+  renderOffers();
+  renderPosts();
+  try {
+    const query = new URLSearchParams({ limit: "20" });
+    if (more && feed.next) query.set("cursor", feed.next);
+    if (unlocked) query.set("unlocked", "true");
+    const page = await request(`/v1/posts?${query}`);
+    if (generation !== postsGeneration) return;
+    const added = page.posts.map((post) => postNode(post, { unlock }));
+    if (more) el("posts").append(...added);
+    else if (added.length) el("posts").replaceChildren(...added);
+    feed.posts.push(...page.posts);
+    feed.next = page.next;
+    feed.at = Date.now();
+    // Told apart only where there is something to unlock.
+    if (!unlocked) el("feed-filter").hidden = !feed.posts.some((post) => !post.free);
+  } catch (error) {
+    if (generation !== postsGeneration) return;
+    feed.failed = true;
+    notice(error.message || "The posts are unavailable", true);
+  } finally {
+    if (generation === postsGeneration) {
+      feed.loading = false;
+      renderPosts();
+    }
+  }
+}
+async function loadPost() {
+  const generation = ++postsGeneration;
+  const store = state.catalog.store.title;
+  el("post-back").href = postsPath();
+  const waiting = node("p", null, "loading-text");
+  waiting.append(spinner());
+  el("post").replaceChildren(waiting);
+  try {
+    const post = await request(`/v1/posts/${encodeURIComponent(state.post)}`);
+    if (generation !== postsGeneration) return;
+    document.title = post.title ? `${post.title} · ${store}` : store;
+    el("post").replaceChildren(postNode(post, { full: true, unlock }));
+    el("post").querySelector("h1")?.focus({ preventScroll: true });
+  } catch (error) {
+    if (generation !== postsGeneration) return;
+    const missing = error.status === 404;
+    el("post").replaceChildren(emptyState(missing ? "search" : "alert", missing ? "Not found" : "Unavailable"));
+    if (!missing) notice(error.message, true);
+  }
 }
 function spinner() {
   const value = node("span", null, "spinner");
@@ -1073,37 +1356,15 @@ function spinner() {
   value.setAttribute("aria-label", "Loading");
   return value;
 }
-async function loadLibrary(more = false) {
-  const generation = ++libraryGeneration;
-  if (!more) state.library = { items: [], next: null, loading: false, failed: false };
-  const library = state.library;
-  library.loading = true;
-  library.failed = false;
-  renderLibrary();
-  try {
-    const cursor = more && library.next ? `&cursor=${encodeURIComponent(library.next)}` : "";
-    const page = await request(`/v1/library?limit=50${cursor}`);
-    if (generation !== libraryGeneration) return;
-    library.items.push(...page.items);
-    library.next = page.next;
-  } catch (error) {
-    if (generation !== libraryGeneration) return;
-    library.failed = true;
-    notice(error.message || "The library is unavailable", true);
-  } finally {
-    if (generation === libraryGeneration) {
-      library.loading = false;
-      renderLibrary();
-    }
-  }
-}
-el("library-more").addEventListener("click", () => loadLibrary(true));
-el("library-refresh").addEventListener("click", () => loadLibrary());
-el("search").addEventListener("input", renderCatalog);
-el("cart-open").addEventListener("click", () => {
-  renderCart();
-  openDialog("cart-dialog");
+el("posts-more").addEventListener("click", () => loadPosts(true));
+el("feed-filter").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-feed]");
+  if (!button) return;
+  state.feed.unlocked = button.dataset.feed === "unlocked";
+  loadPosts();
 });
+el("search").addEventListener("input", renderCatalog);
+el("cart-open").addEventListener("click", openBag);
 document
   .querySelectorAll("[data-close]")
   .forEach((button) => button.addEventListener("click", () => el(button.dataset.close).close()));
@@ -1123,7 +1384,9 @@ el("qty-plus").addEventListener("click", () => {
 });
 el("product-add").addEventListener("click", () => {
   const product = currentProduct();
-  if (product) run(() => addProduct(product, state.quantity), "Added to bag");
+  if (!product) return;
+  if (!countable(product) && state.cart.items.some((item) => item.sku === product.sku)) openBag();
+  else run(() => buyProduct(product, state.quantity));
 });
 el("order-refresh").addEventListener("click", () => {
   if (state.order) run(() => selectOrder(state.order.id, false));
@@ -1139,68 +1402,59 @@ el("amount-copy").addEventListener("click", () => {
     .then(() => notice("Copied"))
     .catch((error) => notice(error.message, true));
 });
-// Orders opened in this browser, newest first, as the rows of a sheet: the order, what it
-// holds, what it cost and where it is. Each row opens that order.
+// The buyer's orders, newest first, as the rows of a sheet: the order, what it holds, what
+// it cost and where it is. Each row opens that order.
+function orderRow(order) {
+  const { title, tone } = orderState(order);
+  const row = node("tr");
+  const open = action(
+    "",
+    () => {
+      el("history-dialog").close();
+      navigate(`${location.pathname}#order/${order.id}`);
+    },
+    "text-button",
+  );
+  open.append(icon("arrow"), node("span", `#${order.id.slice(-6)}`, "mono"));
+  open.setAttribute("aria-label", `Open order ${order.id.slice(-6)}`);
+  const first = order.items?.[0]?.title || "";
+  const more = (order.items?.length || 0) - 1;
+  const status = node("span", title, "status-chip");
+  status.dataset.tone = tone;
+  const [name, items, total, where] = ["th", "td", "td", "td"].map((tag) => node(tag));
+  name.scope = "row";
+  name.append(open);
+  items.className = "wide-only";
+  items.textContent = more > 0 ? `${first} +${more}` : first;
+  total.className = "number";
+  total.textContent = price({ asset: order.asset, amount: order.amount }, orderAssets(order));
+  where.append(status);
+  row.append(name, items, total, where);
+  return row;
+}
 el("history-open").addEventListener("click", () =>
   run(async () => {
-    el("history-list").replaceChildren();
-    openDialog("history-dialog");
-    const ids = storedOrders().reverse();
-    if (!ids.length) {
-      el("history-list").append(emptyState("tray", "No orders"));
-      return;
-    }
-    const table = node("table", null, "sheet-table history-table");
-    table.append(node("caption", "Your orders", "sr-only"));
-    const head = node("tr");
-    for (const [name, className] of [
-      ["Order", ""],
-      ["Items", "wide-only"],
-      ["Total", "number"],
-      ["Status", ""],
-    ]) {
-      const cell = node("th", name, className);
-      cell.scope = "col";
-      head.append(cell);
-    }
-    table.append(node("thead"), node("tbody"));
-    table.tHead.append(head);
-    el("history-list").append(table);
-    for (const id of ids) {
-      const row = node("tr");
-      try {
-        const order = await request(`/v1/orders/${encodeURIComponent(id)}`);
-        const { title, tone } = orderState(order);
-        const open = action(
-          "",
-          () => {
-            el("history-dialog").close();
-            navigate(`${location.pathname}#order/${id}`);
-          },
-          "text-button",
-        );
-        open.append(icon("arrow"), node("span", `#${id.slice(-6)}`, "mono"));
-        open.setAttribute("aria-label", `Open order ${id.slice(-6)}`);
-        const first = order.items?.[0]?.title || "";
-        const more = (order.items?.length || 0) - 1;
-        const status = node("span", title, "status-chip");
-        status.dataset.tone = tone;
-        const [name, items, total, where] = ["th", "td", "td", "td"].map((tag) => node(tag));
-        name.scope = "row";
-        name.append(open);
-        items.className = "wide-only";
-        items.textContent = more > 0 ? `${first} +${more}` : first;
-        total.className = "number";
-        total.textContent = price({ asset: order.asset, amount: order.amount }, orderAssets(order));
-        where.append(status);
-        row.append(name, items, total, where);
-      } catch {
-        const cell = node("td", `#${id.slice(-6)} is unavailable`, "muted");
-        cell.colSpan = 4;
-        row.append(cell);
+    const list = await orders();
+    if (list.length) {
+      const table = node("table", null, "sheet-table history-table");
+      table.append(node("caption", "Your orders", "sr-only"));
+      const head = node("tr");
+      for (const [name, className] of [
+        ["Order", ""],
+        ["Items", "wide-only"],
+        ["Total", "number"],
+        ["Status", ""],
+      ]) {
+        const cell = node("th", name, className);
+        cell.scope = "col";
+        head.append(cell);
       }
-      table.tBodies[0].append(row);
-    }
+      table.append(node("thead"), node("tbody"));
+      table.tHead.append(head);
+      table.tBodies[0].append(...list.map(orderRow));
+      el("history-list").replaceChildren(table);
+    } else el("history-list").replaceChildren(emptyState("tray", "No orders"));
+    openDialog("history-dialog");
   }),
 );
 document.addEventListener("visibilitychange", () => {
@@ -1213,18 +1467,12 @@ run(async () => {
   await load();
   if (orderInURL()) return;
   // An order still in progress is offered from the shop, not opened over it.
-  const id = storedOrders().at(-1);
-  if (!id) return;
-  try {
-    const order = await request(`/v1/orders/${encodeURIComponent(id)}`);
-    if (!active.has(order.status) || orderInURL()) return;
-    el("order-resume-text").textContent =
-      order.status === "seen" ? "Confirming payment" : "Awaiting payment";
-    el("order-resume-open").dataset.id = id;
-    el("order-resume").hidden = false;
-  } catch {
-    /* An order from another browser isn't offered. */
-  }
+  const order = (await orders()).find((value) => active.has(value.status) && orderState(value).tone === "pending");
+  if (!order) return;
+  el("order-resume-text").textContent =
+    order.status === "seen" ? "Confirming payment" : "Awaiting payment";
+  el("order-resume-open").dataset.id = order.id;
+  el("order-resume").hidden = false;
 }).then(() => {
   if (state.catalog) route();
   else el("catalog").replaceChildren(emptyState("alert", "Unavailable"));

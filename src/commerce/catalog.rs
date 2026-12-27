@@ -205,8 +205,140 @@ pub fn persisted_payments(raw: &str, decimals: &Decimals) -> anyhow::Result<Vec<
     }
     Ok(exact)
 }
-/// Store presentation, from the source's Branding tab.
-#[derive(Clone, Deserialize, Serialize)]
+/// What a product is. It decides how the storefront shows it, and nothing about how it is
+/// paid, granted or delivered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// Anything counted in units.
+    Goods,
+    /// A file to keep.
+    Download,
+    /// Software: a key, or access for good or for a period.
+    License,
+    /// A membership or a plan: access for a period.
+    Subscription,
+    /// Work done for the buyer.
+    Service,
+    /// Entry to an event.
+    Ticket,
+    /// A place one or a few hold at a time: an ad, a sponsor's spot.
+    Slot,
+    /// A gift with nothing owed.
+    Donation,
+    /// One post of the Posts tab, bought for good. Not a Type: a post's Price makes it.
+    Post,
+}
+impl Kind {
+    /// What the Type column takes.
+    pub const NAMES: [&str; 8] = [
+        "goods",
+        "download",
+        "license",
+        "subscription",
+        "service",
+        "ticket",
+        "slot",
+        "donation",
+    ];
+    const TYPES: [Kind; 8] = [
+        Kind::Goods,
+        Kind::Download,
+        Kind::License,
+        Kind::Subscription,
+        Kind::Service,
+        Kind::Ticket,
+        Kind::Slot,
+        Kind::Donation,
+    ];
+    pub fn name(self) -> &'static str {
+        Self::TYPES
+            .iter()
+            .position(|kind| *kind == self)
+            .map_or("post", |at| Self::NAMES[at])
+    }
+    /// A Type cell. Left empty, it is what the product's access says of it.
+    pub fn parse(cell: &str, access: Option<super::access::Access>) -> anyhow::Result<Self> {
+        if cell.is_empty() {
+            return Ok(match access {
+                Some(access) if access.is_period() => Self::Subscription,
+                Some(_) => Self::License,
+                None => Self::Goods,
+            });
+        }
+        let kind = Self::NAMES
+            .iter()
+            .position(|name| cell.eq_ignore_ascii_case(name))
+            .map(|at| Self::TYPES[at])
+            .ok_or_else(|| anyhow::anyhow!("Type must be one of {}", Self::NAMES.join(", ")))?;
+        anyhow::ensure!(
+            !matches!(kind, Self::Subscription | Self::Slot)
+                || access.is_some_and(|a| a.is_period()),
+            "a {} needs a Duration that ends, like 1 month",
+            kind.name()
+        );
+        Ok(kind)
+    }
+    /// The kind a stored product has.
+    pub fn stored(name: &str) -> Self {
+        Self::NAMES
+            .iter()
+            .position(|known| *known == name)
+            .map_or(Self::Post, |at| Self::TYPES[at])
+    }
+}
+/// How the storefront is laid out: what its front page is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Front {
+    /// Told by what the store has (see [`Front::of`]).
+    #[default]
+    Auto,
+    /// A grid of products.
+    Shop,
+    /// A few plans side by side.
+    Plans,
+    /// The posts, with the plans beside them.
+    Feed,
+}
+impl Front {
+    pub const NAMES: [&str; 4] = ["auto", "shop", "plans", "feed"];
+    fn parse(cell: &str) -> Option<Self> {
+        let all = [Self::Auto, Self::Shop, Self::Plans, Self::Feed];
+        match cell.trim() {
+            "" => Some(Self::Auto),
+            cell => Self::NAMES
+                .iter()
+                .position(|name| cell.eq_ignore_ascii_case(name))
+                .map(|at| all[at]),
+        }
+    }
+    /// The front page of a store that lists products of these kinds, and has posts or not.
+    /// A store of posts whose products only support it is a feed, a few licenses or
+    /// subscriptions are plans to compare, and anything else is a shop.
+    pub fn of(self, kinds: &[Kind], posts: bool) -> Self {
+        if self != Self::Auto {
+            return self;
+        }
+        if posts
+            && kinds
+                .iter()
+                .all(|k| matches!(k, Kind::Subscription | Kind::Donation))
+        {
+            Self::Feed
+        } else if (1..=4).contains(&kinds.len())
+            && kinds
+                .iter()
+                .all(|k| matches!(k, Kind::Subscription | Kind::License))
+        {
+            Self::Plans
+        } else {
+            Self::Shop
+        }
+    }
+}
+/// Store presentation, from the source's Store tab.
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Metadata {
     pub title: String,
@@ -215,15 +347,12 @@ pub struct Metadata {
     /// Custom CSS, from the Style cell without its leading theme word.
     pub style: String,
     /// `auto` (the visitor's system and toggle), or `light` or `dark` (forced).
-    #[serde(default = "auto_theme")]
     pub theme: String,
-}
-fn auto_theme() -> String {
-    "auto".into()
+    pub layout: Front,
 }
 /// Splits a Style cell into its theme and CSS. A first word of `light`, `dark` or
 /// `auto` (any case) is the theme and the rest is CSS. Otherwise the whole cell is CSS
-/// and the theme is `auto`, which is how Style always read.
+/// and the theme is `auto`.
 pub fn split_style(cell: &str) -> (&'static str, String) {
     let cell = cell.trim();
     let (word, rest) = cell.split_once(char::is_whitespace).unwrap_or((cell, ""));
@@ -235,27 +364,37 @@ pub fn split_style(cell: &str) -> (&'static str, String) {
     ("auto", cell.to_string())
 }
 impl Metadata {
-    /// A new store is titled with its address until its Branding is read.
+    /// A new store is titled with its address until its Store tab is read.
     pub fn new(slug: &str) -> Self {
         Self {
             title: slug.into(),
             description: String::new(),
             website: None,
             style: String::new(),
-            theme: auto_theme(),
+            theme: "auto".into(),
+            layout: Front::Auto,
         }
     }
+    /// Takes the Layout setting.
+    pub fn lay_out(&mut self, cell: &str) -> anyhow::Result<()> {
+        self.layout = Front::parse(cell)
+            .ok_or_else(|| anyhow::anyhow!("Layout must be one of {}", Front::NAMES.join(", ")))?;
+        Ok(())
+    }
 }
-/// One Catalog row, its payment options resolved against the payment server's tokens.
+/// One Products row, its payment options resolved against the payment server's tokens.
 #[derive(Clone)]
 pub struct Product {
     pub sku: String,
+    pub kind: Kind,
     pub title: String,
     pub description: String,
     /// The first price as written, for display: `$25`, `25 USDC`.
     pub price: String,
     pub payments: Vec<Payment>,
-    pub quantity: i64,
+    /// How many are sold in all, or with an access period, how many keys may hold it at
+    /// once. None: no limit.
+    pub quantity: Option<i64>,
     /// What buying it grants the order's access key.
     pub access: Option<super::access::Access>,
     /// The sale window (Unix seconds). Before `from` the product is listed but can't be
@@ -267,7 +406,7 @@ pub struct Product {
     pub images: Vec<String>,
     pub delivery: zeroize::Zeroizing<String>,
 }
-pub const MAX_IMAGES: usize = crate::media::CATALOG_MAX;
+pub const MAX_IMAGES: usize = crate::media::IMAGES_MAX;
 /// Product images: up to five Google Drive files or HTTPS links, separated by spaces,
 /// commas or new lines. They are kept as [`crate::media::Reference`]s.
 pub fn images(cell: &str) -> anyhow::Result<Vec<String>> {
@@ -328,22 +467,33 @@ pub fn valid_sku(sku: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
 }
+/// SKUs that mean something else in a post's Access: words, and orders by their prefix.
+pub fn reserved_sku(sku: &str) -> bool {
+    ["free", "members"]
+        .iter()
+        .any(|word| sku.eq_ignore_ascii_case(word))
+        || sku.starts_with(super::posts::ORDER_PREFIX)
+}
+/// Longest Title of a product and its Description, in characters, and its Delivery, in
+/// bytes.
+pub const TITLE_MAX: usize = 200;
+pub const DESCRIPTION_MAX: usize = 10_000;
+pub const DELIVERY_MAX: usize = 65_536;
+/// Most units a product's Stock (or Seats) counts.
+pub const QUANTITY_MAX: i64 = 1_000_000;
 /// A complete catalog snapshot: at most 1000 products with unique SKUs.
 pub fn validate_products(products: &[Product]) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        products.len() <= 1000,
-        "the Catalog has more than 1000 products"
-    );
+    anyhow::ensure!(products.len() <= 1000, "more than 1000 products");
     let mut skus = BTreeSet::new();
     for p in products {
         anyhow::ensure!(
             valid_sku(&p.sku)
                 && skus.insert(&p.sku)
                 && !p.title.is_empty()
-                && p.title.len() <= 200
-                && p.description.len() <= 4000
-                && p.delivery.len() <= 65536
-                && (0..=1000000).contains(&p.quantity)
+                && p.title.chars().count() <= TITLE_MAX
+                && p.description.chars().count() <= DESCRIPTION_MAX
+                && p.delivery.len() <= DELIVERY_MAX
+                && p.quantity.is_none_or(|n| (0..=QUANTITY_MAX).contains(&n))
                 && p.images.len() <= MAX_IMAGES
                 && p.questions.len() <= super::ask::MAX_QUESTIONS
                 && p.from.zip(p.until).is_none_or(|(from, until)| until > from),
@@ -483,5 +633,42 @@ mod price_tests {
         assert_eq!(in_token(1_000_000.0, 0.5, 6), "2000000");
         assert_eq!(in_token(25.0, 1e9, 6), "0.000001");
         assert_eq!(in_token(25.0, 4000.0, 18), "0.00625");
+    }
+}
+#[cfg(test)]
+mod kind_tests {
+    use super::*;
+    use crate::commerce::access::Access;
+    #[test]
+    fn an_empty_type_follows_the_duration_and_some_types_need_one() {
+        let (month, lifetime) = (
+            Access::parse("1 month").unwrap(),
+            Access::parse("lifetime").unwrap(),
+        );
+        assert_eq!(Kind::parse("", month).unwrap(), Kind::Subscription);
+        assert_eq!(Kind::parse("", lifetime).unwrap(), Kind::License);
+        assert_eq!(Kind::parse("", None).unwrap(), Kind::Goods);
+        assert_eq!(Kind::parse("License", month).unwrap(), Kind::License);
+        assert!(Kind::parse("slot", None).is_err());
+        assert!(Kind::parse("subscription", lifetime).is_err());
+        // A post is no Type: only a post's Price makes one.
+        assert!(Kind::parse("post", None).is_err());
+        for name in Kind::NAMES {
+            assert_eq!(Kind::stored(name).name(), name);
+            assert_eq!(serde_json::to_value(Kind::stored(name)).unwrap(), name);
+        }
+        assert_eq!(Kind::stored(Kind::Post.name()), Kind::Post);
+    }
+    #[test]
+    fn the_front_page_follows_what_is_sold() {
+        use Kind::*;
+        let auto = Front::Auto;
+        assert_eq!(auto.of(&[], true), Front::Feed);
+        assert_eq!(auto.of(&[Subscription, Donation], true), Front::Feed);
+        assert_eq!(auto.of(&[Subscription, Goods], true), Front::Shop);
+        assert_eq!(auto.of(&[Subscription, License], false), Front::Plans);
+        assert_eq!(auto.of(&[License; 5], false), Front::Shop);
+        assert_eq!(auto.of(&[], false), Front::Shop);
+        assert_eq!(Front::Feed.of(&[Goods], false), Front::Feed);
     }
 }

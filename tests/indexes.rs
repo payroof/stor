@@ -17,7 +17,7 @@ async fn plan(db: &sqlx::SqlitePool, sql: &str) -> Vec<String> {
 }
 
 /// Tables that grow with sales, visitors or time. A step that scans one whole is a bug.
-const GROWING: [&str; 15] = [
+const GROWING: [&str; 17] = [
     "orders",
     "order_addresses",
     "customers",
@@ -26,13 +26,15 @@ const GROWING: [&str; 15] = [
     "stray_payments",
     "allocations",
     "received_events",
-    "history_outbox",
+    "sales_outbox",
     "event_outbox",
     "access_outbox",
     "code_outbox",
     "codes",
     "access_grants",
     "rate_limits",
+    "posts",
+    "post_access",
 ];
 
 async fn uses(db: &sqlx::SqlitePool, name: &str, sql: &str, index: &str) {
@@ -89,10 +91,10 @@ async fn the_hot_queries_are_served_by_their_indexes() {
             "store_sync",
         ),
         (
-            "the stores with History rows waiting",
-            "SELECT s.id FROM stores s WHERE s.status='active' AND s.history_tab IS NOT NULL
-               AND EXISTS(SELECT 1 FROM history_outbox h WHERE h.store_id=s.id AND h.next_attempt<=1) LIMIT 20".into(),
-            "history_due",
+            "the stores with Orders rows waiting",
+            "SELECT s.id FROM stores s WHERE s.status='active' AND s.orders_tab IS NOT NULL
+               AND EXISTS(SELECT 1 FROM sales_outbox h WHERE h.store_id=s.id AND h.next_attempt<=1) LIMIT 20".into(),
+            "sales_due",
         ),
         (
             "the stores with Access rows waiting",
@@ -162,10 +164,16 @@ async fn the_hot_queries_are_served_by_their_indexes() {
             "code_sku",
         ),
         (
-            "the newest library items",
-            "SELECT c.id,c.starts_at,c.sealed FROM content c WHERE c.store_id='s' AND c.starts_at<=1
-             ORDER BY c.starts_at DESC,c.id DESC LIMIT 51".into(),
-            "content_newest",
+            "a page of the feed",
+            "SELECT p.id FROM posts p WHERE p.store_id='s' AND p.published_at<=1
+               AND NOT EXISTS(SELECT 1 FROM post_access a WHERE a.store_id=p.store_id AND a.post_id=p.id)
+             ORDER BY p.published_at DESC,p.id DESC LIMIT 21".into(),
+            "posts_newest",
+        ),
+        (
+            "the browsers a key is open in",
+            "SELECT id_hash FROM customers WHERE store_id='s' AND access_hash=x'00' ORDER BY access_at DESC".into(),
+            "customer_access",
         ),
         // What is forgotten.
         (
@@ -193,7 +201,7 @@ async fn the_hot_queries_are_served_by_their_indexes() {
             "SELECT store_id,id FROM orders o WHERE status IN ('expired','failed') AND expires_at<1
                AND NOT EXISTS(SELECT 1 FROM payments p WHERE p.store_id=o.store_id AND p.order_id=o.id)
                AND NOT EXISTS(SELECT 1 FROM stray_payments p WHERE p.store_id=o.store_id AND p.order_id=o.id)
-               AND NOT EXISTS(SELECT 1 FROM history_outbox h WHERE h.store_id=o.store_id AND h.order_id=o.id)
+               AND NOT EXISTS(SELECT 1 FROM sales_outbox h WHERE h.store_id=o.store_id AND h.order_id=o.id)
                AND NOT EXISTS(SELECT 1 FROM event_outbox e WHERE e.store_id=o.store_id AND e.order_id=o.id)
              LIMIT 500".into(),
             "order_dead",

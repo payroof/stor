@@ -1,0 +1,970 @@
+//! Taking a source in: what each tab says goes live when it reads well, and what Stor has to
+//! say goes back beside it. Each tab stands on its own: one that can't be read keeps its
+//! last good reading live, whatever the others say. What is wrong is told twice, first on
+//! the Store tab's STATUS and in full on each row's own Status.
+use super::{
+    Change, Failure, File, Oversold, Plan, Source, access, codes, failure, files, posts,
+    sheet::{self, By, Cell, POSTS, PRODUCTS, Problem, Reading, Role, Tab},
+};
+use crate::{
+    App,
+    commerce::{
+        catalog::{self, Kind, Metadata, Product, Token},
+        posts::{MEMBERS, ORDER_PREFIX, Post, Summary, make_id},
+    },
+    media::{self, Reference},
+    payroof::client,
+    stores::StoreId,
+    time::now,
+};
+use sqlx::Row;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// When Stor makes Google fetch rates again (seconds since CoinGecko priced them).
+const RATE_REFRESH: i64 = 45 * 60;
+/// The oldest rate a dollar price is converted with.
+const RATE_AGE: i64 = 2 * 60 * 60;
+
+/// Every tab, the Access and Codes tabs read whole: they grow with every sale, so they are
+/// read on in pages past what [`Source::read`] returns, up to [`sheet::ACCESS_ROWS`] and
+/// [`sheet::CODES_ROWS`] rows.
+async fn read(source: &dyn Source, id: &str) -> anyhow::Result<Vec<Tab>> {
+    let mut tabs = source.read(id).await?;
+    if let Ok(layout) = sheet::classify(&tabs) {
+        for (found, cap) in [
+            (layout.access, sheet::ACCESS_ROWS),
+            (layout.codes, sheet::CODES_ROWS),
+        ] {
+            if let Some(i) = found {
+                while tabs[i].rows.len() >= sheet::ROWS && tabs[i].rows.len() <= cap {
+                    let start = tabs[i].rows.len();
+                    let page = source.rows(id, tabs[i].id, start, sheet::PAGE).await?;
+                    let last = page.len() < sheet::PAGE;
+                    tabs[i].rows.extend(page);
+                    if last {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Ok(tabs)
+}
+
+/// Reads a store's source, takes in what changed and writes back how it went. A source
+/// that can't be read for `deactivate_after_days` ends the store for good.
+pub async fn sync(app: &App, store: &StoreId) -> anyhow::Result<()> {
+    let r = sqlx::query(
+        "SELECT source_kind,source_id,metadata_json,status_text,failing_since,status_tab,
+                status_row,status_column,orders_tab,access_tab FROM stores
+         WHERE id=? AND status='active'",
+    )
+    .bind(&store.0)
+    .fetch_one(&app.db)
+    .await?;
+    let source = app
+        .source(r.get("source_kind"))
+        .ok_or_else(|| anyhow::anyhow!("source kind unavailable"))?;
+    let id: String = r.get("source_id");
+    // When the read began: grants appended before it are in what it reads.
+    let read_at = now();
+    let tabs = match read(source, &id).await {
+        Ok(tabs) => tabs,
+        Err(error) => {
+            let since: i64 = r.get::<Option<i64>, _>("failing_since").unwrap_or(read_at);
+            let ended = *failure(&error) == Failure::Unreachable
+                && read_at - since >= app.config.deactivate_after_days * 86400;
+            sqlx::query(
+                "UPDATE stores SET failing_since=?,status=CASE WHEN ? THEN 'inactive' ELSE status END
+                 WHERE id=?",
+            )
+            .bind(since)
+            .bind(ended)
+            .bind(&store.0)
+            .execute(&app.db)
+            .await?;
+            if ended {
+                tracing::warn!(worker = "sync", "store deactivated: source unreachable");
+                // Nothing more is sent for a store that ended.
+                crate::events::disable(app, store).await?;
+            }
+            return Err(error);
+        }
+    };
+    let metadata: Metadata = serde_json::from_str(r.get("metadata_json"))?;
+    let known = Places {
+        status: r
+            .get::<Option<i64>, _>("status_tab")
+            .zip(r.get::<Option<i64>, _>("status_row"))
+            .zip(r.get::<Option<i64>, _>("status_column"))
+            .map(|((tab, row), column)| (tab, (row as usize, column as usize))),
+        orders: r.get("orders_tab"),
+        access: r.get("access_tab"),
+    };
+    let (status, places) = match sheet::classify(&tabs) {
+        Ok(layout) => {
+            let sheet = Sheet {
+                app,
+                store,
+                source,
+                id: &id,
+                tabs: &tabs,
+                layout: &layout,
+                read_at,
+            };
+            let status = sheet
+                .refresh(metadata)
+                .await
+                .unwrap_or_else(|e| format!("Error: {e}"));
+            (status, sheet.restore().await?)
+        }
+        // Tabs that can't be told apart get no new ones: Stor keeps writing where it did.
+        Err(e) => (format!("Error: {e}"), known),
+    };
+    let mut written = r.get::<Option<String>, _>("status_text");
+    if let Some((tab, (row, column))) = places.status {
+        // What the merchant typed over it, or a new tab's first word, is written over too.
+        let shown = tabs
+            .iter()
+            .find(|t| t.id == tab)
+            .and_then(|t| t.rows.get(row)?.get(column))
+            .map(String::as_str);
+        if written.as_deref() != Some(status.as_str()) || shown != Some(status.as_str()) {
+            let change = Change::Write {
+                tab,
+                row,
+                column,
+                rows: vec![vec![sheet::text(&status)]],
+            };
+            if source
+                .apply(&id, std::slice::from_ref(&change))
+                .await
+                .is_ok()
+            {
+                written = Some(status);
+            }
+        }
+    }
+    sqlx::query(
+        "UPDATE stores SET failing_since=NULL,status_tab=?,status_row=?,status_column=?,
+                orders_tab=?,access_tab=?,status_text=?
+         WHERE id=?",
+    )
+    .bind(places.status.map(|(tab, _)| tab))
+    .bind(places.status.map(|(_, (row, _))| row as i64))
+    .bind(places.status.map(|(_, (_, column))| column as i64))
+    .bind(places.orders)
+    .bind(places.access)
+    .bind(written)
+    .bind(&store.0)
+    .execute(&app.db)
+    .await?;
+    Ok(())
+}
+
+/// Where Stor writes in a source: the Store tab's STATUS cell, and the Orders and Access
+/// tabs.
+struct Places {
+    status: Option<(i64, sheet::Place)>,
+    orders: Option<i64>,
+    access: Option<i64>,
+}
+
+/// One read of a store's source.
+struct Sheet<'a> {
+    app: &'a App,
+    store: &'a StoreId,
+    source: &'a dyn Source,
+    id: &'a str,
+    tabs: &'a [Tab],
+    layout: &'a sheet::Layout,
+    /// When the read began.
+    read_at: i64,
+}
+/// What the payment server and the Tokens tab give prices to be resolved with.
+#[derive(Default)]
+struct Money {
+    tokens: Vec<Token>,
+    /// Tokens whose rate Google hasn't fetched, and those whose rate is out of date.
+    waiting: Vec<String>,
+    stale: Vec<String>,
+}
+/// What a sync found wrong, the most important first, and what it says on each row.
+#[derive(Default)]
+struct Report {
+    wrong: Vec<String>,
+}
+impl Report {
+    fn take<T>(&mut self, result: anyhow::Result<T>) -> Option<T> {
+        result
+            .map_err(|error| self.wrong.push(format!("Error: {error}")))
+            .ok()
+    }
+}
+/// A cell Stor writes beside a merchant's: the row's index, the column and the value.
+type Mark = (usize, &'static str, Cell);
+
+impl Sheet<'_> {
+    fn tab(&self, found: Option<usize>, role: &Role) -> anyhow::Result<&Tab> {
+        found.map(|i| &self.tabs[i]).ok_or_else(|| {
+            anyhow::anyhow!(
+                "no {} tab. Put the names back in its first row, or start it again from the samples at {}",
+                role.title,
+                self.app.config.origin
+            )
+        })
+    }
+
+    /// Brings Stor's own tabs back when they were deleted (Store with what it last said,
+    /// Orders empty, Access with the grants Stor knows to be in it, so deleting the tab
+    /// revokes nothing), and finds where Stor writes.
+    async fn restore(&self) -> anyhow::Result<Places> {
+        let layout = self.layout;
+        let mut plan = Plan::new(self.tabs, layout);
+        let mut found = Places {
+            status: layout
+                .store
+                .and_then(|i| Some((self.tabs[i].id, sheet::status_place(&self.tabs[i])?))),
+            orders: layout.orders.map(|i| self.tabs[i].id),
+            access: layout.access.map(|i| self.tabs[i].id),
+        };
+        let mut new = Places {
+            status: None,
+            orders: None,
+            access: None,
+        };
+        if layout.store.is_none() {
+            let raw: String = sqlx::query_scalar("SELECT metadata_json FROM stores WHERE id=?")
+                .bind(&self.store.0)
+                .fetch_one(&self.app.db)
+                .await?;
+            let rows = sheet::store_template(&serde_json::from_str(&raw)?);
+            let place = sheet::status_place(&Tab {
+                id: 0,
+                title: String::new(),
+                rows: sheet::render(&rows),
+            });
+            let tab = plan.fresh(&sheet::STORE, rows);
+            new.status = place.map(|place| (tab, place));
+        }
+        if layout.access.is_none() {
+            let rows = access::known(self.app, self.store).await?;
+            new.access = Some(plan.add(&sheet::ACCESS, rows));
+        }
+        if layout.orders.is_none() {
+            let orders = plan.add(&sheet::ORDERS, Vec::new());
+            plan.stats(orders);
+            new.orders = Some(orders);
+        }
+        if !plan.changes.is_empty() && self.source.apply(self.id, &plan.changes).await.is_ok() {
+            found.status = found.status.or(new.status);
+            found.orders = found.orders.or(new.orders);
+            found.access = found.access.or(new.access);
+        }
+        Ok(found)
+    }
+
+    /// Takes in every tab. Returns the status to show.
+    async fn refresh(&self, metadata: Metadata) -> anyhow::Result<String> {
+        let mut report = Report::default();
+        let layout = self.layout;
+        // Access first: revoking it must not wait for the rest of the sheet to be right.
+        if let Some(i) = layout.access
+            && let Some(grants) = report.take(sheet::access(&self.tabs[i]).map_err(Into::into))
+        {
+            access::publish(self.app, self.store, &grants, self.read_at).await?;
+        }
+        if let Some(i) = layout.store
+            && let Some(metadata) =
+                report.take(sheet::store(&self.tabs[i], metadata).map_err(Into::into))
+        {
+            sqlx::query("UPDATE stores SET metadata_json=? WHERE id=?")
+                .bind(serde_json::to_string(&metadata)?)
+                .bind(&self.store.0)
+                .execute(&self.app.db)
+                .await?;
+        }
+        let money = match self.money().await {
+            Ok(Ok(money)) => Some(money),
+            // Nothing is wrong, but nothing can be sold yet.
+            Ok(Err(wait)) => {
+                report.wrong.push(wait);
+                None
+            }
+            Err(error) => {
+                report.wrong.push(format!("Error: {error}"));
+                None
+            }
+        };
+        let ids = layout
+            .posts
+            .map(|i| &self.tabs[i])
+            .map_or_else(BTreeSet::new, |tab| {
+                sheet::find(&tab.rows, "ID").map_or_else(BTreeSet::new, |at| column(tab, at))
+            });
+        let mut listed = 0;
+        let mut published = 0;
+        if let Some(tab) = report.take(self.tab(layout.products, &PRODUCTS))
+            && let Some(mut read) = report.take(sheet::products(tab).map_err(Into::into))
+        {
+            let skus =
+                sheet::find(&tab.rows, "SKU").map_or_else(BTreeSet::new, |at| column(tab, at));
+            // Posts and products share their names: a post with a price is sold by its ID.
+            for row in read.rows.iter().filter(|p| ids.contains(&p.sku)) {
+                read.wrong.push(PRODUCTS.wrong_at(
+                    row.at,
+                    format!("SKU {} is the ID of a post. Change one of them", row.sku),
+                ));
+            }
+            listed = read.rows.iter().filter(|p| p.shown).count();
+            let subscriptions =
+                !read.wrong.is_empty() || read.rows.iter().any(|p| p.kind == Kind::Subscription);
+            if let Some(money) = &money {
+                self.products(&mut read, money).await?;
+            }
+            report.wrong.extend(lines(&read.wrong));
+            if money.is_some() {
+                let payments = self.tab(layout.payments, &sheet::PAYMENTS)?;
+                let events = self.events(payments).await;
+                report.take(events);
+                let codes = self.codes(&skus).await;
+                report.take(codes);
+            }
+            self.mark(tab, &PRODUCTS, self.product_marks(tab, &read).await?)
+                .await;
+            if let Some(i) = layout.posts {
+                let tab = &self.tabs[i];
+                if let Some(mut read) = report.take(sheet::posts(tab).map_err(Into::into)) {
+                    let known = Known {
+                        skus: &skus,
+                        subscriptions,
+                    };
+                    if let Some(money) = &money {
+                        published = self.posts(tab, &mut read, money, &known).await?;
+                    }
+                    report.wrong.extend(lines(&read.wrong));
+                    self.mark(tab, &POSTS, self.post_marks(tab, &read).await?)
+                        .await;
+                }
+            } else {
+                // The tab is the merchant's, and is not made again: without it, no posts.
+                posts::publish(self.app, self.store, &[], &[]).await?;
+            }
+        }
+        if let Some(first) = report.wrong.first() {
+            return Ok(match report.wrong.len() - 1 {
+                0 => first.clone(),
+                more => format!("{first} (and {more} more)"),
+            });
+        }
+        let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        let mut status = format!("Live · {}", count(listed, "product"));
+        if published > 0 {
+            status += &format!(" · {}", count(published, "post"));
+        }
+        let money = money.unwrap_or_default();
+        if !money.waiting.is_empty() {
+            status += &format!(
+                " · no USD rate for {}: click Allow access on Google's external data warning",
+                money.waiting.join(", ")
+            );
+        }
+        if !money.stale.is_empty() {
+            status += &format!(" · USD rate out of date for {}", money.stale.join(", "));
+        }
+        if let Some(reason) = client::refusal(self.app, self.store).await? {
+            status += &format!(" · not taking new orders: {reason}");
+        }
+        Ok(status)
+    }
+
+    /// Takes in the payment server and the tokens it is paid in. `Ok(Err(_))` is what the
+    /// store waits for before it can sell.
+    async fn money(&self) -> anyhow::Result<Result<Money, String>> {
+        let (app, tabs, layout) = (self.app, self.tabs, self.layout);
+        let payments = sheet::payments(self.tab(layout.payments, &sheet::PAYMENTS)?)?;
+        let Some((url, key)) = payments.server else {
+            return Ok(Err(
+                "Add the URL and KEY in Payments: Payroof Wallet → Project → Stores → Connect store"
+                    .into(),
+            ));
+        };
+        let view = crate::payroof::connect::ensure(app, self.store, &url, &key).await?;
+        let offered = client::display_assets(&view);
+        // A missing or empty Tokens tab is filled from the payment server. Its rates are
+        // read at the next sync.
+        if layout.tokens.is_none_or(|i| sheet::tokens_empty(&tabs[i])) {
+            let mut plan = Plan::new(tabs, layout);
+            plan.tokens(layout.tokens, &offered);
+            self.source.apply(self.id, &plan.changes).await?;
+            return Ok(Err("Tokens added; prices follow in a moment".into()));
+        }
+        // Rates read from CoinGecko stay empty until someone allows external data in the
+        // sheet (Google asks once per sheet), and Google fetches them again only while the
+        // sheet is open, or when the fetching cell is written. So Stor rewrites that cell
+        // before rates age, and a rate older than RATE_AGE is not used: the status names
+        // both kinds of token instead of failing.
+        let now = now();
+        let tab = self.tab(layout.tokens, &sheet::TOKENS)?;
+        let rows = sheet::tokens(tab)?;
+        let aging = rows
+            .iter()
+            .any(|r| r.updated.is_some_and(|t| now - t > RATE_REFRESH));
+        // At most once per RATE_REFRESH: each rewrite is one call to CoinGecko.
+        let due = aging
+            && app
+                .rates_refreshed
+                .lock()
+                .map(|mut asked| {
+                    let due = asked
+                        .get(&self.store.0)
+                        .is_none_or(|t| now - t > RATE_REFRESH);
+                    if due {
+                        asked.insert(self.store.0.clone(), now);
+                    }
+                    due
+                })
+                .unwrap_or(false);
+        if due {
+            let (column, cells) = sheet::rates_source(tab.rows.first().map_or(&[], Vec::as_slice));
+            let change = Change::Write {
+                tab: tab.id,
+                row: 0,
+                column,
+                rows: cells,
+            };
+            self.source
+                .apply(self.id, std::slice::from_ref(&change))
+                .await?;
+        }
+        let mut money = Money::default();
+        for mut row in rows {
+            let old = row.updated.is_some_and(|t| now - t > RATE_AGE);
+            let list = if old {
+                Some(&mut money.stale)
+            } else if row.fetched && row.rate.is_none() {
+                Some(&mut money.waiting)
+            } else {
+                None
+            };
+            if let Some(list) = list
+                && !list.contains(&row.symbol)
+            {
+                list.push(row.symbol.clone());
+            }
+            if old {
+                row.rate = None;
+            }
+            let decimals = offered
+                .iter()
+                .find(|a| a["id"] == row.asset.as_str())
+                .and_then(|a| a["decimals"].as_u64())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Tokens: {} is not offered by the payment server", row.asset)
+                })?;
+            money.tokens.push(Token {
+                symbol: row.symbol,
+                asset: row.asset,
+                decimals: decimals as u32,
+                rate: row.rate,
+            });
+        }
+        Ok(Ok(money))
+    }
+
+    /// Puts the shown products on sale, when no row is wrong. What is wrong only now (a
+    /// price in a token the store doesn't take, a file Stor can't see) is added to `read`.
+    async fn products(&self, read: &mut Reading<sheet::Row>, money: &Money) -> anyhow::Result<()> {
+        let mut products = Vec::new();
+        let mut wanted = Vec::new();
+        for row in read.rows.iter().filter(|p| p.shown) {
+            let payments = match catalog::resolve(&row.prices, &money.tokens) {
+                Ok(payments) => payments,
+                Err(error) => {
+                    read.wrong.push(PRODUCTS.wrong_at(row.at, error));
+                    continue;
+                }
+            };
+            wanted.extend(files::wanted(row.at, &row.images));
+            products.push(Product {
+                price: row.prices[0].label(),
+                sku: row.sku.clone(),
+                kind: row.kind,
+                title: row.title.clone(),
+                description: row.description.clone(),
+                payments,
+                quantity: row.quantity,
+                access: row.access,
+                from: row.from,
+                until: row.until,
+                questions: row.questions.clone(),
+                images: row.images.clone(),
+                delivery: row.delivery.clone(),
+            });
+        }
+        let named = self.learn(&PRODUCTS, &wanted, &mut read.wrong).await?;
+        if !read.wrong.is_empty() {
+            return Ok(());
+        }
+        match super::publish(self.app, self.store, &products, &named).await {
+            Err(error) => match error.downcast::<Oversold>() {
+                Ok(over) => {
+                    let at = read.rows.iter().find(|p| p.sku == over.sku).map(|p| p.at);
+                    read.wrong
+                        .push(PRODUCTS.wrong_at(at.unwrap_or_default(), over));
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            },
+            Ok(()) => Ok(()),
+        }
+    }
+    async fn learn(
+        &self,
+        role: &Role,
+        wanted: &[files::Wanted],
+        wrong: &mut Vec<Problem>,
+    ) -> anyhow::Result<Vec<(String, File)>> {
+        let (named, problems) = files::learn(self.app, self.source, self.store, wanted).await?;
+        wrong.extend(
+            problems
+                .into_iter()
+                .map(|(at, text)| role.wrong_at(at, text)),
+        );
+        Ok(named)
+    }
+
+    /// Publishes the posts, when no row is wrong, giving those without an ID one, written
+    /// into the sheet first. Returns how many the store has.
+    async fn posts(
+        &self,
+        tab: &Tab,
+        read: &mut Reading<sheet::PostRow>,
+        money: &Money,
+        known: &Known<'_>,
+    ) -> anyhow::Result<usize> {
+        let mut entries = Vec::new();
+        let mut wanted = Vec::new();
+        for row in &read.rows {
+            match known.check(row).and_then(|()| {
+                if row.prices.is_empty() {
+                    return Ok(None);
+                }
+                let payments = catalog::resolve(&row.prices, &money.tokens)?;
+                Ok(Some((row.prices[0].label(), payments)))
+            }) {
+                Ok(sold) => entries.push((row, sold)),
+                Err(error) => read.wrong.push(POSTS.wrong_at(row.at, error)),
+            }
+            wanted.extend(files::wanted(row.at, &row.media));
+        }
+        let named = self.learn(&POSTS, &wanted, &mut read.wrong).await?;
+        if !read.wrong.is_empty() {
+            return Ok(0);
+        }
+        let mut ids: BTreeMap<usize, String> = read
+            .rows
+            .iter()
+            .filter(|p| !p.id.is_empty())
+            .map(|p| (p.at, p.id.clone()))
+            .collect();
+        let mut made = Vec::new();
+        for row in read.rows.iter().filter(|p| p.id.is_empty()) {
+            let drafts =
+                sheet::find(&tab.rows, "ID").map_or_else(BTreeSet::new, |at| column(tab, at));
+            let id = make_id(&row.title, &|id| {
+                known.skus.contains(id) || drafts.contains(id) || ids.values().any(|k| k == id)
+            })?;
+            made.push((row.at, "ID", sheet::text(&id)));
+            ids.insert(row.at, id);
+        }
+        // An ID is an address people keep: it goes live only once the sheet holds it.
+        if !made.is_empty() {
+            let asked = made.len();
+            let written = self.write(tab, &POSTS, made).await.unwrap_or_default();
+            if written.len() < asked {
+                read.wrong
+                    .push(POSTS.wrong("the new posts' IDs couldn't be written. Stor tries again"));
+                return Ok(0);
+            }
+        }
+        let entries: Vec<posts::Entry> = entries
+            .into_iter()
+            .map(|(row, sold)| {
+                let id = ids.get(&row.at).cloned().unwrap_or_default();
+                let mut requires = row.requires.clone();
+                if sold.is_some() {
+                    requires.push(id.clone());
+                }
+                let mut media: BTreeMap<String, usize> = BTreeMap::new();
+                for reference in &row.media {
+                    *media.entry(kind(reference, &named).into()).or_default() += 1;
+                }
+                posts::Entry {
+                    post: Post {
+                        id,
+                        published: row.publish,
+                        requires,
+                        summary: Summary {
+                            title: row.title.clone(),
+                            teaser: row.teaser.clone(),
+                            layout: row.layout,
+                            media,
+                            words: row.body.split_whitespace().count(),
+                        },
+                        body: row.body.clone(),
+                        media: row.media.clone(),
+                    },
+                    sold,
+                }
+            })
+            .collect();
+        posts::publish(self.app, self.store, &entries, &named).await?;
+        for row in &mut read.rows {
+            if let Some(id) = ids.remove(&row.at) {
+                row.id = id;
+            }
+        }
+        Ok(entries.len())
+    }
+
+    /// Takes in the Payments tab's EVENTS and EVENTS SECRET: where the store's own systems
+    /// are told of orders, and the secret that signs it. A URL with no secret gets one made
+    /// here and written into the sheet first: a secret the seller can't read signs nothing
+    /// they can check. A bad URL or secret is an error naming its row, and the last good
+    /// ones stay.
+    async fn events(&self, tab: &Tab) -> anyhow::Result<()> {
+        let events = sheet::payments(tab)?.events;
+        let (Some((row, column)), false) = (events.url_at, events.url.is_empty()) else {
+            return crate::events::disable(self.app, self.store).await;
+        };
+        crate::events::ssrf::check(&events.url, self.app.config.development)
+            .map_err(|e| anyhow::anyhow!("Payments row {}: EVENTS {e}", row + 1))?;
+        let secret = if events.secret.is_empty() {
+            let secret = zeroize::Zeroizing::new(crate::payroof::signature::encode_webhook_secret(
+                &crate::crypto::random::<32>()?,
+            ));
+            let change = match events.secret_at {
+                Some((row, column)) => Change::Write {
+                    tab: tab.id,
+                    row,
+                    column,
+                    rows: vec![vec![sheet::text(secret.as_str())]],
+                },
+                None => {
+                    let named = sheet::find(&tab.rows, "Setting").unwrap_or_default();
+                    let mut cells = vec![Cell::Empty; named.max(column) + 1];
+                    cells[named] = sheet::text("EVENTS SECRET");
+                    cells[column] = sheet::text(secret.as_str());
+                    Change::Append {
+                        tab: tab.id,
+                        rows: vec![cells],
+                    }
+                }
+            };
+            self.source
+                .apply(self.id, std::slice::from_ref(&change))
+                .await
+                .map_err(|_| {
+                    anyhow::anyhow!("Payments: EVENTS SECRET couldn't be written to the sheet")
+                })?;
+            secret
+        } else {
+            crate::payroof::signature::decode_webhook_secret(&events.secret).map_err(|_| {
+                anyhow::anyhow!(
+                    "Payments row {}: EVENTS SECRET must be whsec_ and 32 bytes in base64url. Clear it and Stor makes one",
+                    events.secret_at.map_or(row, |(row, _)| row) + 1
+                )
+            })?;
+            zeroize::Zeroizing::new(events.secret.to_string())
+        };
+        crate::events::publish(self.app, self.store, &events.url, &secret).await
+    }
+
+    /// Takes in the Codes tab: its rows replace the pool kept. It is the merchant's and is
+    /// not made again: with it gone, the products that had codes can't be sold (a buyer
+    /// never gets one without), and the status says so until it is restored.
+    async fn codes(&self, skus: &BTreeSet<String>) -> anyhow::Result<()> {
+        let Some(tab) = self.layout.codes.map(|i| &self.tabs[i]) else {
+            let held = codes::missing(self.app, self.store).await?;
+            anyhow::ensure!(
+                held == 0,
+                "no Codes tab, so the {held} product{} with codes can't be sold. Restore its header row (Code · SKU · Order)",
+                if held == 1 { "" } else { "s" }
+            );
+            return Ok(());
+        };
+        let rows = sheet::codes(tab)?;
+        if let Some(unknown) = rows.iter().find(|r| !skus.contains(&r.sku)) {
+            return Err(sheet::CODES
+                .wrong_at(
+                    unknown.at,
+                    format!("{} is not a SKU in Products", unknown.sku),
+                )
+                .into());
+        }
+        codes::publish(self.app, self.store, tab.id, &rows, self.read_at).await
+    }
+
+    /// What Stor says beside each product: what is sold, what is left, and whether it is on
+    /// sale.
+    async fn product_marks(
+        &self,
+        tab: &Tab,
+        read: &Reading<sheet::Row>,
+    ) -> anyhow::Result<Vec<Mark>> {
+        let live: BTreeMap<String, sqlx::sqlite::SqliteRow> = sqlx::query(
+            "SELECT p.sku,p.active,p.sale_from,p.sale_until,p.access,s.taken,s.available,s.pooled
+             FROM products p JOIN stock s ON s.store_id=p.store_id AND s.sku=p.sku
+             WHERE p.store_id=? AND p.kind<>'post'",
+        )
+        .bind(&self.store.0)
+        .fetch_all(&self.app.db)
+        .await?
+        .into_iter()
+        .map(|r| (r.get("sku"), r))
+        .collect();
+        let now = now();
+        let mut marks = Vec::new();
+        let table = tab.table(&PRODUCTS)?;
+        let rows: BTreeMap<usize, &sheet::Row> = read.rows.iter().map(|p| (p.at, p)).collect();
+        for at in table.filled() {
+            let fix = read.wrong.iter().find(|w| w.row == Some(at + 1));
+            let shown = rows.get(&at).is_none_or(|p| p.shown);
+            let row = live.get(table.get(at, "SKU"));
+            let on = row.filter(|r| r.get::<bool, _>("active"));
+            let left = on.and_then(|r| r.get::<Option<i64>, _>("available"));
+            let status = if let Some(problem) = fix {
+                format!("Fix: {}", problem.text)
+            } else if !shown {
+                "Hidden".into()
+            } else if let Some(r) = on {
+                let from = r.get::<Option<i64>, _>("sale_from").filter(|t| *t > now);
+                if r.get::<Option<i64>, _>("sale_until")
+                    .is_some_and(|t| t <= now)
+                {
+                    "Sale ended".into()
+                } else if let Some(from) = from {
+                    format!("On sale from {}", minute(from))
+                } else if left == Some(0) {
+                    let ends = r
+                        .get::<Option<&str>, _>("access")
+                        .is_some_and(|a| a != "lifetime");
+                    if r.get::<Option<i64>, _>("pooled") == Some(0) {
+                        "No free codes: add some in Codes".into()
+                    } else if ends {
+                        "All seats taken".into()
+                    } else {
+                        "Sold out".into()
+                    }
+                } else {
+                    "On sale".into()
+                }
+            } else {
+                PENDING.into()
+            };
+            let number = |n: Option<i64>| n.map_or(Cell::Empty, |n| Cell::Number(n as f64));
+            marks.extend([
+                (at, "Sold", number(row.map(|r| r.get("taken")))),
+                (at, "Left", number(left.filter(|_| shown))),
+                (at, "Status", sheet::text(status)),
+            ]);
+        }
+        Ok(marks)
+    }
+    /// What Stor says beside each post.
+    async fn post_marks(
+        &self,
+        tab: &Tab,
+        read: &Reading<sheet::PostRow>,
+    ) -> anyhow::Result<Vec<Mark>> {
+        let live: BTreeSet<String> = sqlx::query_scalar("SELECT id FROM posts WHERE store_id=?")
+            .bind(&self.store.0)
+            .fetch_all(&self.app.db)
+            .await?
+            .into_iter()
+            .collect();
+        let now = now();
+        let table = tab.table(&POSTS)?;
+        let rows: BTreeMap<usize, &sheet::PostRow> = read.rows.iter().map(|p| (p.at, p)).collect();
+        Ok(table
+            .filled()
+            .map(|at| {
+                let status =
+                    if let Some(problem) = read.wrong.iter().find(|w| w.row == Some(at + 1)) {
+                        format!("Fix: {}", problem.text)
+                    } else {
+                        match rows.get(&at) {
+                            None => "Draft".into(),
+                            // With an ID just made, it is live when the whole tab was right.
+                            Some(p) if !live.contains(&p.id) => PENDING.into(),
+                            Some(p) if p.publish > now => {
+                                format!("Scheduled for {}", minute(p.publish))
+                            }
+                            Some(_) => "Live".into(),
+                        }
+                    };
+                (at, "Status", sheet::text(status))
+            })
+            .collect())
+    }
+    /// Writes marks, best effort: they are written again at the next sync if they still
+    /// differ.
+    async fn mark(&self, tab: &Tab, role: &'static Role, marks: Vec<Mark>) {
+        if let Err(error) = self.write(tab, role, marks).await {
+            tracing::warn!(worker = "sync", operation = "marks", %error, "marks pending");
+        }
+    }
+    /// Writes cells into the merchant's rows, only where they differ from what is there. A
+    /// row is found by its place, and people sort and edit while Stor reads: the tab is
+    /// read again right before, and a row that isn't what it was is left for the next
+    /// sync. Returns the rows that now hold what was asked.
+    async fn write(
+        &self,
+        tab: &Tab,
+        role: &'static Role,
+        marks: Vec<Mark>,
+    ) -> anyhow::Result<BTreeSet<usize>> {
+        let table = tab.table(role)?;
+        let mut done = BTreeSet::new();
+        let mut cells: BTreeMap<usize, BTreeMap<usize, Cell>> = BTreeMap::new();
+        for (row, name, cell) in marks {
+            match table.column(name) {
+                Some(column)
+                    if sheet::render(&[vec![cell.clone()]])[0][0] != table.get(row, name) =>
+                {
+                    cells.entry(row).or_default().insert(column, cell);
+                }
+                _ => {
+                    done.insert(row);
+                }
+            }
+        }
+        let Some(last) = cells.keys().next_back() else {
+            return Ok(done);
+        };
+        let fresh = Tab {
+            id: tab.id,
+            title: tab.title.clone(),
+            rows: self.source.rows(self.id, tab.id, 0, last + 1).await?,
+        };
+        let again = fresh.table(role)?;
+        let same = |row: usize| {
+            role.columns.iter().all(|c| {
+                table.column(c.name) == again.column(c.name)
+                    && (c.by == By::Stor || table.get(row, c.name) == again.get(row, c.name))
+            })
+        };
+        let mut changes: Vec<Change> = Vec::new();
+        for (row, cells) in cells {
+            if !same(row) {
+                done.remove(&row);
+                continue;
+            }
+            done.insert(row);
+            // Cells that touch are written as one block, across and down.
+            let mut runs: Vec<(usize, Vec<Cell>)> = Vec::new();
+            for (column, cell) in cells {
+                match runs.last_mut() {
+                    Some((start, run)) if *start + run.len() == column => run.push(cell),
+                    _ => runs.push((column, vec![cell])),
+                }
+            }
+            for (start, run) in runs {
+                let above = changes.iter_mut().rev().take(3).find_map(|c| match c {
+                    Change::Write {
+                        row: first,
+                        column,
+                        rows,
+                        ..
+                    } if *column == start
+                        && *first + rows.len() == row
+                        && rows[0].len() == run.len() =>
+                    {
+                        Some(rows)
+                    }
+                    _ => None,
+                });
+                match above {
+                    Some(rows) => rows.push(run),
+                    None => changes.push(Change::Write {
+                        tab: tab.id,
+                        row,
+                        column: start,
+                        rows: vec![run],
+                    }),
+                }
+            }
+        }
+        if !changes.is_empty() {
+            self.source.apply(self.id, &changes).await?;
+        }
+        Ok(done)
+    }
+}
+
+/// A row that is right but not live, because something else isn't.
+const PENDING: &str = "Not live yet: see STATUS in the Store tab";
+
+/// What a post's Access may name.
+struct Known<'a> {
+    skus: &'a BTreeSet<String>,
+    /// Some product is a subscription (or can't be told not to be).
+    subscriptions: bool,
+}
+impl Known<'_> {
+    fn check(&self, row: &sheet::PostRow) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.skus.contains(&row.id),
+            "ID {} is the SKU of a product. Change one of them",
+            row.id
+        );
+        for entry in &row.requires {
+            if entry == MEMBERS {
+                anyhow::ensure!(
+                    self.subscriptions,
+                    "Access is members, but no product is a subscription"
+                );
+            } else {
+                anyhow::ensure!(
+                    self.skus.contains(entry) || entry.starts_with(ORDER_PREFIX),
+                    "Access: {entry} is not a SKU in Products"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The cells of a column below its name.
+fn column(tab: &Tab, at: usize) -> BTreeSet<String> {
+    tab.rows
+        .iter()
+        .skip(1)
+        .filter_map(|row| row.get(at))
+        .map(|cell| cell.trim().to_string())
+        .filter(|cell| !cell.is_empty())
+        .collect()
+}
+fn lines(wrong: &[Problem]) -> Vec<String> {
+    let mut wrong: Vec<&Problem> = wrong.iter().collect();
+    wrong.sort_by_key(|problem| problem.row);
+    wrong.iter().map(|p| format!("Error: {p}")).collect()
+}
+/// A time as the status columns write it.
+fn minute(t: i64) -> String {
+    chrono::DateTime::from_timestamp(t, 0)
+        .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_default()
+}
+/// What a stored reference is shown as.
+fn kind(reference: &str, named: &[(String, File)]) -> &'static str {
+    match Reference::parse(reference) {
+        Ok(Reference::Drive(id)) => named
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map_or("file", |(_, file)| media::kind_of_mime(&file.mime)),
+        Ok(Reference::Link(url)) => media::kind_of_url(&url),
+        Err(_) => "link",
+    }
+}

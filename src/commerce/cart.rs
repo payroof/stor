@@ -1,6 +1,7 @@
 //! The bag: what a customer is buying, grouped into the payments it takes.
 use super::{
     ask::{self, Question},
+    catalog::Kind,
     codes,
 };
 use crate::{
@@ -17,11 +18,13 @@ use std::collections::BTreeMap;
 pub struct Line {
     pub sku: String,
     pub title: String,
+    pub kind: Kind,
     /// Units, or periods of a product with a period.
     pub quantity: u32,
     pub payments: Vec<super::catalog::Payment>,
-    /// Units that can be bought now: none once the product is sold out or delisted.
-    pub available: i64,
+    /// Units that can be bought now: none once the product is sold out or delisted. None:
+    /// no limit.
+    pub available: Option<i64>,
     /// What buying it grants the bag's access key.
     pub access: Option<super::access::Access>,
     /// The bag's key holds this product already: buying it again renews its period.
@@ -62,7 +65,8 @@ impl Line {
     /// Whether the whole line can be bought now: its units are in stock and its codes
     /// free (a renewal takes no unit, but still a code).
     pub fn in_stock(&self) -> bool {
-        self.units() <= self.available && self.codes() as i64 <= self.pooled.unwrap_or(i64::MAX)
+        self.available.is_none_or(|left| self.units() <= left)
+            && self.codes() as i64 <= self.pooled.unwrap_or(i64::MAX)
     }
     /// Whether every required question has an answer.
     pub fn answered(&self) -> bool {
@@ -141,7 +145,7 @@ pub async fn lines(
     customer: &[u8],
 ) -> Result<Vec<Line>> {
     let rows = sqlx::query(
-        "SELECT c.sku,c.quantity,c.answers_ciphertext,c.questions_hash,p.title,p.payments_json,
+        "SELECT c.sku,c.quantity,c.answers_ciphertext,c.questions_hash,p.title,p.kind,p.payments_json,
                 p.active,p.access,p.sale_from,p.sale_until,p.questions_json,s.available,s.pooled
          FROM carts c JOIN products p ON p.store_id=c.store_id AND p.sku=c.sku
          JOIN stock s ON s.store_id=p.store_id AND s.sku=p.sku
@@ -186,9 +190,9 @@ pub async fn lines(
         // A line another customer's order sold out, or whose sale ended, stays in the bag,
         // marked, so the rest of the bag can still be seen and bought.
         let available = if r.get::<bool, _>("active") && on_sale {
-            r.get::<i64, _>("available")
+            r.get::<Option<i64>, _>("available")
         } else {
-            0
+            Some(0)
         };
         let questions: Vec<Question> =
             serde_json::from_str(r.get("questions_json")).map_err(|_| Error::internal())?;
@@ -217,6 +221,7 @@ pub async fn lines(
             renewal: access.is_some() && held.contains(&sku),
             sku,
             title: r.get("title"),
+            kind: Kind::stored(r.get("kind")),
             quantity: q as u32,
             payments,
             available,
@@ -245,7 +250,10 @@ pub async fn key(
             .flatten(),
     )
 }
-/// Makes `key` the one the customer's bag buys for (None: Stor issues one at checkout).
+/// Makes `key` the one the customer's bag buys for (None: Stor issues one at checkout). A key
+/// opens what it holds in `devices_per_key` browsers at a time: the ones that named it
+/// first make room for a new one, so a key passed around keeps nobody in for long. What
+/// a customer bought here stays theirs whatever the bag's key is.
 pub async fn name_key(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     app: &App,
@@ -256,15 +264,33 @@ pub async fn name_key(
     let sealed = key
         .map(|key| super::access::seal(app, store, &super::access::customer_purpose(customer), key))
         .transpose()?;
+    let hash = key.map(super::access::hash);
     sqlx::query(
-        "UPDATE customers SET access_hash=?,access_ciphertext=? WHERE store_id=? AND id_hash=?",
+        "UPDATE customers SET access_hash=?,access_ciphertext=?,access_at=?
+         WHERE store_id=? AND id_hash=?",
     )
-    .bind(key.map(super::access::hash))
+    .bind(&hash)
     .bind(sealed)
+    .bind(hash.is_some().then(crate::time::now))
     .bind(&store.0)
     .bind(customer)
     .execute(&mut **tx)
     .await?;
+    if let Some(hash) = hash {
+        sqlx::query(
+            "UPDATE customers SET access_hash=NULL,access_ciphertext=NULL,access_at=NULL
+             WHERE store_id=?1 AND id_hash IN (
+                SELECT id_hash FROM customers
+                WHERE store_id=?1 AND access_hash=?2 AND id_hash<>?3
+                ORDER BY access_at DESC,rowid DESC LIMIT -1 OFFSET ?4)",
+        )
+        .bind(&store.0)
+        .bind(hash)
+        .bind(customer)
+        .bind(app.config.devices_per_key - 1)
+        .execute(&mut **tx)
+        .await?;
+    }
     Ok(())
 }
 /// Sets or forgets the bag's access key, then shows the bag.
@@ -320,6 +346,7 @@ pub async fn view(app: &App, store: &StoreId, customer: &[u8]) -> Result<Value> 
         }
         items.push(json!({
             "id": line.sku, "sku": line.sku, "title": line.title,
+            "kind": line.kind,
             "quantity": line.quantity, "available": line.available,
             "access": line.access, "renewal": line.renewal,
             "on_sale": line.on_sale,
@@ -370,7 +397,7 @@ pub async fn set(
             return Err(Error::bad("invalid_quantity"));
         }
         let product = sqlx::query(
-            "SELECT questions_json,sale_from,sale_until FROM products
+            "SELECT kind,questions_json,sale_from,sale_until FROM products
              WHERE store_id=? AND sku=? AND active=1",
         )
         .bind(&store.0)
@@ -378,6 +405,10 @@ pub async fn set(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(Error::not_found)?;
+        // A post is bought once.
+        if q > 1 && Kind::stored(product.get("kind")) == Kind::Post {
+            return Err(Error::bad("invalid_quantity"));
+        }
         if !on_sale(
             product.get("sale_from"),
             product.get("sale_until"),
@@ -471,6 +502,7 @@ mod tests {
         Line {
             sku: sku.into(),
             title: sku.into(),
+            kind: Kind::Goods,
             quantity,
             payments: assets
                 .iter()
@@ -479,7 +511,7 @@ mod tests {
                     amount: (*amount).into(),
                 })
                 .collect(),
-            available: 100,
+            available: Some(100),
             access: None,
             renewal: false,
             on_sale: true,

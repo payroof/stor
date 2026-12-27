@@ -72,7 +72,7 @@ async fn orders(app: &App, before: i64) -> anyhow::Result<u64> {
              WHERE status IN ('expired','failed') AND expires_at<?1
                AND NOT EXISTS(SELECT 1 FROM payments p WHERE p.store_id=o.store_id AND p.order_id=o.id)
                AND NOT EXISTS(SELECT 1 FROM stray_payments p WHERE p.store_id=o.store_id AND p.order_id=o.id)
-               AND NOT EXISTS(SELECT 1 FROM history_outbox h WHERE h.store_id=o.store_id AND h.order_id=o.id)
+               AND NOT EXISTS(SELECT 1 FROM sales_outbox h WHERE h.store_id=o.store_id AND h.order_id=o.id)
                AND NOT EXISTS(SELECT 1 FROM event_outbox e WHERE e.store_id=o.store_id AND e.order_id=o.id)
              LIMIT ?2"
         };

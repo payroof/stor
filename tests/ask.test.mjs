@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { questionFields, saleLabel, unanswered, whenLabel } from "../web/ui.js";
 
-// A deliberately small DOM double, as in library.test.mjs. Setting innerHTML is an error:
+// A deliberately small DOM double, as in posts.test.mjs. Setting innerHTML is an error:
 // merchant text must only ever reach the page as text or as an attribute.
 class Element {
   constructor(tag) {
@@ -97,7 +97,7 @@ test("a required question without an answer is unanswered", () => {
   assert.equal(unanswered(undefined, undefined), false);
 });
 
-test("a product not yet on sale says when, with the date as the library shows it", () => {
+test("a product not yet on sale says when, with the date as the shop shows it", () => {
   assert.equal(whenLabel("2026-12-24T00:00:00Z"), "2026-12-24");
   assert.equal(whenLabel("2026-12-24T18:30:00Z"), "2026-12-24 18:30 UTC");
   for (const bad of ["", null, undefined, "soon", "24/12/2026"]) assert.equal(whenLabel(bad), "");

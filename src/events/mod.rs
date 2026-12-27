@@ -190,7 +190,7 @@ pub async fn payload(
         Some(json!({
             "chain": s.get::<String, _>("chain"), "asset": s.get::<String, _>("asset"),
             "token": token,
-            "amount": crate::source::history::decimal(&atomic, decimals),
+            "amount": crate::source::orders::decimal(&atomic, decimals),
             "amount_atomic": atomic,
             "transaction": s.get::<String, _>("transaction_id"),
             "payer": s.get::<Option<String>, _>("payer"),
@@ -207,7 +207,7 @@ pub async fn payload(
             "items": items,
             "payment": {
                 "chain": o.get::<String, _>("chain"), "asset": asset, "token": token,
-                "amount": crate::source::history::decimal(&atomic, decimals),
+                "amount": crate::source::orders::decimal(&atomic, decimals),
                 "amount_atomic": atomic,
                 "transaction": o.get::<Option<String>, _>("transaction_id"),
                 "payers": payers,

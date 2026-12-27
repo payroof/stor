@@ -94,7 +94,7 @@ pub async fn create(
             Failure::Unavailable if error.downcast_ref::<Failure>().is_some() => {
                 Error(StatusCode::BAD_GATEWAY, "source_unavailable")
             }
-            // Read, but its tabs can't be told apart (two Catalogs, …).
+            // Read, but its tabs can't be told apart (two Products tabs, …).
             Failure::Unavailable => Error(StatusCode::UNPROCESSABLE_ENTITY, "source_invalid"),
         })?;
     let store = crate::crypto::id("sto_")?;

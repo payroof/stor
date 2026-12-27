@@ -4,6 +4,34 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-27
+
+Works with Payroof 0.10.0.
+
+### Breaking
+- No upgrade from 0.6: start with an empty database and a new sheet (or delete the old tabs and let Stor add the new ones).
+- The sheet is laid out anew. **Store** replaces Branding and holds `STATUS`, **Products** replaces Catalog, **Posts** replaces Content, and **Orders** replaces History. The Catalog's `Access` column is `Duration`. `Stock` means one thing, how many you sell in all; how many may hold a product at once is `Seats`. Empty means no limit.
+- `GET /v1/library` and `/library` are gone. `GET /v1/posts` and `/posts` replace them.
+- `available` in the catalog and cart is `null` when there is no limit. `store.library` is `store.posts`, and `store.layout` is new.
+
+### Added
+- **Posts**: a feed mixing text, images, video, audio and files, from a line to a long article. Each is free, for subscribers, for the holders of chosen products, sold by itself, or several of these. A locked post shows its teaser, what is inside and what opens it. Several images are shown as a grid, slider, masonry or stack, and open full screen.
+- **Markdown** in posts and product descriptions, with a few HTML tags. Files stand where the text places them.
+- **Types**: a product is goods, a download, a license, a subscription, a service, a ticket, a slot or a donation, and the storefront words its button, price, stock and quantity to match. Shoppers filter by type.
+- **Layouts**: the front page is a shop, a few plans side by side, or the feed. `auto` picks by what the store has.
+- **Your access**: buyers see what their key holds, copy it or a link for another device, enter a key there, and renew. Delivered orders come back with the key (`GET /v1/orders`).
+- `devices_per_key` (default 5): in how many browsers one key opens a store at a time.
+- `Sold`, `Left` and `Status` columns in Products and `Status` in Posts, written by Stor: a mistake is named in its own row.
+- `Show` hides a product without deleting it.
+- Tabs are formatted for editing: your columns white, Stor's grey and marked, notes on every header, lists, checkboxes and coloured statuses.
+- Rules for AI agents that edit the sheet, in the documentation.
+
+### Changed
+- Each tab is published by itself: a mistake in one no longer holds back the others.
+- Columns are found by name, so they can be moved and new ones added. Stats finds them by name too.
+- Products are listed in the order of the sheet.
+- The customer cookie lasts 400 days and comes along on links to the store, so buyers keep their purchases.
+
 ## [0.6.0] - 2026-12-27
 
 Requires Payroof 0.10.0.

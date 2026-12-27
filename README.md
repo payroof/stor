@@ -10,7 +10,7 @@
 
 # Stor
 
-**Run an online store from a Google Sheet and get paid in crypto.** Products, prices and
+**Run an online store from a Google Sheet and get paid in crypto.** Products, posts, prices and
 branding live in the sheet. Customers pay *your* address through a
 [Payroof](https://github.com/payroof/payroof) server, and what they bought is delivered the
 moment the payment confirms. Stor never holds a blockchain key.
@@ -27,7 +27,9 @@ lives at a subdomain of yours, such as `your-name.example.com`.
 | Price exactly | `25 USDC`, `0.01 ETH`: exact integer amounts per network, a QR code and a payment window |
 | Deliver instantly | Codes, links or instructions appear only after the payment confirms |
 | Sell access | Licenses, subscriptions and slots your app checks with `GET /v1/access`; revoke or extend in the sheet |
-| Unlock content | A Content tab of notes, files, video and links for everyone, or only for holders |
+| Sell anything | Goods, downloads, licenses, subscriptions, services, tickets, ad slots, donations: the storefront adapts to each |
+| Publish | A feed of posts mixing text, images, video, audio and files: free, for subscribers, or sold one by one |
+| Keep buyers without accounts | A buyer's access key brings their purchases back on another device |
 | Give every unit a code | A Codes tab pools license keys or vouchers: held at checkout, handed out on payment, written back to the sheet |
 | Ask and schedule | Questions before the bag, a sale window (`From`, `Until`) |
 | Judge payments by the chain | A payment is in time by its block's timestamp, however late its webhook arrives. One made too late is left to you, never delivered by itself |
@@ -37,18 +39,18 @@ lives at a subdomain of yours, such as `your-name.example.com`.
 
 ```text
   Google Sheet ──► Stor ──► Storefront ──► Bag ──► Order ──► Payroof address ──► Buyer pays
-  Catalog           │       you.example.com         │            (one per order         │
-  Branding          │                               ▼             and network)          ▼
+  Store  Products   │       you.example.com         │            (one per order         │
+  Posts             │                               ▼             and network)          ▼
   Payments          │                       stock, codes held             Payroof sees the transfer
-  Access  Content   │                                                                   │
-  Codes   History   │                                           signed webhook ◄────────┘
+  Access            │                                                                   │
+  Codes   Orders    │                                           signed webhook ◄────────┘
                     │                                           seen / confirmed / orphaned
                     │                                                    │
                     │                                                    ▼
                     │                                     one payment path, one set of rules
                     │                                        one transaction, idempotent
                     ▼                                                    │
-       History row · Access row · Codes cell · signed event ◄───── delivered
+       Orders row · Access row · Codes cell · signed event ◄───── delivered
 ```
 
 ### The payment path
@@ -94,24 +96,24 @@ whatever they are named.
 
 | Tab | You write | Stor writes |
 |---|---|---|
-| **Catalog** | Products: SKU, title, price, stock, access, sale window, questions, images, delivery | |
-| **Branding** | Title, description, website, theme and CSS | |
-| **Payments** | The Payroof `URL` and `KEY`, optionally `EVENTS` | `STATUS`, `EVENTS SECRET` |
+| **Store** | Title, description, website, layout, theme and CSS | `STATUS` |
+| **Products** | What you sell: type, price, duration, stock or seats, images, delivery, questions, sale window | Sold, left, and what to fix |
+| **Posts** | Text, media, who may read it and its price | The ID, and what to fix |
+| **Payments** | The Payroof `URL` and `KEY`, optionally `EVENTS` | `EVENTS SECRET` |
 | **Tokens** | Which tokens prices use, and their rates | The offered tokens, the rate formulas |
 | **Access** | Revoke, extend or add keys | Each paid grant |
-| **Content** | Notes, files, links and who may open them | |
 | **Codes** (optional) | A pool of codes per SKU | The order of each code handed out |
-| **History** | | One row per product line of each paid order |
-| **Stats** | | Charts over History |
+| **Orders** | | One row per product line of each paid order |
+| **Stats** | | Charts over Orders |
 
 ## HTTP interface
 
 | Route | Purpose |
 |---|---|
 | `POST /v1/stores` | Create a store (proof of work, per-client limits) |
-| `GET /v1/catalog`, `/v1/cart`, `POST /v1/checkout`, `GET /v1/orders/{id}` | The storefront |
+| `GET /v1/catalog`, `/v1/cart`, `POST /v1/checkout`, `GET /v1/orders` | The storefront |
 | `GET /v1/access` | Does this key hold this product? (bearer key, open CORS) |
-| `GET /v1/library` | What a key or customer can open |
+| `GET /v1/posts` | The feed, as a key or customer sees it |
 | `GET /media/{token}` | A Drive file streamed through a signed link |
 | `POST /v1/webhooks/{hook}` | Payroof's signed reports, the only source of payments |
 | `GET /healthz`, `/readyz` | Liveness and readiness |
@@ -124,8 +126,8 @@ Read it at **[payroof.github.io/stor](https://payroof.github.io/stor/)**, or her
 
 - [Getting started](docs/getting-started.md): from an empty sheet to a first sale
 - [Configuration](docs/configuration.md): config keys, environment, Docker, running from source
-- [Google Sheets](docs/google-sheets.md): the tabs, prices, questions, sale windows, Codes, Access, History and Stats
-- [Access](docs/access.md): licenses, subscriptions and ad slots, checked with one request
+- [Google Sheets](docs/google-sheets.md): every tab and column, posts, Markdown, codes, and rules for AI agents
+- [Access](docs/access.md): licenses, subscriptions and ad slots, checked with one request, and the buyer's key
 - [Events](docs/events.md): signed notifications to your own systems, and how to verify them
 - [HTTP reference](docs/http-api.md): routes, store creation, store CSS, errors
 - [How it works](docs/architecture.md): features, security, scaling and operations

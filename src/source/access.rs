@@ -204,6 +204,7 @@ async fn append(
     if orders.is_empty() {
         return Ok(());
     }
+    let rows = super::arranged(source, id, tab, &sheet::ACCESS, rows).await?;
     let change = Change::Append { tab, rows };
     source.apply(id, std::slice::from_ref(&change)).await?;
     // Recorded once the append is done, so only a read that began later counts it.

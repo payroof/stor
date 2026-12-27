@@ -57,7 +57,7 @@ pub fn start(app: App) -> tokio::task::JoinHandle<()> {
 }
 
 /// Stores due for a sync, a few at a time and never one store twice at once. Then the
-/// History and Access rows waiting to be appended, and the orders of codes waiting to be
+/// Orders and Access rows waiting to be appended, and the orders of codes waiting to be
 /// written into the Codes tab.
 async fn sync_tick(app: &App) -> anyhow::Result<()> {
     let due: Vec<String> = sqlx::query_scalar(
@@ -84,7 +84,7 @@ async fn sync_tick(app: &App) -> anyhow::Result<()> {
         }
     }
     tasks.join_all().await;
-    crate::source::history::tick(app).await?;
+    crate::source::orders::tick(app).await?;
     crate::source::access::tick(app).await?;
     crate::source::codes::tick(app).await
 }

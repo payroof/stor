@@ -29,10 +29,14 @@ pub struct Config {
     /// A store whose source can't be read for this long is deactivated for good.
     #[serde(default = "deactivate_after_days")]
     pub deactivate_after_days: i64,
-    /// How long the media links of gated content last (60 seconds to a day). Links to
-    /// public catalog images last until the end of the next UTC day, whatever this says.
+    /// How long the media links of posts last (60 seconds to a day). Links to
+    /// product images last until the end of the next UTC day, whatever this says.
     #[serde(default = "content_link_seconds")]
     pub content_link_seconds: i64,
+    /// How many browsers one access key opens a store in at a time. The ones that entered
+    /// it last count.
+    #[serde(default = "devices_per_key")]
+    pub devices_per_key: i64,
     /// How long after its payment window an order still counts a transfer whose block is
     /// that late: what a payment sent just in time may take to be included.
     #[serde(default = "inclusion_grace_minutes")]
@@ -65,6 +69,9 @@ fn deactivate_after_days() -> i64 {
 }
 fn content_link_seconds() -> i64 {
     3600
+}
+fn devices_per_key() -> i64 {
+    5
 }
 fn inclusion_grace_minutes() -> i64 {
     5
@@ -204,6 +211,10 @@ impl Config {
         anyhow::ensure!(
             (60..=86400).contains(&c.content_link_seconds),
             "invalid content_link_seconds (60 to 86400)"
+        );
+        anyhow::ensure!(
+            (1..=1000).contains(&c.devices_per_key),
+            "invalid devices_per_key (1 to 1000)"
         );
         anyhow::ensure!(
             (0..=60).contains(&c.inclusion_grace_minutes),

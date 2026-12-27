@@ -1,17 +1,17 @@
-//! The History tab: one row per product line of every paid order, appended once the
+//! The Orders tab: one row per product line of every paid order, appended once the
 //! payment confirms, again when an order is left for the merchant to review, and one row
 //! for each confirmed stray payment (another token or network) to refund. Stor never
 //! rewrites a row there.
 use super::{
     Change,
-    sheet::{Cell, text},
+    sheet::{Cell, ORDERS, text},
 };
 use crate::{App, stores::StoreId, time::now};
 use serde_json::Value;
 use sqlx::Row;
 
 /// Stores served per tick, and orders appended per store: what a sync pass may spend on
-/// History however much is waiting.
+/// Orders however much is waiting.
 const STORES: i64 = 20;
 const BATCH: i64 = 100;
 /// Seconds before a failed append is tried again, and before an order that can't be
@@ -19,14 +19,14 @@ const BATCH: i64 = 100;
 const RETRY: i64 = 300;
 const POISON_RETRY: i64 = 3600;
 
-/// Appends the paid orders waiting for each store's History tab, a batch per store. A store
+/// Appends the paid orders waiting for each store's Orders tab, a batch per store. A store
 /// whose tab can't be written, or an order that can't be turned into rows, delays only
 /// itself.
 pub async fn tick(app: &App) -> anyhow::Result<()> {
     let stores = sqlx::query(
-        "SELECT s.id,s.source_kind,s.source_id,s.history_tab FROM stores s
-         WHERE s.status='active' AND s.history_tab IS NOT NULL
-           AND EXISTS(SELECT 1 FROM history_outbox h WHERE h.store_id=s.id AND h.next_attempt<=?)
+        "SELECT s.id,s.source_kind,s.source_id,s.orders_tab FROM stores s
+         WHERE s.status='active' AND s.orders_tab IS NOT NULL
+           AND EXISTS(SELECT 1 FROM sales_outbox h WHERE h.store_id=s.id AND h.next_attempt<=?)
          LIMIT ?",
     )
     .bind(now())
@@ -38,11 +38,11 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
         let Some(source) = app.source(r.get("source_kind")) else {
             continue;
         };
-        let (id, tab): (String, i64) = (r.get("source_id"), r.get("history_tab"));
+        let (id, tab): (String, i64) = (r.get("source_id"), r.get("orders_tab"));
         if let Err(error) = append(app, source, &store, &id, tab).await {
-            tracing::warn!(worker = "sync", operation = "history", %error, "history append pending");
+            tracing::warn!(worker = "sync", operation = "orders", %error, "orders append pending");
             sqlx::query(
-                "UPDATE history_outbox SET next_attempt=? WHERE store_id=? AND next_attempt<=?",
+                "UPDATE sales_outbox SET next_attempt=? WHERE store_id=? AND next_attempt<=?",
             )
             .bind(now() + RETRY)
             .bind(&store.0)
@@ -63,7 +63,7 @@ async fn append(
     tab: i64,
 ) -> anyhow::Result<()> {
     let orders = sqlx::query(
-        "SELECT h.order_id,h.status,h.transfer FROM history_outbox h
+        "SELECT h.order_id,h.status,h.transfer FROM sales_outbox h
          JOIN orders o ON o.store_id=h.store_id AND o.id=h.order_id
          WHERE h.store_id=? AND h.next_attempt<=? ORDER BY o.created_at,h.rowid LIMIT ?",
     )
@@ -82,9 +82,9 @@ async fn append(
                 written.push((order, status, transfer));
             }
             Err(error) => {
-                tracing::error!(worker = "sync", operation = "history", %error, "order can't be written");
+                tracing::error!(worker = "sync", operation = "orders", %error, "order can't be written");
                 sqlx::query(
-                    "UPDATE history_outbox SET next_attempt=?
+                    "UPDATE sales_outbox SET next_attempt=?
                      WHERE store_id=? AND order_id=? AND status=? AND transfer=?",
                 )
                 .bind(now() + POISON_RETRY)
@@ -100,18 +100,19 @@ async fn append(
     if written.is_empty() {
         return Ok(());
     }
+    let rows = super::arranged(source, id, tab, &ORDERS, rows).await?;
     let change = Change::Append { tab, rows };
     source.apply(id, std::slice::from_ref(&change)).await?;
     for (order, status, transfer) in &written {
         sqlx::query(
-            "DELETE FROM history_outbox WHERE store_id=? AND order_id=? AND status=? AND transfer=?",
+            "DELETE FROM sales_outbox WHERE store_id=? AND order_id=? AND status=? AND transfer=?",
         )
-            .bind(&store.0)
-            .bind(order)
-            .bind(status)
-            .bind(transfer)
-            .execute(&app.db)
-            .await?;
+        .bind(&store.0)
+        .bind(order)
+        .bind(status)
+        .bind(transfer)
+        .execute(&app.db)
+        .await?;
     }
     Ok(())
 }

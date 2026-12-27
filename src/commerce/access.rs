@@ -77,7 +77,7 @@ pub enum Access {
     Period { count: u32, unit: Unit },
 }
 impl Access {
-    /// A Catalog `Access` cell: empty (nothing), `lifetime`, or `<n> <unit>` with the
+    /// A `Duration` cell: empty (nothing), `lifetime`, or `<n> <unit>` with the
     /// unit `hour`, `day`, `week`, `month` or `year` (any case, singular or plural).
     pub fn parse(cell: &str) -> anyhow::Result<Option<Self>> {
         let cell = cell.trim();
@@ -87,7 +87,7 @@ impl Access {
         if cell.eq_ignore_ascii_case("lifetime") {
             return Ok(Some(Self::Lifetime));
         }
-        let wrong = || anyhow::anyhow!("write Access as lifetime or a period, like 1 month");
+        let wrong = || anyhow::anyhow!("write Duration as lifetime or a period, like 1 month");
         let (count, unit) = cell.split_once(char::is_whitespace).ok_or_else(wrong)?;
         let count: u32 = count.parse().ok().filter(|n| *n > 0).ok_or_else(wrong)?;
         let unit = unit.trim().to_ascii_lowercase();
@@ -96,7 +96,7 @@ impl Access {
             .find(|(_, name)| unit == *name || unit.strip_suffix('s') == Some(name))
             .map(|(unit, _)| *unit)
             .ok_or_else(wrong)?;
-        anyhow::ensure!(count <= unit.most(), "an Access period is at most 10 years");
+        anyhow::ensure!(count <= unit.most(), "a Duration is at most 10 years");
         Ok(Some(Self::Period { count, unit }))
     }
     pub fn is_period(&self) -> bool {
@@ -276,14 +276,15 @@ pub async fn plan(
                 .bind(sku)
                 .fetch_one(&mut *db)
                 .await?;
-                let free: i64 = sqlx::query_scalar(
-                    "SELECT COALESCE((SELECT available FROM stock WHERE store_id=? AND sku=?),0)",
+                let free: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM stock
+                     WHERE store_id=? AND sku=? AND (available IS NULL OR available>0))",
                 )
                 .bind(&store.0)
                 .bind(sku)
                 .fetch_one(&mut *db)
                 .await?;
-                if !seat && free < 1 {
+                if !seat && !free {
                     return Ok(None);
                 }
                 now

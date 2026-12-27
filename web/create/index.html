@@ -70,7 +70,7 @@
             </span>
           </span>
         </label>
-        <div class="sheet-row" data-hint="Stor adds Catalog, Branding, Payments, History, Access and Content tabs, with sample products.">
+        <div class="sheet-row" data-hint="Stor adds the tabs: Store, Products, Posts, Orders, Access and more, with samples to edit.">
           <span class="row-head" aria-hidden="true">4</span>
           <button id="submit" type="submit" class="cell create-cell" data-icon="plus">Create</button>
         </div>
@@ -157,10 +157,9 @@
           <div class="sheet-row">
             <span class="row-head" aria-hidden="true">2</span>
             <span class="cell"><span class="cell-label">Create</span>
-              <span>Paste the sheet's link and pick an address. Stor adds the tabs your sheet lacks:
-                Catalog with sample products, Branding, Payments, History, Access, Content and Stats.
-                Access: who holds access, one row per paid key; tick Revoked to revoke.
-                Content: what holding a product unlocks, shown in the store's Library.</span></span>
+              <span>Paste the sheet's link and pick an address. Stor adds the tabs your sheet lacks. You
+                write in Store, Products, Posts and Payments. Stor writes in Orders, Access and
+                Stats, and in the grey columns. The Store tab explains each one.</span></span>
           </div>
           <div class="sheet-row">
             <span class="row-head" aria-hidden="true">3</span>
@@ -178,7 +177,8 @@
           <div class="sheet-row">
             <span class="row-head" aria-hidden="true">5</span>
             <span class="cell"><span class="cell-label">Sell</span>
-              <span>Edit everything in the sheet. Paid orders appear in History. The address and the
+              <span>Edit everything in the sheet. Each row's Status says if something needs fixing. Paid
+                orders appear in Orders. The address and the
                 sheet stay linked for good.</span></span>
           </div>
         </div>
@@ -197,27 +197,27 @@
           still missing.
         </p>
         <div class="sheet">
-          <a class="sheet-row download" href="/v1/templates/Catalog.csv" download="Catalog.csv">
+          <a class="sheet-row download" href="/v1/templates/Store.csv" download="Store.csv">
             <span class="row-head" aria-hidden="true">1</span>
             <span class="cell">
-              <span class="cell-label">Catalog.csv</span>
-              <span>Products, prices, stock, access, sale dates, questions and delivery: 32 samples to edit or delete</span>
+              <span class="cell-label">Store.csv</span>
+              <span>The store's name, description, front page and style</span>
             </span>
             <span class="download-icon" data-icon="download" aria-hidden="true"></span>
           </a>
-          <a class="sheet-row download" href="/v1/templates/Tokens.csv" download="Tokens.csv">
+          <a class="sheet-row download" href="/v1/templates/Products.csv" download="Products.csv">
             <span class="row-head" aria-hidden="true">2</span>
             <span class="cell">
-              <span class="cell-label">Tokens.csv</span>
-              <span>Header only: Stor lists your payment server's tokens in it</span>
+              <span class="cell-label">Products.csv</span>
+              <span>What you sell: a sample of each type to edit or delete</span>
             </span>
             <span class="download-icon" data-icon="download" aria-hidden="true"></span>
           </a>
-          <a class="sheet-row download" href="/v1/templates/Branding.csv" download="Branding.csv">
+          <a class="sheet-row download" href="/v1/templates/Posts.csv" download="Posts.csv">
             <span class="row-head" aria-hidden="true">3</span>
             <span class="cell">
-              <span class="cell-label">Branding.csv</span>
-              <span>The store's name, description, website and style</span>
+              <span class="cell-label">Posts.csv</span>
+              <span>Your feed: free, for subscribers, or sold one by one. Leave it out if you have none</span>
             </span>
             <span class="download-icon" data-icon="download" aria-hidden="true"></span>
           </a>
@@ -225,14 +225,14 @@
             <span class="row-head" aria-hidden="true">4</span>
             <span class="cell">
               <span class="cell-label">Payments.csv</span>
-              <span>URL and KEY from Payroof Wallet. Stor writes STATUS</span>
+              <span>URL and KEY from Payroof Wallet</span>
             </span>
             <span class="download-icon" data-icon="download" aria-hidden="true"></span>
           </a>
-          <a class="sheet-row download" href="/v1/templates/History.csv" download="History.csv">
+          <a class="sheet-row download" href="/v1/templates/Orders.csv" download="Orders.csv">
             <span class="row-head" aria-hidden="true">5</span>
             <span class="cell">
-              <span class="cell-label">History.csv</span>
+              <span class="cell-label">Orders.csv</span>
               <span>Empty: Stor adds a row for every paid order</span>
             </span>
             <span class="download-icon" data-icon="download" aria-hidden="true"></span>
@@ -245,11 +245,11 @@
             </span>
             <span class="download-icon" data-icon="download" aria-hidden="true"></span>
           </a>
-          <a class="sheet-row download" href="/v1/templates/Content.csv" download="Content.csv">
+          <a class="sheet-row download" href="/v1/templates/Tokens.csv" download="Tokens.csv">
             <span class="row-head" aria-hidden="true">7</span>
             <span class="cell">
-              <span class="cell-label">Content.csv</span>
-              <span>What holding a product unlocks: notes, files and links, for everyone or only for those who hold a product</span>
+              <span class="cell-label">Tokens.csv</span>
+              <span>Header only: Stor lists your payment server's tokens in it</span>
             </span>
             <span class="download-icon" data-icon="download" aria-hidden="true"></span>
           </a>
@@ -257,7 +257,7 @@
             <span class="row-head" aria-hidden="true">8</span>
             <span class="cell">
               <span class="cell-label">Codes.csv</span>
-              <span>Optional. Header only: a code per row (a key, a voucher, a link), delivered one to each buyer. Stor fills in Order</span>
+              <span>Optional. Header only: a code per row (a key, a voucher, a link), delivered one to each buyer</span>
             </span>
             <span class="download-icon" data-icon="download" aria-hidden="true"></span>
           </a>

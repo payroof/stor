@@ -9,13 +9,13 @@ Customers pay the merchant's own address directly. Stor never holds a blockchain
 only a Payroof key that creates payment addresses.
 
 ```text
-POST /v1/stores {subdomain, source} --> sheet prepared (Catalog, Branding, Payments, Access, Content, History, Stats; Codes is optional and never added)
+POST /v1/stores {subdomain, source} --> sheet prepared (Store, Products, Posts, Orders, Access, Stats, Payments, Tokens; Codes is optional and never added)
                                                         |
-Google Sheet --> validated catalog --> cart --> reserved order --> Payroof payment address
+Google Sheet --> validated products --> cart --> reserved order --> Payroof payment address
                                                         |
              signed webhook --> one payment path --> state rules --> order paid
                                                         |
-                       delivery shown, row added to History, event sent to the seller
+                       delivery shown, row added to Orders, event sent to the seller
 ```
 
 ## The payment path
@@ -40,7 +40,7 @@ the webhook arrived. See [the statuses](http-api.md) in the HTTP reference.
   transfers.
 - **Strays**: a transfer to an order's address in another token or network is recorded
   apart, counts toward nothing and never blocks the order (a correct payment still delivers
-  it). Once confirmed it is flagged to the seller for a refund (a History row and an
+  it). Once confirmed it is flagged to the seller for a refund (an Orders row and an
   `order.stray_payment` event); an order that ends undelivered with one goes to
   `manual_review`.
 - **Events for the seller's own systems**: the Payments tab's `EVENTS` URL gets a signed
@@ -48,9 +48,9 @@ the webhook arrived. See [the statuses](http-api.md) in the HTTP reference.
   in the status change's transaction (only for a store with a URL then), built when it is
   sent, and retried with backoff for a day; stores are delivered to independently, over
   pinned public addresses only. See [Events](events.md).
-- **Light and dark**: the Branding tab's `Style` cell fixes a theme (`light` or `dark`)
+- **Light and dark**: the Store tab's `Style` cell fixes a theme (`light` or `dark`)
   or leaves it to each visitor (`auto`), with optional CSS after it.
-- **Sales in the sheet**: paid orders are appended to History. A Stats tab charts sales
+- **Sales in the sheet**: paid orders are appended to Orders. A Stats tab charts sales
   per day, token, network and product.
 - **Delivery on confirmation**: each product's encrypted delivery text (a code, a
   link, instructions) is revealed to the buyer only after the payment confirms.
@@ -65,17 +65,25 @@ the webhook arrived. See [the statuses](http-api.md) in the HTTP reference.
   authoritative until a read of the tab that began after the write, as Access does.
 - **Questions and sale windows**: a product's `Ask` questions are answered on the bag
   line (sealed, void when the questions change) and again checked at checkout; the
-  answers are sealed with the order and go to History. `From` and `Until` gate listing,
+  answers are sealed with the order and go to Orders. `From` and `Until` gate listing,
   the bag and checkout, never an order already made.
 - **Access**: a product can grant a key access for good or for a period, so an app, a
   site or a script can ask `GET /v1/access` whether its buyer paid. The sheet's Access
   tab is the record: Stor appends what payments grant, the merchant revokes, extends or
   adds there, and Stor answers from what it last read. See [Access](access.md).
-- **Content**: a Content tab holds notes, files and links, each public or requiring
-  SKUs and paid orders. A row is stored sealed (its words and media, bound to the store
-  and the item), with its date and requirements in the clear to filter on. Its ID is a
-  hash of its content, so it survives the row moving. `GET /v1/library` answers from
-  the viewer's holdings: the same coverage the access check uses, plus their paid orders.
+- **Mistakes are local**: each tab is read and published by itself. A wrong row is named in its
+  own Status cell and on STATUS, and its tab's last good version stays live. Stor writes a
+  cell only after reading the tab again and finding the row as it was, so a row moved or edited
+  meanwhile is never overwritten.
+- **Posts**: a row of the Posts tab is a post, free or opened by SKUs, any subscription, an order
+  or its own price (a product of kind `post`, whose SKU is the post's ID, bought for good). Its body and media are sealed, bound to the store
+  and the ID; its summary, dates and requirements are in the clear to filter on. `GET /v1/posts`
+  answers from the reader's holdings: the same coverage the access check uses, plus their paid
+  orders.
+- **Recovery without accounts**: a buyer is a long-lived cookie, and the access key their order
+  granted is what they carry to another device. Named there it opens what it holds and its
+  delivered orders. A key is named by at most `devices_per_key` browsers, the newest: that bounds
+  what a published key is worth, and never touches what a browser bought itself.
 - **Media is never stored**: a sheet names Google Drive files (shared with Stor's service
   account) and links. Stor learns a Drive file's type and name once and keeps only that.
   A file is **streamed** from Drive when asked for, `Range` included, through
@@ -114,21 +122,22 @@ the webhook arrived. See [the statuses](http-api.md) in the HTTP reference.
 - A grant from a payment stays in effect from Stor's own record until a sheet read that
   began after its append, so neither a slow sheet nor a revocation race loses a sale or
   keeps revoked access longer than one sync.
-- Media links and library cursors are signed with keys derived from the master key (one
+- Media links and feed cursors are signed with keys derived from the master key (one
   label per purpose), so one can't stand for the other. A media link names a store, a
   file and an expiry, and opens nothing else: not another store's file, not a file
   no tab names, not a type Stor doesn't serve (files are served with `nosniff`, a sandboxing
-  CSP and `inline` disposition). The library never shows what a row requires.
+  CSP and `inline` disposition). A locked post is described by a summary kept
+  apart from its sealed body, so its content can't leak through a view of the feed.
 - Inventory reservation, settlement and delivery transitions are transactional.
   Remote calls run outside SQLite write transactions. Pending payment addresses and
-  History rows persist across restarts and retry without exposing secrets.
+  Orders rows persist across restarts and retry without exposing secrets.
 
 ## Operations
 
 - `GET /healthz` reports liveness and `GET /readyz` readiness. The binary's
   `healthcheck [URL]` command probes readiness and the image uses it.
 - `SIGTERM` drains HTTP requests, then stops the background workers.
-- Pending payment addresses, History rows, Access grants, Codes orders and events persist
+- Pending payment addresses, Orders rows, Access grants, Codes orders and events persist
   and retry across restarts. Three workers run: commerce (deadlines and hold ends, payment
   addresses, retention), sync (sheets and their outboxes) and events (the sellers'
   endpoints).
@@ -146,7 +155,7 @@ Nothing a worker does grows with the number of rows it ignores, and nothing grow
   endpoint is tried once per backoff (20 seconds doubling to four hours) however long its
   queue, and never delays another store. After a day an event is failed, and failed events
   are forgotten after 30 days.
-- **Outboxes** (History, Access, Codes) are served store by store, 100 rows a batch. A
+- **Outboxes** (Orders, Access, Codes) are served store by store, 100 rows a batch. A
   store whose sheet can't be written, or an order that can't be turned into rows, is
   retried later and delays only itself.
 - **Retention** (once a minute, in batches of 500): unpaid orders that expired or failed

@@ -3,7 +3,7 @@
 //! a merchant.
 use super::{
     Change, Download, Failure, File, Fut, Source,
-    sheet::{self, Cell, Tab},
+    sheet::{self, By, Cell, Input, Role, Tab},
 };
 use crate::media::valid_drive_id;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,8 @@ const DRIVE: &str = "https://www.googleapis.com/drive/v3/files";
 /// Drive files shared with it (to stream the media a sheet points at).
 const SCOPE: &str =
     "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.readonly";
+/// Most bytes of one answer: a page of a tab, whose cells hold whole posts.
+const ANSWER_MAX: usize = 32 * 1024 * 1024;
 /// Most tabs a source may have.
 const TABS: usize = 30;
 
@@ -115,7 +117,7 @@ impl Google {
             .map_err(|_| Failure::Unavailable)?;
         let status = response.status().as_u16();
         if (200..300).contains(&status) {
-            return crate::fetch::json(response)
+            return crate::fetch::json_up_to(response, ANSWER_MAX)
                 .await
                 .map_err(|_| Failure::Unavailable.into());
         }
@@ -349,6 +351,7 @@ fn cell(cell: &Cell) -> Value {
             "userEnteredValue": {"boolValue": b},
             "dataValidation": {"condition": {"type": "BOOLEAN"}}
         }),
+        Cell::Empty => json!({}),
     }
 }
 fn rows(rows: &[Vec<Cell>]) -> Value {
@@ -356,12 +359,29 @@ fn rows(rows: &[Vec<Cell>]) -> Value {
         .map(|r| json!({"values": r.iter().map(cell).collect::<Vec<_>>()}))
         .collect()
 }
-const FIELDS: &str = "userEnteredValue,userEnteredFormat(numberFormat,textFormat),dataValidation";
+/// What a write of `rows` touches: values, and only what else its cells say. A merchant's
+/// own formats stay where Stor writes plain text.
+fn fields(rows: &[Vec<Cell>]) -> String {
+    let any = |is: fn(&Cell) -> bool| rows.iter().flatten().any(is);
+    let mut fields = vec!["userEnteredValue"];
+    if any(|c| matches!(c, Cell::Date(_))) {
+        fields.push("userEnteredFormat.numberFormat");
+    }
+    if any(|c| matches!(c, Cell::Header(_))) {
+        fields.push("userEnteredFormat.textFormat");
+    }
+    if any(|c| matches!(c, Cell::Check(_))) {
+        fields.push("dataValidation");
+    }
+    fields.join(",")
+}
 
 fn requests(change: &Change) -> Vec<Value> {
     match change {
         Change::Add { tab, title } => vec![json!({"addSheet": {"properties": {
-            "sheetId": tab, "title": title, "gridProperties": {"frozenRowCount": 1}
+            "sheetId": tab, "title": title, "gridProperties": {
+                "rowCount": sheet::ROWS, "columnCount": sheet::COLUMNS, "frozenRowCount": 1
+            }
         }}})],
         Change::Rename { tab, title } => vec![json!({"updateSheetProperties": {
             "properties": {"sheetId": tab, "title": title, "gridProperties": {"frozenRowCount": 1}},
@@ -374,17 +394,13 @@ fn requests(change: &Change) -> Vec<Value> {
             rows: values,
         } => vec![json!({"updateCells": {
             "start": {"sheetId": tab, "rowIndex": row, "columnIndex": column},
-            "rows": rows(values), "fields": FIELDS
+            "rows": rows(values), "fields": fields(values)
         }})],
         Change::Append { tab, rows: values } => vec![json!({"appendCells": {
-            "sheetId": tab, "rows": rows(values), "fields": FIELDS
+            "sheetId": tab, "rows": rows(values), "fields": fields(values)
         }})],
-        Change::Stats {
-            tab,
-            history,
-            catalog,
-            access,
-        } => stats(*tab, history, catalog.as_deref(), access.as_deref()),
+        Change::Format { tab, role } => format(*tab, role),
+        Change::Stats { tab, orders } => stats(*tab, orders),
         Change::Mark { store } => vec![json!({"createDeveloperMetadata": {"developerMetadata": {
             "metadataKey": "stortop", "metadataValue": store,
             "location": {"spreadsheet": true}, "visibility": "PROJECT"
@@ -392,93 +408,259 @@ fn requests(change: &Change) -> Vec<Value> {
     }
 }
 
+/// A colour as Sheets takes it, from `0xRRGGBB`.
+fn colour(rgb: u32) -> Value {
+    let part = |shift: u32| f64::from((rgb >> shift) & 0xff) / 255.0;
+    json!({"rgbColor": {"red": part(16), "green": part(8), "blue": part(0)}})
+}
+/// Tabs the merchant fills in, tabs both write, and tabs Stor writes.
+const YOURS: u32 = 0x1a7f4b;
+const SHARED: u32 = 0xd99a00;
+const STORS: u32 = 0x8a8f98;
+
+/// The looks of a role's tab: who writes what is told by colour, each name explains itself
+/// when pointed at, and a cell that takes one of a few words offers them. Nothing here
+/// changes a value, and a protected cell only warns.
+fn format(tab: i64, role: &'static Role) -> Vec<Value> {
+    let settings = std::ptr::eq(role, &sheet::STORE) || std::ptr::eq(role, &sheet::PAYMENTS);
+    let shade = if std::ptr::eq(role, &sheet::ORDERS) {
+        STORS
+    } else if std::ptr::eq(role, &sheet::ACCESS) || std::ptr::eq(role, &sheet::TOKENS) {
+        SHARED
+    } else {
+        YOURS
+    };
+    // Rows Stor appends come with their own dates and checkboxes. Only a tab the merchant
+    // types into has its empty rows made ready.
+    let typed = shade == YOURS && !settings;
+    let below = |column: usize| {
+        json!({"sheetId": tab, "startRowIndex": 1,
+               "startColumnIndex": column, "endColumnIndex": column + 1})
+    };
+    let repeat = |range: Value, format: Value, fields: &str| {
+        json!({"repeatCell": {"range": range, "cell": {"userEnteredFormat": format},
+               "fields": fields}})
+    };
+    let width = |from: usize, to: usize, pixels: u32| {
+        json!({"updateDimensionProperties": {
+            "range": {"sheetId": tab, "dimension": "COLUMNS", "startIndex": from, "endIndex": to},
+            "properties": {"pixelSize": pixels}, "fields": "pixelSize"
+        }})
+    };
+    let warn = |range: Value, what: &str| {
+        json!({"addProtectedRange": {"protectedRange": {
+            "range": range, "warningOnly": true, "description": what
+        }}})
+    };
+    let mut out = vec![
+        json!({"updateSheetProperties": {
+            "properties": {"sheetId": tab, "tabColorStyle": colour(shade),
+                           "gridProperties": {"frozenRowCount": 1,
+                                              "frozenColumnCount": usize::from(typed)}},
+            "fields": "tabColorStyle,gridProperties.frozenRowCount,gridProperties.frozenColumnCount"
+        }}),
+        // The names explain themselves.
+        json!({"updateCells": {
+            "start": {"sheetId": tab, "rowIndex": 0, "columnIndex": 0},
+            "rows": [{"values": role.columns.iter().map(|c| json!({
+                "note": c.note,
+                "userEnteredFormat": {
+                    "textFormat": {"bold": true, "foregroundColorStyle": colour(0xffffff)},
+                    "backgroundColorStyle": colour(if c.by == By::Stor { STORS } else { YOURS }),
+                    "verticalAlignment": "MIDDLE"
+                }
+            })).collect::<Vec<_>>()}],
+            "fields": "note,userEnteredFormat(textFormat,backgroundColorStyle,verticalAlignment)"
+        }}),
+        warn(
+            json!({"sheetId": tab, "startRowIndex": 0, "endRowIndex": 1}),
+            "Stor finds the columns by these names",
+        ),
+    ];
+    for (at, column) in role.columns.iter().enumerate() {
+        out.push(width(at, at + 1, column.width));
+        let wrap = if settings { "WRAP" } else { "CLIP" };
+        let grey = column.by == By::Stor && !settings;
+        let mut looks = json!({"wrapStrategy": wrap, "verticalAlignment": "TOP"});
+        let mut fields = "userEnteredFormat(wrapStrategy,verticalAlignment".to_string();
+        if grey {
+            looks["backgroundColorStyle"] = colour(0xf1f3f4);
+            looks["textFormat"] = json!({"foregroundColorStyle": colour(0x5f6368)});
+            fields += ",backgroundColorStyle,textFormat.foregroundColorStyle";
+        }
+        // Text stays as typed: 007 is a SKU, and 1/2 is no date.
+        let number = match column.input {
+            Input::Text | Input::Suggest(_) if typed && column.by != By::Stor => {
+                Some(json!({"type": "TEXT"}))
+            }
+            Input::Date => Some(json!({"type": "DATE_TIME", "pattern": "yyyy-mm-dd hh:mm"})),
+            _ => None,
+        };
+        if let Some(number) = number {
+            looks["numberFormat"] = number;
+            fields += ",numberFormat";
+        }
+        out.push(repeat(below(at), looks, &(fields + ")")));
+        if grey && typed {
+            out.push(warn(below(at), "Stor writes this column"));
+        }
+        if !typed || column.by == By::Stor {
+            continue;
+        }
+        let list = |words: &[&str]| {
+            json!({"type": "ONE_OF_LIST", "values":
+                words.iter().map(|w| json!({"userEnteredValue": w})).collect::<Vec<_>>()})
+        };
+        let (condition, strict) = match column.input {
+            Input::Check => (json!({"type": "BOOLEAN"}), true),
+            Input::List(words) => (list(words), true),
+            Input::Suggest(words) => (list(words), false),
+            Input::Date => (json!({"type": "DATE_IS_VALID"}), false),
+            Input::Number => (
+                json!({"type": "NUMBER_GREATER_THAN_EQ", "values": [{"userEnteredValue": "0"}]}),
+                false,
+            ),
+            Input::Text | Input::Long => continue,
+        };
+        out.push(json!({"setDataValidation": {"range": below(at), "rule": {
+            "condition": condition, "strict": strict, "showCustomUi": true,
+            "inputMessage": column.note
+        }}}));
+    }
+    if typed {
+        // Long texts don't stretch their rows.
+        out.push(json!({"updateDimensionProperties": {
+            "range": {"sheetId": tab, "dimension": "ROWS", "startIndex": 1, "endIndex": sheet::ROWS},
+            "properties": {"pixelSize": 36}, "fields": "pixelSize"
+        }}));
+    }
+    // How it is going, at a glance.
+    let mut flag = |column: usize, condition: Value, back: u32, front: u32| {
+        out.push(json!({"addConditionalFormatRule": {"index": 0, "rule": {
+            "ranges": [below(column)],
+            "booleanRule": {"condition": condition, "format": {
+                "backgroundColorStyle": colour(back),
+                "textFormat": {"foregroundColorStyle": colour(front)}
+            }}
+        }}}));
+    };
+    let starts =
+        |word: &str| json!({"type": "TEXT_STARTS_WITH", "values": [{"userEnteredValue": word}]});
+    let status = if std::ptr::eq(role, &sheet::STORE) {
+        Some(role.place("Value"))
+    } else {
+        role.columns.iter().position(|c| c.name == "Status")
+    };
+    if let Some(at) = status {
+        for word in ["Fix", "Error"] {
+            flag(at, starts(word), 0xfce8e6, 0xb3261e);
+        }
+        for word in ["On sale", "Live ·"] {
+            flag(at, starts(word), 0xe6f4ea, 0x137333);
+        }
+        flag(
+            at,
+            json!({"type": "TEXT_EQ", "values": [{"userEnteredValue": "Live"}]}),
+            0xe6f4ea,
+            0x137333,
+        );
+        for word in ["manual review", "late payment", "stray payment"] {
+            flag(at, starts(word), 0xfef7e0, 0x8a5a00);
+        }
+    }
+    if let Some(at) = role.columns.iter().position(|c| c.name == "Left") {
+        let cell = sheet::letter(at);
+        let none = format!("=AND(ISNUMBER({cell}2),{cell}2=0)");
+        flag(
+            at,
+            json!({"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": none}]}),
+            0xfce8e6,
+            0xb3261e,
+        );
+    }
+    if std::ptr::eq(role, &sheet::STORE) {
+        // The guide to the other tabs, right of the settings.
+        let from = sheet::GUIDE_COLUMN;
+        out.push(width(from - 1, from, 40));
+        for (at, pixels) in [110, 110, 560].into_iter().enumerate() {
+            out.push(width(from + at, from + at + 1, pixels));
+        }
+        out.push(repeat(
+            json!({"sheetId": tab, "startRowIndex": 0,
+                   "startColumnIndex": from, "endColumnIndex": from + 3}),
+            json!({"wrapStrategy": "WRAP", "verticalAlignment": "TOP",
+                   "backgroundColorStyle": colour(0xf8f9fa)}),
+            "userEnteredFormat(wrapStrategy,verticalAlignment,backgroundColorStyle)",
+        ));
+    }
+    out
+}
+
 /// A tab title quoted for a formula: `'It''s'`.
 fn quoted(title: &str) -> String {
     format!("'{}'", title.replace('\'', "''"))
 }
 
-/// What is left of each Catalog product: its Stock less what is taken. A product sold
-/// for good takes the units History lists as delivered. One with a period (`Access`
-/// is `1 month`, say) takes a unit per key whose access hasn't ended, from the Access
-/// tab. Stor never writes the merchant's Stock cell; this table follows it, every sale
-/// and every change to Access. It reads the Catalog's SKU, Stock and Access by column
-/// (A, E and F, see [`sheet::CATALOG`]): the columns added after Access don't move them.
-fn stock_left(history: &str, catalog: &str, access: Option<&str>) -> String {
-    let (h, c) = (quoted(history), quoted(catalog));
-    let sold = format!("SUMIFS({h}!E2:E,{h}!C2:C,s,{h}!I2:I,\"delivered\")");
-    let taken = match access {
-        // `a` is the product's Access cell, `t` the Access tab.
-        Some(access) => {
-            let t = quoted(access);
-            format!(
-                "IF(OR(a=\"\",LOWER(a)=\"lifetime\"),{sold},\
-                 IFERROR(ROWS(UNIQUE(FILTER({t}!A2:A,{t}!B2:B=s,{t}!F2:F<>TRUE,\
-                 ({t}!E2:E=\"\")+({t}!E2:E>NOW())))),0))"
-            )
-        }
-        None => sold,
-    };
-    format!(
-        "=LET(sku,FILTER({c}!A2:A,{c}!A2:A<>\"\"),stock,FILTER({c}!E2:E,{c}!A2:A<>\"\"),\
-         access,FILTER({c}!F2:F,{c}!A2:A<>\"\"),\
-         taken,MAP(sku,access,LAMBDA(s,a,{taken})),\
-         VSTACK({{\"SKU\",\"Stock\",\"Taken\",\"Left\"}},HSTACK(sku,stock,taken,ARRAYFORMULA(stock-taken))))"
-    )
-}
-
-/// Four summaries of the History tab, as formulas (they follow every new sale), each
-/// with its chart beside the tables: sales per day, by token, by network, and the
-/// products sold most. With the Catalog tab's title, a fifth table: the stock left.
-fn stats(tab: i64, history: &str, catalog: Option<&str>, access: Option<&str>) -> Vec<Value> {
-    // Date to Transaction (A to J). The Answers column after them is for the merchant.
+/// Four summaries of the Orders tab, as formulas (they follow every new sale), each with
+/// its chart beside the tables: sales per day, by token, by network, and the products sold
+/// most. Every column is named by its own reference, which Sheets keeps right when columns
+/// are moved or added.
+fn stats(tab: i64, orders: &str) -> Vec<Value> {
     // An order left for review (Status `manual review`) is no sale yet (when it is paid a
     // row of its own says so), and a stray payment (Status `stray payment`) is none at all.
-    let source = format!("{}!A2:J", quoted(history));
+    let columns: Vec<String> = [
+        "Date", "Product", "Quantity", "Amount", "Token", "Network", "Status",
+    ]
+    .iter()
+    .map(|name| {
+        let at = sheet::letter(sheet::ORDERS.place(name));
+        format!("{}!{at}2:{at}", quoted(orders))
+    })
+    .collect();
+    let source = format!("HSTACK({})", columns.join(","));
     let query = |select: &str| Cell::Formula(format!("=QUERY({source},\"{select}\",0)"));
+    let sale = "Col7 <> 'manual review' and Col7 <> 'stray payment'";
     let tables = [
         (
             0,
             "Sales per day",
-            "select toDate(A), count(B) where A is not null and I <> 'manual review' and I <> 'stray payment' group by toDate(A) label toDate(A) 'Day', count(B) 'Sales'",
+            format!(
+                "select toDate(Col1), count(Col7) where Col1 is not null and {sale} group by toDate(Col1) label toDate(Col1) 'Day', count(Col7) 'Sales'"
+            ),
         ),
         (
             3,
             "Sales by token",
-            "select G, count(B), sum(F) where G is not null and I <> 'manual review' and I <> 'stray payment' group by G label G 'Token', count(B) 'Sales', sum(F) 'Amount'",
+            format!(
+                "select Col5, count(Col7), sum(Col4) where Col5 is not null and {sale} group by Col5 label Col5 'Token', count(Col7) 'Sales', sum(Col4) 'Amount'"
+            ),
         ),
         (
             7,
             "Sales by network",
-            "select H, count(B) where H is not null and I <> 'manual review' and I <> 'stray payment' group by H label H 'Network', count(B) 'Sales'",
+            format!(
+                "select Col6, count(Col7) where Col6 is not null and {sale} group by Col6 label Col6 'Network', count(Col7) 'Sales'"
+            ),
         ),
         (
             10,
             "Top products",
-            "select D, sum(E) where D is not null and I <> 'manual review' and I <> 'stray payment' group by D order by sum(E) desc limit 10 label D 'Product', sum(E) 'Sold'",
+            format!(
+                "select Col2, sum(Col3) where Col2 is not null and {sale} group by Col2 order by sum(Col3) desc limit 10 label Col2 'Product', sum(Col3) 'Sold'"
+            ),
         ),
     ];
-    let mut out = Vec::new();
+    let mut out = vec![json!({"updateSheetProperties": {
+        "properties": {"sheetId": tab, "tabColorStyle": colour(STORS)},
+        "fields": "tabColorStyle"
+    }})];
     for (column, title, select) in tables {
         out.extend(requests(&Change::Write {
             tab,
             row: 0,
             column,
-            rows: vec![vec![Cell::Header(title.into())], vec![query(select)]],
+            rows: vec![vec![Cell::Header(title.into())], vec![query(&select)]],
         }));
-    }
-    // The charts go right of the tables.
-    let mut charts_at = 13;
-    if let Some(catalog) = catalog {
-        out.extend(requests(&Change::Write {
-            tab,
-            row: 0,
-            column: 13,
-            rows: vec![
-                vec![Cell::Header("Stock left".into())],
-                vec![Cell::Formula(stock_left(history, catalog, access))],
-            ],
-        }));
-        charts_at = 18;
     }
     let range = |column: usize| {
         json!({"sources": [{
@@ -486,9 +668,10 @@ fn stats(tab: i64, history: &str, catalog: Option<&str>, access: Option<&str>) -
             "startColumnIndex": column, "endColumnIndex": column + 1
         }]})
     };
+    // The charts go right of the tables.
     let position = |index: usize| {
         json!({"overlayPosition": {
-            "anchorCell": {"sheetId": tab, "rowIndex": index * 18, "columnIndex": charts_at},
+            "anchorCell": {"sheetId": tab, "rowIndex": index * 18, "columnIndex": 13},
             "widthPixels": 520, "heightPixels": 320
         }})
     };
@@ -576,11 +759,17 @@ mod tests {
         let check = cell(&Cell::Check(false));
         assert_eq!(check["userEnteredValue"], json!({"boolValue": false}));
         assert_eq!(check["dataValidation"]["condition"]["type"], "BOOLEAN");
-        assert!(FIELDS.contains("dataValidation"));
+        // Plain text leaves the cell's format and lists as they are.
+        assert_eq!(fields(&[vec![sheet::text("x")]]), "userEnteredValue");
+        assert_eq!(
+            fields(&[vec![sheet::text("x"), Cell::Check(true)]]),
+            "userEnteredValue,dataValidation"
+        );
+        assert_eq!(cell(&Cell::Empty), json!({}));
     }
     #[test]
-    fn stats_quote_the_history_title_and_add_four_charts() {
-        let requests = stats(7, "Sales 'log'", None, None);
+    fn stats_quote_the_orders_title_and_add_four_charts() {
+        let requests = stats(7, "It's");
         let charts = requests
             .iter()
             .filter(|r| r.get("addChart").is_some())
@@ -589,49 +778,51 @@ mod tests {
         let text = serde_json::to_string(&requests).unwrap();
         // An order left for review and a stray payment are no sale in any of the four tables.
         assert_eq!(
-            text.matches("I <> 'manual review' and I <> 'stray payment'")
+            text.matches("Col7 <> 'manual review' and Col7 <> 'stray payment'")
                 .count(),
             4
         );
-        assert!(text.contains("'Sales ''log'''!A2:J"));
-        assert!(!text.contains("Stock left"));
+        // Columns by reference, in the order the queries number them.
+        assert_eq!(
+            text.matches(
+                "HSTACK('It''s'!A2:A,'It''s'!D2:D,'It''s'!E2:E,'It''s'!F2:F,'It''s'!G2:G,'It''s'!H2:H,'It''s'!I2:I)"
+            )
+            .count(),
+            4
+        );
     }
     #[test]
-    fn stats_list_the_stock_left_beside_the_sales_when_the_catalog_is_known() {
-        let requests = stats(7, "History", Some("Shop's catalog"), Some("Access"));
-        let text = serde_json::to_string(&requests).unwrap();
-        assert!(text.contains("Stock left"));
-        let formula = stock_left("History", "Shop's catalog", Some("Access"));
-        assert!(formula.starts_with("=LET(sku,FILTER('Shop''s catalog'!A2:A,"));
-        // Sold for good: the units delivered. With a period: the keys holding it, not
-        // revoked and not ended, from the Access tab.
-        assert!(
-            formula
-                .contains("SUMIFS('History'!E2:E,'History'!C2:C,s,'History'!I2:I,\"delivered\")")
-        );
-        assert!(formula.contains("access,FILTER('Shop''s catalog'!F2:F,"));
-        // The columns the formula names are those of the Catalog's header: the ones added
-        // after Access (From, Until, Ask, Images, Delivery) leave them where they were.
-        assert!(formula.contains("stock,FILTER('Shop''s catalog'!E2:E,"));
-        assert_eq!(
-            (sheet::CATALOG[0], sheet::CATALOG[4], sheet::CATALOG[5]),
-            ("SKU", "Stock", "Access")
-        );
-        assert!(
-            formula.contains("UNIQUE(FILTER('Access'!A2:A,'Access'!B2:B=s,'Access'!F2:F<>TRUE,")
-        );
-        assert!(formula.contains("'Access'!E2:E>NOW()"));
-        assert!(formula.ends_with("HSTACK(sku,stock,taken,ARRAYFORMULA(stock-taken))))"));
-        // Without an Access tab every product counts what History delivered.
-        assert!(!stock_left("History", "Catalog", None).contains("NOW()"));
-        // The charts move right of the fifth table.
-        let anchors: Vec<i64> = requests
-            .iter()
-            .filter_map(|r| {
-                r["addChart"]["chart"]["position"]["overlayPosition"]["anchorCell"]["columnIndex"]
-                    .as_i64()
-            })
-            .collect();
-        assert_eq!(anchors, vec![18; 4]);
+    fn a_formatted_tab_explains_its_columns_and_keeps_every_value() {
+        for role in [
+            &sheet::STORE,
+            &sheet::PRODUCTS,
+            &sheet::POSTS,
+            &sheet::PAYMENTS,
+            &sheet::ORDERS,
+            &sheet::ACCESS,
+            &sheet::TOKENS,
+        ] {
+            let requests = format(3, role);
+            let text = serde_json::to_string(&requests).unwrap();
+            assert!(!text.contains("userEnteredValue,") && !text.contains("\"formulaValue\""));
+            for column in role.columns {
+                assert!(!column.note.is_empty(), "{} {}", role.title, column.name);
+            }
+            // Nobody is locked out of their own sheet.
+            assert_eq!(
+                text.matches("addProtectedRange").count(),
+                text.matches("\"warningOnly\":true").count()
+            );
+        }
+        let products = serde_json::to_string(&format(3, &sheet::PRODUCTS)).unwrap();
+        assert!(products.contains("\"subscription\"") && products.contains("BOOLEAN"));
+        // Stor appends to Orders and Access: nothing is prepared in their empty rows.
+        for role in [&sheet::ORDERS, &sheet::ACCESS] {
+            assert!(
+                !serde_json::to_string(&format(3, role))
+                    .unwrap()
+                    .contains("setDataValidation")
+            );
+        }
     }
 }

@@ -15,7 +15,7 @@ async fn storefront_styles_are_host_isolated_and_keep_the_csp() {
     let css = ".product-card { border-radius: 4px; }";
     sqlx::query("UPDATE stores SET metadata_json=? WHERE id='a'")
         .bind(
-            json!({"title":"Styled store","description":"","website":null,"style":css}).to_string(),
+            json!({"title":"Styled store","description":"","website":null,"style":css,"theme":"auto","layout":"auto"}).to_string(),
         )
         .execute(&app.db)
         .await
@@ -70,7 +70,7 @@ async fn the_merchants_theme_locks_the_page_before_it_paints() {
     ] {
         sqlx::query("UPDATE stores SET metadata_json=? WHERE id='a'")
             .bind(
-                json!({"title":"Themed","description":"","website":null,"style":"","theme":theme})
+                json!({"title":"Themed","description":"","website":null,"style":"","theme":theme,"layout":"auto"})
                     .to_string(),
             )
             .execute(&app.db)
@@ -103,11 +103,6 @@ async fn the_merchants_theme_locks_the_page_before_it_paints() {
             }
         }
     }
-    // A store saved before themes existed reads as auto.
-    let old: stortop::commerce::catalog::Metadata =
-        serde_json::from_str(r#"{"title":"T","description":"","website":null,"style":""}"#)
-            .unwrap();
-    assert_eq!(old.theme, "auto");
     let mut metadata = stortop::commerce::catalog::Metadata::new("shop");
     metadata.theme = "sepia".into();
     assert!(stortop::commerce::catalog::validate_metadata(&metadata).is_err());
@@ -200,18 +195,24 @@ async fn product_pages_serve_the_storefront_with_the_same_csp_and_host_rules() {
             .unwrap();
         assert_eq!(body, index_body);
     }
-    // The library is the same page, on a store's host only.
-    let library = get(store, "/library").await;
-    assert_eq!(library.status(), StatusCode::OK);
-    assert_eq!(library.headers()["content-security-policy"], index_csp);
-    assert_eq!(
-        axum::body::to_bytes(library.into_body(), 1 << 20)
-            .await
-            .unwrap(),
-        index_body
-    );
-    for host in ["stor:8081", "unknown.stor.localhost:8081"] {
-        assert_eq!(get(host, "/library").await.status(), StatusCode::NOT_FOUND);
+    // So is every other page of a store, on its host only.
+    for uri in ["/shop", "/posts", "/post/how-i-ship"] {
+        let page = get(store, uri).await;
+        assert_eq!(page.status(), StatusCode::OK, "{uri}");
+        assert_eq!(page.headers()["content-security-policy"], index_csp);
+        assert_eq!(
+            axum::body::to_bytes(page.into_body(), 1 << 20)
+                .await
+                .unwrap(),
+            index_body
+        );
+        for host in ["stor:8081", "unknown.stor.localhost:8081"] {
+            assert_eq!(
+                get(host, uri).await.status(),
+                StatusCode::NOT_FOUND,
+                "{host}{uri}"
+            );
+        }
     }
     let too_long: &'static str = Box::leak(format!("/p/{}", "x".repeat(65)).into_boxed_str());
     for (host, uri) in [
@@ -220,6 +221,8 @@ async fn product_pages_serve_the_storefront_with_the_same_csp_and_host_rules() {
         (store, "/p/%3Cscript%3E"),
         (store, too_long),
         (store, "/p/"),
+        (store, "/post/bad%20id"),
+        (store, "/library"),
         ("stor:8081", "/p/guide"),
         ("unknown.stor.localhost:8081", "/p/guide"),
     ] {
@@ -235,12 +238,12 @@ async fn product_pages_serve_the_storefront_with_the_same_csp_and_host_rules() {
 }
 
 #[test]
-fn metadata_is_exactly_five_bounded_fields_titled_by_address() {
+fn metadata_is_exactly_six_bounded_fields_titled_by_address() {
     use stortop::commerce::catalog::{Metadata, validate_metadata};
     let mut metadata = Metadata::new("shop");
     assert_eq!(
         serde_json::to_value(&metadata).unwrap(),
-        json!({"title":"shop","description":"","website":null,"style":"","theme":"auto"})
+        json!({"title":"shop","description":"","website":null,"style":"","theme":"auto","layout":"auto"})
     );
     assert!(serde_json::from_str::<Metadata>(r#"{"title":"Store"}"#).is_err());
     metadata.style = "a".repeat(65536);
@@ -547,7 +550,7 @@ async fn expiry_with_a_confirmed_partial_payment_needs_review() {
     assert_eq!(status(&app, "b").await, "expired");
 }
 async fn expired_order_with_stock(app: &App, sold: i64) {
-    sqlx::query("INSERT INTO products(store_id,sku,title,description,payments_json,capacity,sold,delivery_ciphertext,source_revision) VALUES('a','sku','Title','','[]',1,?,'unused',1)")
+    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,sold,delivery_ciphertext,source_revision) VALUES('a','sku','goods','Title','','[]',1,?,'unused',1)")
         .bind(sold)
         .execute(&app.db)
         .await
@@ -650,7 +653,7 @@ async fn corrupt_catalog_and_cart_fail_closed_over_http() {
     use tower::ServiceExt;
     let app = fixture().await;
     let hash = stortop::crypto::hash("customer");
-    sqlx::query("INSERT INTO products(store_id,sku,title,description,payments_json,capacity,delivery_ciphertext,source_revision) VALUES('a','sku','Title','','corrupt',10,'unused',1)").execute(&app.db).await.unwrap();
+    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,delivery_ciphertext,source_revision) VALUES('a','sku','goods','Title','','corrupt',10,'unused',1)").execute(&app.db).await.unwrap();
     sqlx::query("INSERT INTO carts(store_id,customer_hash,sku,quantity) VALUES('a',?,'sku',1)")
         .bind(hash)
         .execute(&app.db)
@@ -782,7 +785,7 @@ async fn final_cart_put_sets_quantity_and_preserves_exact_amounts() {
     let app = fixture().await;
     // The catalog's readable decimal becomes the exact integer, with no float rounding.
     eth_with_decimals(&app, 15).await;
-    sqlx::query("INSERT INTO products(store_id,sku,title,description,payments_json,capacity,delivery_ciphertext,source_revision) VALUES('a','sku','Title','',?,100,'unused',1)")
+    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,delivery_ciphertext,source_revision) VALUES('a','sku','goods','Title','',?,100,'unused',1)")
         .bind(r#"[{"asset":"eip155:1/slip44:60","amount":"9.007199254740993"}]"#).execute(&app.db).await.unwrap();
     for (method, path, body, quantity) in [
         ("PUT", "/v1/cart/sku", r#"{"quantity":2}"#, 2),
@@ -842,7 +845,7 @@ async fn a_bag_without_a_shared_asset_is_kept_and_split_into_payments() {
             r#"[{"asset":"eip155:8453/slip44:60","amount":"0.7"}]"#,
         ),
     ] {
-        sqlx::query("INSERT INTO products(store_id,sku,title,description,payments_json,capacity,delivery_ciphertext,source_revision) VALUES('a',?,?,'',?,100,'unused',1)")
+        sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,delivery_ciphertext,source_revision) VALUES('a',?,'goods',?,'',?,100,'unused',1)")
             .bind(sku).bind(sku).bind(payments).execute(&app.db).await.unwrap();
     }
     let mut value = Value::Null;
@@ -895,7 +898,7 @@ async fn a_paid_group_leaves_the_rest_of_the_bag() {
     Arc::get_mut(&mut app).unwrap().config.payroof_origins = vec![origin.clone()];
     let customer = stortop::crypto::hash("customer");
     for sku in ["paid", "also-paid", "other"] {
-        sqlx::query("INSERT INTO products(store_id,sku,title,description,payments_json,capacity,delivery_ciphertext,source_revision) VALUES('a',?,?,'','[]',100,'unused',1)")
+        sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,delivery_ciphertext,source_revision) VALUES('a',?,'goods',?,'','[]',100,'unused',1)")
             .bind(sku).bind(sku).execute(&app.db).await.unwrap();
         sqlx::query("INSERT INTO carts(store_id,customer_hash,sku,quantity) VALUES('a',?,?,1)")
             .bind(&customer)
@@ -979,61 +982,49 @@ async fn sample_tables_download_as_csv_that_stor_recognises_as_its_tabs() {
     let layout = sheet::classify(&tabs).unwrap();
     assert_eq!(
         [
-            layout.catalog,
-            layout.tokens,
-            layout.branding,
+            layout.store,
+            layout.products,
+            layout.posts,
             layout.payments,
+            layout.orders,
             layout.access,
-            layout.content,
+            layout.tokens,
             layout.codes,
-            layout.history
         ],
-        [
-            Some(0),
-            Some(1),
-            Some(2),
-            Some(3),
-            Some(4),
-            Some(5),
-            Some(6),
-            Some(7)
-        ]
+        std::array::from_fn(Some)
     );
-    // Codes is offered as its header only: Stor never makes the tab itself.
-    assert!(sheet::codes(&tabs[6]).unwrap().is_empty());
-    assert_eq!(tabs[6].rows, [["Code", "SKU", "Order"]]);
-    assert_eq!(sheet::catalog(&tabs[0]).unwrap().len(), 33);
-    // Some samples ask the buyer something, and none has a window that would hide it.
-    let samples = sheet::catalog(&tabs[0]).unwrap();
-    assert!(samples.iter().any(|p| !p.questions.is_empty()));
+    // The tabs Stor keeps, and Codes, which it never makes itself, are their headers only.
+    assert!(sheet::access(&tabs[5]).unwrap().is_empty());
+    assert!(sheet::codes(&tabs[7]).unwrap().is_empty());
+    assert_eq!(tabs[7].rows, [["Code", "SKU", "Order"]]);
+    // One sample of every type, each right as it is, and none with a window to hide it.
+    let samples = sheet::products(&tabs[1]).unwrap();
+    assert!(samples.wrong.is_empty(), "{:?}", samples.wrong);
+    let kinds: std::collections::BTreeSet<String> = samples
+        .rows
+        .iter()
+        .map(|p| format!("{:?}", p.kind))
+        .collect();
+    assert_eq!(kinds.len(), 8, "{kinds:?}");
+    let questions = || samples.rows.iter().flat_map(|p| &p.questions);
+    assert!(questions().any(|q| q.required) && questions().any(|q| !q.required));
     assert!(
         samples
+            .rows
             .iter()
-            .any(|p| p.questions.iter().any(|q| !q.required))
+            .all(|p| p.shown && p.from.is_none() && p.until.is_none())
     );
-    assert!(
-        samples
-            .iter()
-            .all(|p| p.from.is_none() && p.until.is_none())
-    );
-    assert!(sheet::access(&tabs[4]).unwrap().is_empty());
-    // A note for everyone, and one for whoever holds a product with an access period.
-    let content = sheet::content(&tabs[5]).unwrap();
-    assert_eq!(content.len(), 2);
-    assert!(content[0].requires.is_empty());
-    let sku = &content[1].requires[0];
-    assert!(
-        sheet::catalog(&tabs[0])
-            .unwrap()
-            .iter()
-            .any(|p| &p.sku == sku && p.access.is_some_and(|a| a.is_period()))
-    );
+    // A post for everyone, and posts for whoever pays.
+    let posts = sheet::posts(&tabs[2]).unwrap();
+    assert!(posts.wrong.is_empty(), "{:?}", posts.wrong);
+    let free = |p: &sheet::PostRow| p.requires.is_empty() && p.prices.is_empty();
+    assert!(posts.rows.iter().any(free) && !posts.rows.iter().all(free));
     // Only what exists, and only on Stor's own host.
     for (host, uri) in [
         ("stor:8081", "/v1/templates/Stats.csv"),
-        ("stor:8081", "/v1/templates/Catalog"),
-        ("stor:8081", "/v1/templates/..%2FCatalog.csv"),
-        ("alpha.stor.localhost:8081", "/v1/templates/Catalog.csv"),
+        ("stor:8081", "/v1/templates/Products"),
+        ("stor:8081", "/v1/templates/..%2FProducts.csv"),
+        ("alpha.stor.localhost:8081", "/v1/templates/Products.csv"),
     ] {
         assert_eq!(
             get(host, uri.into()).await.status(),
@@ -1047,7 +1038,7 @@ async fn sample_tables_download_as_csv_that_stor_recognises_as_its_tabs() {
 async fn a_renewal_paid_after_its_slot_was_taken_is_left_for_the_merchant() {
     let app = fixture().await;
     let now = stortop::time::now();
-    sqlx::query("INSERT INTO products(store_id,sku,title,description,payments_json,capacity,delivery_ciphertext,source_revision,access) VALUES('a','slot','Slot','','[]',1,'unused',1,'1 month')")
+    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,delivery_ciphertext,source_revision,access) VALUES('a','slot','slot','Slot','','[]',1,'unused',1,'1 month')")
         .execute(&app.db)
         .await
         .unwrap();

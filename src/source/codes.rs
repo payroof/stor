@@ -8,7 +8,7 @@
 //! Stor: with it deleted, the products that had codes can't be sold.
 use super::{
     Change, Source,
-    sheet::{self, CodeRow, text},
+    sheet::{self, CodeRow, Tab, text},
 };
 use crate::{App, commerce::codes, stores::StoreId, time::now};
 use sqlx::Row;
@@ -52,18 +52,18 @@ pub async fn publish(
                 .bind(&store.0)
                 .bind(hash)
                 .bind(&row.sku)
-                .bind(row.row as i64)
+                .bind(row.at as i64)
                 .bind(codes::seal(app, store, hash, &row.code)?)
                 .bind(&row.order)
                 .execute(&mut *tx)
                 .await?;
             }
             Some((sku, order, at))
-                if *sku != row.sku || *order != row.order || *at != row.row as i64 =>
+                if *sku != row.sku || *order != row.order || *at != row.at as i64 =>
             {
                 sqlx::query("UPDATE codes SET sku=?,row=?,order_id=? WHERE store_id=? AND hash=?")
                     .bind(&row.sku)
-                    .bind(row.row as i64)
+                    .bind(row.at as i64)
                     .bind(&row.order)
                     .bind(&store.0)
                     .bind(hash)
@@ -187,12 +187,19 @@ async fn write(
     waiting: &[(Vec<u8>, String)],
 ) -> anyhow::Result<()> {
     let rows = super::whole(source, id, tab, sheet::CODES_ROWS).await?;
-    let at: HashMap<Vec<u8>, usize> = rows
-        .iter()
-        .enumerate()
-        .skip(1)
-        .filter_map(|(i, row)| {
-            let code = row.first()?.trim();
+    let table = Tab {
+        id: tab,
+        title: String::new(),
+        rows,
+    };
+    let columns = table.table(&sheet::CODES)?;
+    let order_column = columns
+        .column("Order")
+        .ok_or_else(|| anyhow::anyhow!("no Order column"))?;
+    let at: HashMap<Vec<u8>, usize> = columns
+        .filled()
+        .filter_map(|i| {
+            let code = columns.get(i, "Code");
             (!code.is_empty()).then(|| (codes::hash(app, store, code), i))
         })
         .collect();
@@ -200,11 +207,11 @@ async fn write(
         .iter()
         .filter_map(|(hash, order)| {
             let row = *at.get(hash)?;
-            let taken = rows[row].get(2).map_or("", |cell| cell.trim());
+            let taken = columns.get(row, "Order");
             (taken.is_empty() || taken == order).then(|| Change::Write {
                 tab,
                 row,
-                column: 2,
+                column: order_column,
                 rows: vec![vec![text(order)]],
             })
         })

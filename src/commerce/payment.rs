@@ -93,7 +93,7 @@ pub enum Applied {
 /// - The transfer must be to the address the order has on its chain.
 /// - One of the order's own token and network counts. Another token or network is a
 ///   stray: recorded apart, counting toward nothing. Once it confirms the seller is told,
-///   to refund it (a History row and an `order.stray_payment` event, queued by the
+///   to refund it (an Orders row and an `order.stray_payment` event, queued by the
 ///   database).
 /// - An `orphaned` transfer is taken back. One never heard of is nothing to take back.
 pub async fn apply(

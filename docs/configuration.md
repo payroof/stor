@@ -22,7 +22,8 @@ every key and its default.
 | `google_credentials` | Service-account key file. Merchants share sheets, and the Drive files their media come from, with its account. The Google Cloud project needs the **Google Sheets API and the Google Drive API** enabled: Stor asks for the scopes `https://www.googleapis.com/auth/spreadsheets` (edit sheets) and `https://www.googleapis.com/auth/drive.readonly` (read the files shared with it) |
 | `sync_seconds` | How often each sheet is read (30-3600, default 120) |
 | `deactivate_after_days` | A sheet unreadable this long ends its store (default 7) |
-| `content_link_seconds` | How long the media links of gated content last (60-86400, default 3600). Links to public catalog images last until the end of the next UTC day, whatever this says |
+| `content_link_seconds` | How long the media links of posts last (60-86400, default 3600). Links to product images last until the end of the next UTC day, whatever this says |
+| `devices_per_key` | In how many browsers one access key opens a store at a time (1-1000, default 5). One more signs out the browser that entered it first. App and site checks (`GET /v1/access`) are not counted |
 | `inclusion_grace_minutes` | A buyer has an hour to pay. A transfer is in time when its block's timestamp is no later than the end of that window plus this (0-60, default 5). When the webhook arrives never matters |
 | `seen_hold_hours` | How long after that deadline a payment made in time but not yet confirmed keeps the order's stock reserved, before the order is left to the merchant (1-720, default 24) |
 | `received_events_days` | How long a received webhook is remembered, to answer a repeat (30-365, default 30) |
@@ -35,7 +36,7 @@ every key and its default.
 
 | Variable | Purpose |
 |---|---|
-| `STORTOP_MASTER_KEY` | Encrypts payment keys, webhook secrets, delivery data and content, and (through keys derived from it for one purpose each) signs media links and library cursors |
+| `STORTOP_MASTER_KEY` | Encrypts payment keys, webhook secrets, delivery data and posts, and (through keys derived from it for one purpose each) signs media links and feed cursors |
 | `STORTOP_ALTCHA_KEY` | Signs proof-of-work challenges |
 | `RUST_LOG` | Log filter, e.g. `info` (JSON logs on stdout) |
 

@@ -164,7 +164,7 @@ pub async fn checkout(
         for _ in 0..copies {
             deliveries.push(secret.to_string());
         }
-        items.push(json!({"sku":line.sku,"title":line.title,"quantity":line.quantity,"access":line.access,"unit_amount":line.payments.iter().find(|p|p.asset==asset).map(|p|&p.amount)}));
+        items.push(json!({"sku":line.sku,"title":line.title,"kind":line.kind,"quantity":line.quantity,"access":line.access,"unit_amount":line.payments.iter().find(|p|p.asset==asset).map(|p|&p.amount)}));
     }
     let plaintext = Zeroizing::new(serde_json::to_string(&*deliveries)?);
     let sealed = crate::crypto::seal(
@@ -222,7 +222,8 @@ pub async fn checkout(
             let n = sqlx::query(
                 "UPDATE products SET reserved=reserved+?
                  WHERE store_id=? AND sku=? AND active=1
-                   AND (SELECT available FROM stock s WHERE s.store_id=products.store_id AND s.sku=products.sku)>=?",
+                   AND (SELECT s.available IS NULL OR s.available>=? FROM stock s
+                        WHERE s.store_id=products.store_id AND s.sku=products.sku)",
             )
             .bind(units)
             .bind(&store.0)
@@ -411,8 +412,55 @@ pub async fn abandon(
     );
     Ok(())
 }
-/// An order as its customer sees it. `origin` is the address the request came to, which
-/// the links to its products' media are made on.
+/// Orders the storefront lists, at most.
+const LISTED: i64 = 50;
+/// The customer's orders, newest first: those they placed, and those delivered to the key
+/// their bag names, so whoever moves to another device with their key finds what they
+/// bought.
+pub async fn list(app: &App, store: &StoreId, customer: &[u8]) -> Result<Vec<Value>> {
+    let rows = sqlx::query(
+        "SELECT id,status,created_at,expires_at,asset,expected_amount,items_json,connection_id
+         FROM orders WHERE store_id=?1 AND customer_hash=?2
+         UNION
+         SELECT id,status,created_at,expires_at,asset,expected_amount,items_json,connection_id
+         FROM orders WHERE store_id=?1 AND status='delivered' AND access_hash=
+            (SELECT access_hash FROM customers WHERE store_id=?1 AND id_hash=?2)
+         ORDER BY created_at DESC,id LIMIT ?3",
+    )
+    .bind(&store.0)
+    .bind(customer)
+    .bind(LISTED)
+    .fetch_all(&app.db)
+    .await?;
+    let mut shown: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for r in sqlx::query("SELECT id,view_json FROM connections WHERE store_id=?")
+        .bind(&store.0)
+        .fetch_all(&app.db)
+        .await?
+    {
+        let view: Value = serde_json::from_str(r.get("view_json"))?;
+        shown.insert(r.get("id"), crate::payroof::client::display_assets(&view));
+    }
+    rows.iter()
+        .map(|r| {
+            let asset: String = r.get("asset");
+            let display = shown
+                .get(r.get::<&str, _>("connection_id"))
+                .and_then(|assets| assets.iter().find(|a| a["id"] == asset.as_str()));
+            Ok(json!({
+                "id": r.get::<String,_>("id"), "status": r.get::<String,_>("status"),
+                "created_at": crate::time::rfc(r.get("created_at")),
+                "expires_at": crate::time::rfc(r.get("expires_at")),
+                "asset_display": display, "asset": asset,
+                "amount": r.get::<String,_>("expected_amount"),
+                "items": serde_json::from_str::<Value>(r.get("items_json"))?,
+            }))
+        })
+        .collect()
+}
+/// An order as its customer sees it, or once delivered, whoever's bag names the key it
+/// granted access to. `origin` is the address the request came to, which the links to its
+/// products' media are made on.
 pub async fn view(
     app: &App,
     store: &StoreId,
@@ -424,7 +472,9 @@ pub async fn view(
     let r = sqlx::query(
         "SELECT o.*,a.address FROM orders o LEFT JOIN order_addresses a
            ON a.store_id=o.store_id AND a.order_id=o.id AND a.chain=o.chain
-         WHERE o.store_id=? AND o.customer_hash=? AND o.id=?",
+         WHERE o.store_id=?1 AND o.id=?3 AND (o.customer_hash=?2
+           OR o.status='delivered' AND o.access_hash=
+              (SELECT access_hash FROM customers WHERE store_id=?1 AND id_hash=?2))",
     )
     .bind(&store.0)
     .bind(customer)
@@ -511,15 +561,20 @@ pub async fn view(
                 .and_then(|p| serde_json::from_str::<Vec<String>>(p.get("images_json")).ok())
                 .and_then(|images| {
                     links
-                        .public(&images)
+                        .images(&images)
                         .into_iter()
                         .find(|m| m["type"] == "image")
                 });
             item["image"] = image.unwrap_or(Value::Null);
         }
     }
-    // The buyer's answers, with the line they belong to.
-    let answers = super::ask::of_order(app, store, id).await?;
+    // The buyer's answers (a postal address, say), with the line they belong to: only for
+    // whoever gave them, since a key may be known to the app or site that checks it.
+    let answers = if r.get::<&[u8], _>("customer_hash") == customer {
+        super::ask::of_order(app, store, id).await?
+    } else {
+        Default::default()
+    };
     if let Some(items) = value["items"].as_array_mut() {
         for item in items {
             if let Some(answered) = item["sku"].as_str().and_then(|sku| answers.get(sku)) {

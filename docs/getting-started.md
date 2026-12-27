@@ -38,31 +38,34 @@ You can also create the store from the Wallet. It then fills in both values for 
 
 ## 4. Add your products
 
-Replace the samples in the **Catalog** tab. A first product needs only a SKU, a title, a price, a
-stock and what the buyer receives:
+Replace the samples in the **Products** tab. White columns are yours, grey ones are Stor's. A first
+product needs only a SKU, a title, a price and what the buyer receives, with **Show** ticked:
 
-| SKU | Title | Price | Stock | Delivery |
-|---|---|---|---|---|
-| `guide` | Field guide (PDF) | `12 USD` | `100` | The link or text shown after payment |
+| SKU | Show | Title | Type | Price | Delivery |
+|---|---|---|---|---|---|
+| `guide` | ☑ | Field guide (PDF) | `download` | `12 USD` | The link or text shown after payment |
 
 `12 USD` accepts every token of the Tokens tab at its dollar rate. `12 USDC` asks for exactly that token.
 
+If you write, draw or record, use the **Posts** tab too: each row is a post, free, for subscribers or
+sold by itself. Otherwise delete it.
+
 ## 5. Check the status
 
-Stor reads the sheet every two minutes and writes the result into `STATUS` on the Payments tab:
+Stor reads the sheet every two minutes and writes the result into `STATUS` on the Store tab:
 
-- `Live · 12 products`: everything is online.
-- `Error: Catalog row 7: Stock must be a whole number`: fix that row. Until then, the last good
-  version stays online.
+- `Live · 12 products · 4 posts`: everything is online.
+- `Error: Products row 7: …`: fix that row. Its own Status cell says the same. Until then, the last
+  good version stays online.
 
 ## 6. Make a test purchase
 
 Buy something cheap in your own store. The money goes to your own wallet, and a paid order appears in
-the **History** tab.
+the **Orders** tab.
 
 ## Next
 
-- [Every tab and column](google-sheets.md), with questions, sale windows, codes and media
-- [Licenses, subscriptions and ad slots](access.md)
+- [Every tab and column](google-sheets.md), with posts, questions, sale windows, codes and media
+- [Licenses, subscriptions, ad slots and the buyer's key](access.md)
 - [Tell your own systems about orders](events.md)
 - [Run your own server](configuration.md)

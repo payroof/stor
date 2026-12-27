@@ -1,91 +1,218 @@
 ---
 title: The sheet
-description: 'Every tab and column of a Stor sheet: catalog, prices, codes, content, tokens, payments, access and history.'
+description: 'Every tab and column of a Stor sheet: products, posts, prices, codes, tokens, payments, orders and access.'
 ---
 
 # The sheet
 
-A store is one Google Sheet. Stor finds each tab by what is in it, never by its
-name, and adds the ones a sheet lacks when the store is created.
+A store is one Google Sheet, and the sheet is its only admin panel. Stor finds each tab by
+its header row, never by its name, and adds the ones a sheet lacks when the store is created.
+Columns are found by name too: move them, or add your own.
 
-| Tab | Who edits it | Content |
+| Tab | Who writes | What it is for |
 |---|---|---|
-| Catalog | Merchant | Header `SKU · Title · Description · Price · Stock · Access · From · Until · Ask · Images · Delivery`, one product per row |
-| Tokens | Merchant | Header `Token · Network · Asset · CoinGecko · USD rate · Rate time`, one row per token and network |
-| Branding | Merchant | Header `Setting · Value`, rows `Title`, `Description`, `Website`, `Style`. A third column is free notes |
-| Payments | Wallet, then merchant | Header `Setting · Value`, rows `URL`, `KEY`, `STATUS` (which Stor writes) and, optionally, `EVENTS` and `EVENTS SECRET` |
-| Access | Stor, then merchant | Header `Key · SKU · Product · From · Until · Revoked · Order`: who holds access. See [Access](access.md) |
-| Content | Merchant | Header `Date · Requires · Title · Text · Media`, one item per row: what holding something unlocks |
-| Codes | Merchant, then Stor | Optional. Header `Code · SKU · Order`, one code per row: a pool delivered one to each unit sold. See [Codes](#codes) |
-| History | Stor | One row per product line of each paid order |
-| Stats | Formulas | Sales per day, by token, by network, top products (each with a chart), and the stock left per product |
+| **Store** | You | The store's name, look and front page, a guide to the tabs, and `STATUS`: how it is doing |
+| **Products** | You | What you sell, one row each |
+| **Posts** | You | Your feed: free posts, posts for subscribers, posts sold one by one |
+| **Payments** | You (or Payroof Wallet) | Where the money goes, and who is told of sales |
+| **Codes** | You, then Stor | Optional, never added: a pool of codes, one for each unit sold. See [Codes](#codes) |
+| **Orders** | Stor | One row per product line of each paid order |
+| **Access** | Stor, then you | Who holds what. See [Access](access.md) |
+| **Stats** | Stor | Charts of the Orders |
+| **Tokens** | Stor, then you | The tokens you accept and their dollar rates |
+
+**White columns are yours, grey ones are Stor's.** Stor writes only into its own columns, into
+an empty post `ID` and into a code's `Order`. Every column header has a note that says what goes in it. Lists
+(Type, Layout) and checkboxes (Show, Revoked) are set up for you.
+
+**Mistakes stay where they are.** The `Status` of each product and post says what became of
+that row: `On sale`, `Sold out`, `Live`, `Scheduled for …`, `Draft`, or `Fix: …` with what to
+change. `STATUS` in the Store tab sums it up: `Live · 12 products · 40 posts`, or the first
+thing to fix (`Error: Products row 7: Stock must be a whole number, or empty when there is no
+limit (and 2 more)`). A tab with a mistake keeps its last good version online, and the
+other tabs go on publishing.
 
 To make the tabs yourself instead, download them from the creation page ("Make the tabs
 yourself", or `GET /v1/templates/{Tab}.csv`) and import each in Google Sheets: File →
-Import → Upload → Insert new sheet. Each file is what Stor would add: Catalog with its
-sample products, Tokens with its header only (Stor lists the payment server's tokens
-in it), Branding, Payments with an empty URL and KEY, Access with its header, Content
-with its two sample rows, and History's header. Codes is offered too, with its header
-only, though Stor never adds it itself: it is optional. Stats is
-not offered: Stor adds it, with its charts, when it adds History.
+Import → Upload → Insert new sheet.
 
-## Branding
+## For AI agents
 
-Rows are `Title`, `Description`, `Website` (an HTTPS link) and `Style`. Stor writes
-`auto` into `Style` with a note.
+The sheet is plain enough to be edited by a program or an AI agent through the Google Sheets
+API. Give it these rules:
 
-**Style** sets the look of the storefront, starting with its theme:
+- Read a tab's first row and find columns by name. Header cells carry notes that explain them.
+- Write only to the columns marked **You** below. Never to `Sold`, `Left`, `Status`, `STATUS`.
+- One product or post is one row. Add rows at the end or anywhere; order matters only in Products.
+- Dates are `2026-12-31` or `2026-12-31 18:00`, in UTC. Checkboxes are `TRUE` and `FALSE`.
+- Several values in a cell go on lines of their own.
+- After the next sync (two minutes by default), read the row's `Status`. If it starts with
+  `Fix:`, change what it says.
+
+## Store
+
+| Setting | |
+|---|---|
+| **STATUS** | Stor's report after each sync |
+| **Title** | Required |
+| **Description** | Shown under the name |
+| **Website** | Optional `https://` link |
+| **Layout** | The front page, see below |
+| **Style** | The theme, then optional CSS |
+
+**Layout** decides what visitors see first:
+
+| Value | Front page | Fits |
+|---|---|---|
+| `auto` | Picks one of the below from what you have | Most stores |
+| `shop` | A grid of products, with a filter by type | Goods, downloads, tickets, a mix |
+| `plans` | A few products side by side with all they include | Software, one service with plans |
+| `feed` | Your posts, with subscriptions and donations beside them | A blog, a studio, a newsletter |
+
+`auto` is `feed` when there are posts and everything you sell is a subscription or a donation,
+`plans` when you sell one to four subscriptions or licenses and nothing else, and `shop`
+otherwise. A store that has both posts and products always has a tab for each.
+
+**Style** starts with a theme:
 
 | Value | Result |
 |---|---|
 | `auto` | The default. Light or dark follows each visitor's system, and a switch in the header lets them choose |
-| `light` | Always light. The switch is hidden |
-| `dark` | Always dark. The switch is hidden |
+| `light` or `dark` | Always that one. The switch is hidden |
 
 CSS may follow the theme word, for example `dark .store { --store-accent: #c2410c }`.
-A cell that holds only CSS keeps working and counts as `auto`. The theme is applied
-before the page paints, so there is no flash. Colours, classes and per-theme rules are
-listed under Store theme and CSS in [http-api.md](http-api.md).
+Colours, classes and per-theme rules are listed under Store theme and CSS in
+[http-api.md](http-api.md).
 
-## Catalog
+## Products
 
-- **SKU**: up to 64 letters, digits, `-` `.` `_` `~`. Unique, at most 1000 products. It names the product's page, `/p/<SKU>`.
-- **Price**: an amount and a unit, one per line (or separated by commas).
-  - `25 USD`: worth $25 in every token of the Tokens tab that has a USD rate, rounded
-    up to six significant digits (`0.00623053 ETH`).
-  - `25 USDC`: exactly 25 of every Tokens row named `USDC`, one per network. A token
-    priced this way keeps this price even when the product also has a dollar price.
-  The storefront shows the first price as written (`$25`). The product page lists each
-  token and the network to send it on.
-- **Stock**: how many can be sold in total. Stor never changes this cell: paid and
-  reserved units count against it, so the number stays as you typed it after a sale.
-  Add to it to restock. The storefront shows what is left, and so does the Stats tab's
-  *Stock left* table (Stock − units delivered, or − keys holding it for a product with a
-  period, per SKU).
-- **Access**: what buying it grants the buyer's key: empty (nothing), `lifetime`, or a
-  period like `1 month`, `30 days`, `1 year`. With a period, Stock is how many keys may
-  hold it at once (`1` for an ad slot), and the quantity counts periods. See
-  [Access](access.md).
-- **From**, **Until**: the product's sale window. Optional dates, read as UTC like the
-  Access tab's (`2026-12-24`, `2026-12-24 18:00`, or a date cell). Until must be after
-  From. Before **From** the product is listed with when it goes on sale ("On sale from
-  2026-12-24") and can't be added to a bag or checked out. From **Until** on it is not
-  listed and can't be bought. An order made inside the window and paid later still
-  completes. A renewal obeys the window like any other purchase.
-- **Ask**: what the buyer is asked before the product goes in their bag, one question
-  per line, at most 5, each at most 100 characters. A line ending in ` (optional)` may
-  be left unanswered, and is shown without that mark. The storefront asks on the
-  product's page. Answers are plain text, at most 1000 characters each, kept sealed with
-  the bag line and then with the order, and shown to the buyer in their order. They are
-  added to the product's row in [History](#history-and-stats) as `Question: answer`
-  lines. A required question without an answer is `409 answers_required`, at the bag
-  and at checkout. Changing a product's questions voids the answers already given to it.
-- **Images**: up to five [media references](#media-references): Google Drive files or
-  HTTPS links, separated by spaces, commas or new lines. Drive files and links to
-  images, video and audio are shown on the product's page, and the first image on its card.
-- **Delivery**: shown to the buyer once the payment confirms (a code, a link,
-  instructions). Stor keeps it encrypted. For a product with [codes](#codes), it is shown
-  beside each code.
+Products are listed in the order of the rows.
+
+| Column | Who | |
+|---|---|---|
+| **SKU** | You | Up to 64 letters, digits, `-` `.` `_` `~`. Unique. It is the address of its page, `/p/<SKU>` |
+| **Show** | You | Ticked: in the store. Unticked: hidden, and not checked for mistakes |
+| **Title** | You | What buyers read |
+| **Type** | You | What you sell, see below |
+| **Price** | You | An amount and a unit, one price per line |
+| **Duration** | You | How long the buyer's access lasts: `1 month`, `30 days`, `1 year` or `lifetime`. Empty: it gives no access, only the Delivery. See [Access](access.md) |
+| **Stock** | You | How many you sell in all. Add to it to restock. Empty: no limit |
+| **Seats** | You | Only with a Duration that ends: how many buyers may hold it at the same time. Empty: no limit |
+| **Sold** | Stor | Units sold, or with a Duration that ends, the buyers who hold it now |
+| **Left** | Stor | How many can be bought now: less what is in checkout, and no more than the free [codes](#codes). Empty: no limit |
+| **Status** | Stor | Whether it is on sale, or what to fix |
+| **Description** | You | [Markdown](#writing), for the product's page |
+| **Images** | You | Up to 5 [files or links](#media-references), the first is the cover |
+| **Delivery** | You | What the buyer gets once the payment confirms: a link, instructions. Kept encrypted. Shown as plain text with clickable links |
+| **Ask** | You | Questions for the buyer |
+| **From**, **Until** | You | The sale window |
+
+At most 1000 rows.
+
+**Type** decides how the store speaks of the product (its button, what "left" means, its icon)
+and nothing about how it is paid:
+
+| Type | For | The button |
+|---|---|---|
+| `goods` | Anything counted in units | Add to bag |
+| `download` | A file to keep | Get the download |
+| `license` | Software: a code, or access an app checks | Get the license |
+| `subscription` | A membership or a plan. Needs a Duration that ends | Subscribe, then Renew |
+| `service` | Work done for the buyer | Book |
+| `ticket` | Entry to an event | Get tickets |
+| `slot` | A place one or a few hold at a time, such as an ad. Needs a Duration that ends, and Seats | Book the slot |
+| `donation` | A gift with nothing owed | Donate |
+
+Left empty, it is `subscription` when Duration ends, `license` when it is `lifetime`, else `goods`.
+
+**Price**
+- `25 USD`: worth $25 in every token of the Tokens tab that has a USD rate, rounded up to six
+  significant digits (`0.00623053 ETH`).
+- `25 USDC`: exactly 25 of every Tokens row named `USDC`, one per network. A token priced
+  this way keeps this price even when the product also has a dollar price.
+
+The storefront shows the first price as written (`$25`). The product page lists each token and
+the network to send it on.
+
+**Ask**: one question per line, at most 5, each at most 100 characters. A line ending in
+` (optional)` may be left unanswered. Answers are plain text, at most 1000 characters each,
+kept sealed with the order, shown to the buyer and added to the [Orders](#orders-and-stats) row.
+Changing the questions voids the answers in open bags.
+
+**From** and **Until**: before From the product is listed with when it goes on sale and can't be
+bought. From Until on it is not listed. An order made inside the window and paid later still
+completes. A renewal obeys the window like any other purchase.
+
+## Posts
+
+A post is any mix of text, images, video, audio and files, from one line to a long article. The
+newest is first. Each has its own page, `/post/<ID>`.
+
+| Column | Who | |
+|---|---|---|
+| **ID** | You or Stor | The post's address. Leave it empty and Stor makes one from the title. Don't change it once published |
+| **Publish** | You | When it appears (UTC). A later date schedules it. Empty: a draft nobody sees |
+| **Title** | You | Optional, at most 200 characters. Required with a Price |
+| **Access** | You | Who may read it, see below |
+| **Price** | You | Buys this one post for good |
+| **Teaser** | You | Shown to everyone above a locked post. At most 2,000 characters |
+| **Body** | You | [Markdown](#writing), up to 45,000 characters |
+| **Media** | You | Up to 30 [files or links](#media-references), each on its own line |
+| **Layout** | You | How several images are shown |
+| **Status** | Stor | Whether it is live, or what to fix |
+
+A post needs a Title, a Body or Media. At most 1000 rows.
+
+**Free, for subscribers, sold one by one, or both:**
+
+| Access | Price | Who reads it |
+|---|---|---|
+| empty or `free` | | Everyone |
+| `members` | | Whoever holds any subscription |
+| `pro, course` | | Whoever holds one of these SKUs |
+| | `3 USD` | Whoever buys the post |
+| `members` | `3 USD` | Subscribers, and whoever buys the post |
+
+Access also takes the ID of a paid order (`ord_…`), for a post meant for one buyer. A locked
+post shows its title, teaser, what is inside ("3 images · 4 min read") and a button for each
+thing that opens it. Its body and media are kept sealed and never sent to who can't read them.
+
+**Layout**, for several images in a row:
+
+| Value | |
+|---|---|
+| `auto` | Tiles |
+| `grid` | Equal tiles. The feed shows six and says how many more there are |
+| `slider` | One at a time, swiped |
+| `masonry` | Columns, each image whole |
+| `stack` | One under another |
+
+Any image opens full screen. Files other than images keep their place in the list: a player for
+video and audio, a card for a PDF or a link.
+
+## Writing
+
+`Body`, `Teaser` and a product's `Description` are Markdown:
+
+| Write | For |
+|---|---|
+| `# Heading`, `## Heading` | Headings |
+| `**bold**`, `*italic*`, `~~struck~~`, `` `code` `` | Emphasis |
+| `- item`, `1. item`, `- [x] done` | Lists, nested by indenting |
+| `> quote` | A quote |
+| `[text](https://…)`, `[Buy](/p/pro)` | Links, also to your own products and posts |
+| `![](2)` | The 2nd file of *Media*, here in the text |
+| `![](1) ![](2) ![](3)` on a line of their own | Several, as the post's Layout says |
+| `![what it shows](https://…)` | An image from a link |
+| Three backticks around lines | A block of code |
+| `\| a \| b \|` and `\| --- \| --- \|` under it | A table |
+| `---` | A line across |
+
+A line break in the cell is a line break in the text (Ctrl+Enter, or ⌘+Enter, in a cell). Files
+the text doesn't place are shown below it. These HTML tags work as well, without attributes:
+`<b> <i> <u> <s> <mark> <small> <sub> <sup> <kbd> <br>` and
+`<details><summary>Title</summary> … </details>` for text that opens on a click. Any other
+HTML is shown as the characters it is.
 
 ## Codes
 
@@ -97,14 +224,14 @@ never adds it to a new sheet (download `Codes.csv` or type the header
 | Column | |
 |---|---|
 | **Code** | What one buyer receives, up to 500 characters. Unique in the tab. |
-| **SKU** | The product it belongs to: one of the Catalog's. |
+| **SKU** | The product it belongs to: one of the Products tab's. |
 | **Order** | Empty for a free code. Stor writes the order's ID here when the code is delivered. |
 
 Add rows as you get codes. A product with any code in the tab (used or free) delivers
 **one code per unit sold**, and its Delivery text, if it has one, is shown beside it.
-A product with an access period is one delivery per purchase, however many periods it
+A product with a Duration that ends is one delivery per purchase, however many periods it
 covers, so a renewal takes one code too. What can be bought is the smaller of what
-Stock allows and the **free codes** (those with an empty Order), less the ones held
+Stock or Seats allows and the **free codes** (those with an empty Order), less the ones held
 for orders in checkout and the ones Stor assigned that the tab doesn't show yet. Codes
 are reserved at checkout, as stock is, and handed out in the order of the rows when the
 payment confirms, so a paid order finds them. If rows were deleted (or their Order filled
@@ -120,41 +247,13 @@ writing the cell, a matter of milliseconds.
 
 Stor reads the tab at every sync, up to 50,000 rows (a header and 50,000 codes, read on in
 pages like Access), and keeps the codes sealed, found by a keyed hash. A mistake is on
-the STATUS line, naming the row (`Error: Codes row 7: nope is not a SKU in the Catalog`,
+the Store tab's STATUS line, naming the row (`Error: Codes row 7: nope is not a SKU in Products`,
 `… this code is already in row 3`, `… Code is longer than 500 characters`, or more than
 50,000 rows), and the last good pool stays. Delete the rows of codes already delivered
 to stay under the limit: the orders keep their codes. **A deleted tab** is not made again:
 the products that had codes can't be sold, because a buyer never gets one without, and
 STATUS says so (`Error: no Codes tab, so the 2 products with codes can't be sold`) until
-the header row is back. The Stats tab's *Stock left* follows Stock only.
-
-## Content
-
-What holding something unlocks: notes, downloads, videos, a members' area. One row per
-item, shown in the store's **Library** (`/library`) and through `GET /v1/library` to
-apps and sites. See [Access](access.md) and [HTTP API](http-api.md).
-
-| Column | |
-|---|---|
-| **Date** | When the row appears (UTC, like Access dates). Empty: already. A later date schedules it. Rows without a date come last. |
-| **Requires** | Who sees it. Empty: everyone (announcements, free samples). Otherwise SKUs and/or order IDs (`ord_…`), up to 20, separated by spaces, commas or new lines. A viewer sees the row when they **hold access** to one of the SKUs right now (as `GET /v1/access` finds it, including a grant Stor appended and hasn't read back), or **own one of the orders** once it is paid (delivered). |
-| **Title** | Up to 200 characters. |
-| **Text** | Up to 20,000 characters. Line breaks are kept, `https://` links are clickable. Never HTML. |
-| **Media** | Up to 10 [media references](#media-references). |
-
-A row needs a Title, Text or Media. A SKU must be one of the Catalog's. An order ID is
-taken as it is. At most 1000 rows. The library never shows a row's Requires: it may hold
-other buyers' orders.
-
-Stor reads the tab at every sync and replaces what it holds when the whole tab is good.
-A mistake is on the STATUS line (`Error: Content row 4: …`) and the last good reading
-stays; a Catalog that is wrong is reported first. A row's ID, which apps use to tell
-what they have seen, is made from its content: it stays when rows move, and changes
-when the row is edited. A new store's Content tab has two sample rows: a note for
-everyone and, if the Catalog has a product with an access period, one for its holders.
-Replacing the sample products? Edit or delete the sample rows too: a row that
-requires a SKU the Catalog lacks is an error. Stor never makes the tab again once it is deleted: with no Content tab the store has no
-content.
+the header row is back. The product's *Left* column counts the free codes.
 
 ## Media references
 
@@ -172,10 +271,10 @@ through short-lived links of its own, so **share the file with Stor's account**:
 Drive, Share → add `share_with` from `GET /v1/info` as **Viewer**. Sharing a folder
 shares every file in it, including those added later. The file must be an image, a
 video, an audio file or a PDF (not a Google Doc, Sheet or Slide: export it first). A
-file Stor can't see is on the STATUS line, naming the row (`Error: Content row 4: Drive
-file … is not shared with Stor`). Stor learns a file's type and name the first time a
-row names it, and serves it only while a row still does. Public catalog images use
-links valid until the end of the next UTC day; the library's last
+file Stor can't see is named in the row's Status (`Fix: Drive file … is not shared with
+Stor`). Stor learns a file's type and name the first time a
+row names it, and serves it only while a row still does. Product images use
+links valid until the end of the next UTC day; those of posts last
 [`content_link_seconds`](configuration.md).
 
 ## Tokens
@@ -196,7 +295,7 @@ tokens. Delete a row to stop accepting that token.
   Google fetches again only while the sheet is open, or when the fetching cell is
   written, so Stor rewrites that cell once a rate is 45 minutes old (at most every 45
   minutes per store) and converts dollar prices only with rates under two hours old.
-  Older ones are named on the STATUS line. Google asks once per sheet to **Allow access**
+  Older ones are named on the Store tab's STATUS line. Google asks once per sheet to **Allow access**
   to external data before the formula can fetch (the warning reads "Some formulas are
   trying to send and receive data from external parties". The creation page says so
   too). Until an editor clicks it, those rates stay empty and STATUS names the tokens
@@ -208,60 +307,53 @@ tokens. Delete a row to stop accepting that token.
 ## Payments
 
 `URL` is the origin of the payment server, such as `https://api.example.com`. `KEY` is a key of
-your project there that can only create payment addresses and register webhooks. Payroof Wallet fills both in when it creates the store. For a store
-made on Stor's page (or from another device), Payroof Wallet → Project → Stores →
-**Connect store** issues the key and shows both, to paste into the Value column. Anyone who
-can read the sheet can read the key: it creates addresses and payment notifications for
-the project, and cannot move funds. A new URL or KEY takes effect at the next sync.
+your project there that can only create payment addresses and register webhooks. Payroof Wallet
+fills both in when it creates the store. For a store made on Stor's page (or from another
+device), Payroof Wallet → Project → Stores → **Connect store** issues the key and shows both, to
+paste into the Value column. Anyone who can read the sheet can read the key: it creates
+addresses and payment notifications for the project, and cannot move funds. A new URL or KEY
+takes effect at the next sync.
 
-`STATUS` is Stor's report after each sync: `Live · 12 products`, or the first thing
-to fix (`Error: Catalog row 7: Stock must be a whole number`). While something is
-wrong, the last good catalog stays live. When the payment server takes no new orders,
-the line ends with why (`Live · 12 products · not taking new orders: the payment server is
-low on disk space`), until it takes one again or an hour has passed since it last refused.
+When the payment server takes no new orders, the Store tab's `STATUS` ends with why (`Live · 12
+products · not taking new orders: the payment server is low on disk space`), until it takes one
+again or an hour has passed since it last refused.
 
 `EVENTS` and `EVENTS SECRET` are optional. Put an HTTPS address of yours in `EVENTS` and
 Stor writes a new secret into `EVENTS SECRET` (`whsec_…`, from 32 random bytes); from then
 on it sends your address a signed request when an order is paid, paid late or needs your
-review. Clear `EVENTS` to stop, and `EVENTS SECRET` to get a new secret. A mistake names its
-row on the `STATUS` line (`Error: Payments row 5: EVENTS must use port 443`) and the last
-good settings stay. See [Events](events.md).
+review. Clear `EVENTS` to stop, and `EVENTS SECRET` to get a new secret. See [Events](events.md).
 
 ## Access
 
-One row per grant: Stor appends one for each paid product line that grants access, and
-you tick **Revoked**, change **From**/**Until**, delete rows or add your own. Stor reads
-the whole tab every sync (up to 50,000 rows) and answers access checks from it. A
-deleted Access tab is written again with every grant Stor knew. Dates are UTC. The
-full model is in [Access](access.md).
+`Key · SKU · Product · From · Until · Revoked · Order`, one row per grant: Stor appends one for
+each paid line that grants access, and you tick **Revoked**, change **From** or **Until**, delete
+rows or add your own. Stor reads the whole tab every sync (up to 50,000 rows). A deleted Access
+tab is written again with every grant Stor knew. The full model is in [Access](access.md).
 
-## History and Stats
+## Orders and Stats
 
 Stor appends a row when an order is paid or needs you: `Date · Order · SKU · Product · Quantity ·
-Amount · Token · Network · Status · Transaction · Answers`. Status is `delivered`, `late
-payment` (paid, with nothing left to deliver), `manual review` (the order needs you: its
-money confirmed but not the whole amount in time, or a timely payment is still unconfirmed
-`seen_hold_hours` after the deadline) or `stray payment` (one row for
-each transfer in another token or network than the order asked for: its Amount, Token and
-Network are what arrived, its Transaction is the one to refund, and the product columns are
-empty). An order that is reviewed and later paid has a row for each, and a stray payment does
-not stop the order from being paid; the Stats tab leaves out `manual review` and `stray payment` rows.
-Answers holds the buyer's
-answers to the product's `Ask` questions, as `Question: answer` lines, and is empty for
-a product that asks nothing. It never edits or removes rows. A
-deleted History tab is created again (empty). Values are written as data, never as
-formulas.
+Amount · Token · Network · Status · Transaction · Answers`.
 
-The Stats tab is formulas over History's first ten columns (`QUERY`) with a chart beside each table, so it
-follows every new sale without Stor touching it. Its *Stock left* table lists each
-Catalog SKU with its Stock, what is taken (the units History shows as delivered, or for a
-product with a period the keys in Access whose access hasn't ended), and what is left. It is a separate tab so History
-stays a plain table to sort, filter and export. Edit or delete Stats freely.
+| Status | |
+|---|---|
+| `delivered` | Done |
+| `late payment` | Paid, with nothing left to deliver: refund or replace it |
+| `manual review` | Money confirmed but not the whole amount in time, or a timely payment is still unconfirmed `seen_hold_hours` after the deadline |
+| `stray payment` | A transfer in another token or network than the order asked for. Its Amount, Token, Network and Transaction are what arrived, to refund. It doesn't stop the order from being paid |
+
+An order that is reviewed and later paid has a row for each. Stor never edits or removes rows. A
+deleted Orders tab is created again, empty. Values are written as data, never as formulas.
+
+The Stats tab is formulas over Orders, found by column name, with a chart beside each table:
+sales per day, by token, by network, and top products. It leaves out what isn't a sale. Edit or delete
+it freely.
 
 ## Sharing the sheet with Stor
 
-Share the sheet with Stor's service account (`GET /v1/info` → `share_with`) as
-**Editor**. Share the Drive files and folders your media come from with the same account
-as **Viewer** (see [Media references](#media-references)). Stor reads every tab's first 1001 rows and 12 columns (the Access and Codes tabs on in
-pages, as far as they go), at most 30 tabs, every `sync_seconds`. A sheet Stor can't read (deleted, or no longer shared) for
-`deactivate_after_days` ends its store for good. Its address is never reused.
+Share the sheet with Stor's service account (`GET /v1/info` → `share_with`) as **Editor**. Share
+the Drive files and folders your media come from with the same account as **Viewer** (see
+[Media references](#media-references)). Stor reads the first 1001 rows and 40 columns of each tab
+(Access and Codes in pages, as far as they go), at most 30 tabs, every `sync_seconds`. A sheet
+Stor can't read (deleted, or no longer shared) for `deactivate_after_days` ends its store for
+good. Its address is never reused.

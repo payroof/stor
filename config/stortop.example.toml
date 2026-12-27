@@ -25,9 +25,12 @@ development = true
 sync_seconds = 120
 # A sheet unreadable this long ends its store for good (1-365 days).
 deactivate_after_days = 7
-# Seconds the media links of gated content last (60-86400). Public catalog images
+# Seconds the media links of posts last (60-86400). Product images
 # link until the end of the next UTC day, whatever this says.
 content_link_seconds = 3600
+# In how many browsers one access key opens a store at a time (1-1000). One more signs out
+# the browser that entered it first.
+devices_per_key = 5
 # A buyer has an hour to pay. A transfer is in time when its block's timestamp is no later
 # than the end of that window plus these minutes (0-60): what inclusion may take.
 inclusion_grace_minutes = 5
