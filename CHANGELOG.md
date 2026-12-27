@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.1] - 2026-12-27
+
+### Fixed
+- The creation page's **Create** button is green again: in the light theme it was white on white.
+- The Stats tab says `No sales yet` instead of `#VALUE!` until the first order.
+- Text that was too faint in one of the themes: green buttons, marked text, the chosen filter.
+
+### Changed
+- **Access** and **Orders** open at once and fill in when the server answers. Dialogs and the bars no longer blur the page behind them, which was slow on large screens.
+- The storefront shows its products without waiting for the buyer's orders.
+- Stor's own scripts and styles are kept by the browser and only checked for changes (`ETag`), load in parallel, and don't count against `ordinary_per_minute`.
+
 ## [0.7.0] - 2026-12-27
 
 Works with Payroof 0.10.0.

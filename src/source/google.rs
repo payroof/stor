@@ -618,7 +618,13 @@ fn stats(tab: i64, orders: &str) -> Vec<Value> {
     })
     .collect();
     let source = format!("HSTACK({})", columns.join(","));
-    let query = |select: &str| Cell::Formula(format!("=QUERY({source},\"{select}\",0)"));
+    // QUERY tells a column's type by its values, and refuses to sum or date an empty one.
+    let first = &columns[0];
+    let query = |select: &str| {
+        Cell::Formula(format!(
+            "=IF(COUNTA({first})=0,\"No sales yet\",QUERY({source},\"{select}\",0))"
+        ))
+    };
     let sale = "Col7 <> 'manual review' and Col7 <> 'stray payment'";
     let tables = [
         (
@@ -782,6 +788,8 @@ mod tests {
                 .count(),
             4
         );
+        // QUERY fails on empty columns, so a store without sales never asks it.
+        assert_eq!(text.matches("=IF(COUNTA('It''s'!A2:A)=0,").count(), 4);
         // Columns by reference, in the order the queries number them.
         assert_eq!(
             text.matches(

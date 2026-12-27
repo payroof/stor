@@ -32,7 +32,7 @@
   --sheet-head-text: #5f6368;
   --sheet-cell: #ffffff;
   --sheet-grid: #c4c8ce;
-  --sheet-green: #188a4a;
+  --sheet-green: #15803f;
   --sheet-on-green: #ffffff;
   --color-backdrop: rgb(16 18 22 / 45%);
   --radius-sm: 8px;
@@ -77,7 +77,8 @@
   --sheet-head-text: #a8acb3;
   --sheet-cell: #1c2025;
   --sheet-grid: #454b54;
-  --sheet-green: #1f9d57;
+  --sheet-green: #3dbb75;
+  --sheet-on-green: #0b2e17;
 }
 
 /* Base */
@@ -835,6 +836,11 @@ details > :not(summary) + :not(summary) {
   background: color-mix(in srgb, var(--color-accent) 8%, transparent);
   color: var(--color-accent);
 }
+.loading {
+  display: grid;
+  place-items: center;
+  min-height: 8rem;
+}
 .waiting .spinner {
   width: 14px;
   height: 14px;
@@ -902,7 +908,6 @@ dialog {
 }
 dialog::backdrop {
   background: var(--color-backdrop);
-  backdrop-filter: blur(3px);
 }
 .dialog-body {
   padding: var(--space-5) var(--space-4) var(--space-4);
@@ -1844,8 +1849,7 @@ dialog::backdrop {
   z-index: 5;
   padding-top: env(safe-area-inset-top);
   border-bottom: 1px solid var(--color-border);
-  background: color-mix(in srgb, var(--store-surface, var(--color-surface)) 94%, transparent);
-  backdrop-filter: blur(12px);
+  background: var(--store-surface, var(--color-surface));
 }
 .topbar-inner {
   max-width: 1120px;
@@ -2429,8 +2433,7 @@ dialog::backdrop {
   margin: 0 calc(var(--edge) * -1);
   padding: var(--space-3) var(--edge) calc(var(--space-3) + env(safe-area-inset-bottom));
   border-top: 1px solid var(--store-border);
-  background: color-mix(in srgb, var(--store-surface) 96%, transparent);
-  backdrop-filter: blur(10px);
+  background: var(--store-surface);
 }
 .product-action .quantity-control {
   grid-area: qty;
@@ -3306,12 +3309,14 @@ progress::-moz-progress-bar {
 .kind[aria-pressed="true"] {
   border-color: var(--store-accent);
   background: color-mix(in srgb, var(--store-accent) 12%, var(--store-surface));
-  color: var(--store-accent);
+  color: color-mix(in srgb, var(--store-accent) 80%, var(--store-text));
 }
 .product-price small,
 .plan-price small,
 .offer-price small {
+  display: inline-block;
   margin-left: 4px;
+  white-space: nowrap;
   font-size: 0.8em;
   font-weight: 400;
   color: var(--store-muted);
@@ -3641,8 +3646,8 @@ progress::-moz-progress-bar {
 .md mark {
   padding: 0 0.2em;
   border-radius: 3px;
-  background: color-mix(in srgb, #fbbc04 45%, transparent);
-  color: inherit;
+  background: #fde293;
+  color: #202124;
 }
 .md hr {
   border: 0;
@@ -4128,7 +4133,6 @@ progress::-moz-progress-bar {
     border: 1px solid var(--store-border);
     border-radius: 0 0 var(--store-radius) var(--store-radius);
     background: var(--sheet-head);
-    backdrop-filter: none;
     grid-template-columns: auto minmax(0, 1fr);
     grid-template-areas: "qty total" "add add";
   }
@@ -4164,11 +4168,11 @@ progress::-moz-progress-bar {
   animation: surface-in 0.18s ease-out;
 }
 dialog[open] {
-  animation: sheet-in 0.22s ease-out;
+  animation: sheet-in 0.12s ease-out;
 }
 @keyframes sheet-in {
   from {
-    transform: translateY(24px);
+    transform: translateY(8px);
     opacity: 0;
   }
 }
@@ -4264,7 +4268,8 @@ dialog[open] {
   min-height: 3.5rem;
   background: var(--sheet-cell);
 }
-.sheet-row .cell {
+/* `:where` keeps the weight of one class, so the green cell stays green. */
+:where(.sheet-row) .cell {
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -4565,7 +4570,7 @@ dialog[open] {
   .sheet-row {
     min-height: 4rem;
   }
-  .cell {
+  :where(.sheet-row) .cell {
     padding: var(--space-3) var(--space-4);
   }
   .formula-bar {

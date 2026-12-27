@@ -168,6 +168,19 @@ async fn product_pages_serve_the_storefront_with_the_same_csp_and_host_rules() {
                 .unwrap()
         }
     };
+    let asked = async |host: &str, uri: &str, tag: &str| {
+        stortop::http::router(app.clone())
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(uri)
+                    .header("host", host)
+                    .header("if-none-match", tag)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    };
     let store = "alpha.stor.localhost:8081";
     let index = get(store, "/").await;
     assert_eq!(index.status(), StatusCode::OK);
@@ -194,6 +207,25 @@ async fn product_pages_serve_the_storefront_with_the_same_csp_and_host_rules() {
             .await
             .unwrap();
         assert_eq!(body, index_body);
+    }
+    // The pages' own files are kept by the browser and checked by their tag, also when a
+    // proxy that compresses has added its suffix.
+    for uri in ["/style.css", "/app.js", "/ui.js", "/favicon.ico"] {
+        let file = get(store, uri).await;
+        assert_eq!(file.status(), StatusCode::OK, "{uri}");
+        assert_eq!(file.headers()["cache-control"], "no-cache");
+        let tag = file.headers()["etag"].to_str().unwrap().to_string();
+        for (sent, status) in [
+            (tag.clone(), StatusCode::NOT_MODIFIED),
+            (
+                format!("W/{}-gzip\"", tag.trim_end_matches('"')),
+                StatusCode::NOT_MODIFIED,
+            ),
+            ("\"another\"".into(), StatusCode::OK),
+        ] {
+            let again = asked(store, uri, &sent).await;
+            assert_eq!(again.status(), status, "{uri} {sent}");
+        }
     }
     // So is every other page of a store, on its host only.
     for uri in ["/shop", "/posts", "/post/how-i-ship"] {

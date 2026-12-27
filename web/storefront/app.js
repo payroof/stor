@@ -125,6 +125,29 @@ async function run(work, success = "") {
     }
   }
 }
+// A dialog that shows what the server knows opens at once and is filled when the answer is
+// in. Opened again, it shows what it had until then.
+async function openView(dialog, target, render) {
+  const box = el(target);
+  if (!box.childElementCount) {
+    const waiting = node("div", null, "loading");
+    waiting.setAttribute("role", "status");
+    waiting.setAttribute("aria-label", "Loading");
+    waiting.append(spinner());
+    box.append(waiting);
+  }
+  box.setAttribute("aria-busy", "true");
+  openDialog(dialog);
+  try {
+    await ready;
+    if (!state.catalog) throw new Error("Unavailable");
+    await render();
+  } catch (error) {
+    box.replaceChildren(emptyState("alert", error.message || "Connection interrupted"));
+  } finally {
+    box.removeAttribute("aria-busy");
+  }
+}
 // A seller's link may carry the buyer's access key in the fragment. It is sent to the
 // server as the bag's key, then removed from the address bar and history.
 async function adoptAccessKey() {
@@ -953,11 +976,7 @@ async function renderAccess() {
     forget,
   );
 }
-const openAccess = () =>
-  run(async () => {
-    await renderAccess();
-    openDialog("access-dialog");
-  });
+const openAccess = () => openView("access-dialog", "access", renderAccess);
 el("access-open").addEventListener("click", openAccess);
 el("access-form").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -1433,7 +1452,7 @@ function orderRow(order) {
   return row;
 }
 el("history-open").addEventListener("click", () =>
-  run(async () => {
+  openView("history-dialog", "history-list", async () => {
     const list = await orders();
     if (list.length) {
       const table = node("table", null, "sheet-table history-table");
@@ -1454,26 +1473,29 @@ el("history-open").addEventListener("click", () =>
       table.tBodies[0].append(...list.map(orderRow));
       el("history-list").replaceChildren(table);
     } else el("history-list").replaceChildren(emptyState("tray", "No orders"));
-    openDialog("history-dialog");
   }),
 );
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) clearTimeout(pollTimer);
   else schedulePoll(orderGeneration);
 });
-// The catalog loads first. The URL's view (a product, an order) is routed after that
-// operation ends: an order's route() starts its own, and run() allows one at a time.
-run(async () => {
-  await load();
+// An order still in progress is offered from the shop, not opened over it. The page doesn't
+// wait for it: without an answer there is nothing to offer, and Orders says why.
+async function offerOrder() {
   if (orderInURL()) return;
-  // An order still in progress is offered from the shop, not opened over it.
-  const order = (await orders()).find((value) => active.has(value.status) && orderState(value).tone === "pending");
+  const list = await orders().catch(() => []);
+  const order = list.find((value) => active.has(value.status) && orderState(value).tone === "pending");
   if (!order) return;
   el("order-resume-text").textContent =
     order.status === "seen" ? "Confirming payment" : "Awaiting payment";
   el("order-resume-open").dataset.id = order.id;
   el("order-resume").hidden = false;
-}).then(() => {
-  if (state.catalog) route();
-  else el("catalog").replaceChildren(emptyState("alert", "Unavailable"));
+}
+// The catalog loads first. The URL's view (a product, an order) is routed after that
+// operation ends: an order's route() starts its own, and run() allows one at a time.
+const ready = run(load);
+ready.then(() => {
+  if (!state.catalog) return el("catalog").replaceChildren(emptyState("alert", "Unavailable"));
+  route();
+  offerOrder();
 });

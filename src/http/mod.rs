@@ -1,6 +1,7 @@
 //! The HTTP interface: routes, and the guard every request passes (limits, origin checks,
 //! the customer cookie, body and time bounds, security headers).
 pub mod access;
+pub mod assets;
 pub mod create;
 pub mod error;
 pub mod media;
@@ -89,48 +90,6 @@ async fn index(State(app): State<App>, h: axum::http::HeaderMap) -> error::Resul
         ))
     }
 }
-async fn script(
-    State(app): State<App>,
-    h: axum::http::HeaderMap,
-) -> error::Result<impl IntoResponse> {
-    let js = if crate::stores::management_host(&app, &h).is_ok() {
-        include_str!("../../web/create/app.js")
-    } else {
-        crate::stores::from_host(&app, &h).await?;
-        include_str!("../../web/storefront/app.js")
-    };
-    Ok(([("content-type", "text/javascript; charset=utf-8")], js))
-}
-async fn proof_script() -> impl IntoResponse {
-    (
-        [("content-type", "text/javascript; charset=utf-8")],
-        include_str!("../../web/proof.js"),
-    )
-}
-async fn ui_script() -> impl IntoResponse {
-    (
-        [("content-type", "text/javascript; charset=utf-8")],
-        include_str!("../../web/ui.js"),
-    )
-}
-async fn markdown_script() -> impl IntoResponse {
-    (
-        [("content-type", "text/javascript; charset=utf-8")],
-        include_str!("../../web/markdown.js"),
-    )
-}
-async fn posts_script() -> impl IntoResponse {
-    (
-        [("content-type", "text/javascript; charset=utf-8")],
-        include_str!("../../web/posts.js"),
-    )
-}
-async fn products_script() -> impl IntoResponse {
-    (
-        [("content-type", "text/javascript; charset=utf-8")],
-        include_str!("../../web/products.js"),
-    )
-}
 async fn ready(State(app): State<App>) -> error::Result<Json<serde_json::Value>> {
     let _: i64 = sqlx::query_scalar("SELECT 1").fetch_one(&app.db).await?;
     Ok(Json(json!({"ready":true})))
@@ -176,28 +135,30 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
         } else {
             app.config.limits.ordinary_per_minute
         };
-        crate::limits::allow(
-            &app,
-            &peer,
-            if is_hook {
-                "webhook"
-            } else if is_access {
-                "access"
-            } else if is_media {
-                "media"
-            } else if is_management {
-                "management"
-            } else if path.ends_with("altcha") {
-                "proof"
-            } else if path == "/v1/checkout" {
-                "checkout"
-            } else {
-                "storefront"
-            },
-            60,
-            limit,
-        )
-        .await?;
+        if !assets::is_asset(&path) {
+            crate::limits::allow(
+                &app,
+                &peer,
+                if is_hook {
+                    "webhook"
+                } else if is_access {
+                    "access"
+                } else if is_media {
+                    "media"
+                } else if is_management {
+                    "management"
+                } else if path.ends_with("altcha") {
+                    "proof"
+                } else if path == "/v1/checkout" {
+                    "checkout"
+                } else {
+                    "storefront"
+                },
+                60,
+                limit,
+            )
+            .await?;
+        }
         if method != Method::GET && method != Method::HEAD && !is_hook && !is_access {
             // Cookies require same-origin requests. CLI bearer clients may omit Origin.
             // Browsers send Origin. The Wallet, an API client, sends none and no cookies.
@@ -365,65 +326,14 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
 }
 pub fn router(app: App) -> Router {
     Router::new()
+        .merge(assets::routes())
         .route("/", get(index))
         .route("/shop", get(storefront_page))
         .route("/posts", get(storefront_page))
         .route("/p/{sku}", get(named_page))
         .route("/post/{id}", get(named_page))
-        .route("/markdown.js", get(markdown_script))
-        .route("/posts.js", get(posts_script))
-        .route("/products.js", get(products_script))
-        .route("/app.js", get(script))
-        .route("/proof.js", get(proof_script))
-        .route("/ui.js", get(ui_script))
         .route("/store.css", get(storefront::stylesheet))
         .route("/store-theme.js", get(storefront::theme_script))
-        .route(
-            "/favicon.svg",
-            get(|| async {
-                (
-                    [("content-type", "image/svg+xml")],
-                    include_str!("../../web/favicon.svg"),
-                )
-            }),
-        )
-        // For browsers and tools that ask for /favicon.ico or can't use SVG icons.
-        .route(
-            "/favicon.ico",
-            get(|| async {
-                (
-                    [("content-type", "image/x-icon")],
-                    include_bytes!("../../web/favicon.ico").as_slice(),
-                )
-            }),
-        )
-        .route(
-            "/theme.js",
-            get(|| async {
-                (
-                    [("content-type", "text/javascript; charset=utf-8")],
-                    include_str!("../../web/theme.js"),
-                )
-            }),
-        )
-        .route(
-            "/qr.js",
-            get(|| async {
-                (
-                    [("content-type", "text/javascript; charset=utf-8")],
-                    include_str!("../../web/qr.js"),
-                )
-            }),
-        )
-        .route(
-            "/style.css",
-            get(|| async {
-                (
-                    [("content-type", "text/css")],
-                    include_str!("../../web/style.css"),
-                )
-            }),
-        )
         .route("/healthz", get(|| async { Json(json!({"alive":true})) }))
         .route("/readyz", get(ready))
         .route("/v1/altcha", get(challenge))

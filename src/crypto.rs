@@ -20,7 +20,10 @@ pub fn id(prefix: &str) -> anyhow::Result<String> {
     ))
 }
 pub fn hash(s: &str) -> Vec<u8> {
-    Sha256::digest(s.as_bytes()).to_vec()
+    hash_bytes(s.as_bytes())
+}
+pub fn hash_bytes(bytes: &[u8]) -> Vec<u8> {
+    Sha256::digest(bytes).to_vec()
 }
 /// A 32-byte key given as 64 hex characters in the environment variable `name`.
 pub fn env_key(name: &str) -> anyhow::Result<Zeroizing<[u8; 32]>> {
