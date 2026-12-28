@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.1] - 2026-12-28
+
+### Changed
+- The container image is published as soon as the checks pass, without waiting for the macOS
+  archives. 0.9.0 was tagged but never published: this is the first release with its changes.
+
 ## [0.9.0] - 2026-12-28
 
 ### Added
