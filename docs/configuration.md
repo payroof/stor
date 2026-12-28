@@ -28,6 +28,7 @@ every key and its default.
 | `seen_hold_hours` | How long after that deadline a payment made in time but not yet confirmed keeps the order's stock reserved, before the order is left to the merchant (1-720, default 24) |
 | `received_events_days` | How long a received webhook is remembered, to answer a repeat (30-365, default 30) |
 | `development` | Allows HTTP origins. Events may also go to HTTP, other ports and private addresses. **Never in production** |
+| `relay` | Sends [events](events.md#delivery) through this relay, an HTTPS URL, so that sellers' endpoints do not see the server's address. Omitted: directly. It is a [Payroof relay](https://payroof.github.io/payroof/operations#hide-the-server-address); one can serve both programs |
 | `trusted_proxies` | CIDRs whose forwarding headers set the client IP |
 | `reserved_names`, `blocked_words` | Store names refused whole (brands, phishing bait) and words refused in any name (sexual content, abuse, hate, illegal trade, fraud). The example file lists the defaults. Stor's technical names (`www`, `api`, `mail`, `login`, ...) are always reserved |
 | `[limits]` | Body, rate, concurrency, stores per client per day, customers per store, `media_per_minute` (media files per client per minute, default 600: a video is read in many range requests) and `webhook_per_minute` (signed webhooks per payment server address per minute, default 6000). See the example file for every key and default |
@@ -38,9 +39,10 @@ every key and its default.
 |---|---|
 | `STOR_MASTER_KEY` | Encrypts payment keys, webhook secrets, delivery data and posts, and (through keys derived from it for one purpose each) signs media links and feed cursors |
 | `STOR_ALTCHA_KEY` | Signs proof-of-work challenges |
+| `STOR_RELAY_TOKEN` | The token shared with the relay, 64 hex characters. Set it only together with `relay` |
 | `RUST_LOG` | Log filter, e.g. `info` (JSON logs on stdout) |
 
-Each key is 32 random bytes as 64 hex characters, and the two must differ:
+Each key is 32 random bytes as 64 hex characters, and the first two must differ:
 
 ```sh
 export STOR_MASTER_KEY=$(openssl rand -hex 32) \

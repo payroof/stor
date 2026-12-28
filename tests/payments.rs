@@ -43,6 +43,7 @@ async fn state(origin: &str, db: sqlx::SqlitePool) -> App {
         Zeroizing::new([7; 32]),
         Zeroizing::new("test".into()),
         reqwest::Client::new(),
+        None,
         Vec::new(),
     )
 }

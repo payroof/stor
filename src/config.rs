@@ -48,6 +48,9 @@ pub struct Config {
     /// How long a received webhook is remembered, to answer a repeat without applying it.
     #[serde(default = "received_events_days")]
     pub received_events_days: i64,
+    /// Sends sellers' events through this relay (see [`crate::events::relay`]). Omitted:
+    /// directly.
+    pub relay: Option<String>,
     #[serde(default)]
     pub trusted_proxies: Vec<crate::trusted_proxy::Cidr>,
     /// Store names refused whole (impersonation, phishing bait). Given, it replaces the
@@ -149,6 +152,22 @@ impl Limits {
         Ok(())
     }
 }
+/// A relay's URL. It is never shown in an error: its path may be meant to stay private.
+fn check_relay(raw: &str, development: bool) -> anyhow::Result<()> {
+    let url = url::Url::parse(raw).map_err(|_| anyhow::anyhow!("relay is not a URL"))?;
+    anyhow::ensure!(
+        url.scheme() == "https" || (development && url.scheme() == "http"),
+        "relay must be an HTTPS URL"
+    );
+    anyhow::ensure!(
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "relay must not hold a login, a query or a fragment"
+    );
+    Ok(())
+}
 impl Config {
     /// Reads and validates the TOML file at `path`.
     pub fn load(path: &str) -> anyhow::Result<Self> {
@@ -204,6 +223,9 @@ impl Config {
                 "invalid payroof_origins entry"
             );
         }
+        if let Some(relay) = &c.relay {
+            check_relay(relay, c.development)?;
+        }
         anyhow::ensure!(
             (30..=3600).contains(&c.sync_seconds) && (1..=365).contains(&c.deactivate_after_days),
             "invalid sync schedule"
@@ -249,6 +271,20 @@ mod tests {
         limits.rate_limit_entries = 0;
         assert!(limits.validate().is_err());
         assert!(toml::from_str::<Limits>("unknown_limit=1").is_err());
+    }
+    #[test]
+    fn a_relay_is_an_https_url_without_a_login_or_a_query() {
+        for (relay, ok) in [
+            ("https://relay.example.com", true),
+            ("https://relay.example.com/events", true),
+            ("http://relay.example.com", false),
+            ("https://user:pw@relay.example.com", false),
+            ("https://relay.example.com/?token=x", false),
+            ("relay.example.com", false),
+        ] {
+            assert_eq!(check_relay(relay, false).is_ok(), ok, "{relay}");
+        }
+        assert!(check_relay("http://127.0.0.1:9000", true).is_ok());
     }
     #[test]
     fn content_links_last_from_a_minute_to_a_day() {

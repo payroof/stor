@@ -363,6 +363,7 @@ development=true
         Zeroizing::new([7; 32]),
         Zeroizing::new("test".into()),
         reqwest::Client::new(),
+        None,
         vec![memory.clone()],
     );
     (app, memory)
@@ -585,6 +586,7 @@ async fn one_request_maps_a_subdomain_to_a_prepared_sheet_for_good() {
         Zeroizing::new([7; 32]),
         Zeroizing::new("test".into()),
         reqwest::Client::new(),
+        None,
         vec![memory.clone()],
     );
     let (got, _) = create(
@@ -872,6 +874,7 @@ async fn stor_answers_on_its_origin_and_aliases_only() {
         Zeroizing::new([7; 32]),
         Zeroizing::new("test".into()),
         reqwest::Client::new(),
+        None,
         app.sources.clone(),
     );
     for (host, status) in [
@@ -2338,6 +2341,7 @@ async fn drive_files_are_streamed_through_capability_links_and_nothing_else_is()
         Zeroizing::new([7; 32]),
         Zeroizing::new("test".into()),
         reqwest::Client::new(),
+        None,
         app.sources.clone(),
     );
     let statuses = [
@@ -4200,6 +4204,86 @@ async fn events_never_reach_a_private_address_outside_development() {
     set_status(&dev, &shop, "ord_1", "delivered").await;
     stortop::events::tick(&dev).await.unwrap();
     assert_eq!(endpoint.hits(), 1);
+}
+
+#[tokio::test]
+async fn with_a_relay_events_go_only_through_it() {
+    let (api, _) = payment_server().await;
+    let (app, _) = stor(&api).await;
+    let (endpoint, relay) = (Receiver::new(200).await, Receiver::new(500).await);
+    let shop = direct_store(&app, "shop", Some(&endpoint.url)).await;
+    direct_order(&app, &shop, "ord_1", GUIDES).await;
+    let app = StorState::new(
+        app.config.clone(),
+        app.db.clone(),
+        Zeroizing::new([7; 32]),
+        Zeroizing::new("test".into()),
+        reqwest::Client::new(),
+        Some(stortop::events::relay::Relay::new(&relay.url, &[9; 32]).unwrap()),
+        app.sources.clone(),
+    );
+    set_status(&app, &shop, "ord_1", "delivered").await;
+    let waiting = async || -> Option<(i64, Option<i64>)> {
+        sqlx::query_as("SELECT attempts,last_status FROM event_outbox")
+            .fetch_optional(&app.db)
+            .await
+            .unwrap()
+    };
+
+    // The relay itself fails: its status is not the endpoint's, and the event waits.
+    stortop::events::tick(&app).await.unwrap();
+    assert_eq!((relay.hits(), endpoint.hits()), (1, 0));
+    assert_eq!(waiting().await, Some((1, None)));
+    {
+        let hits = relay.hits.lock().unwrap();
+        let token = format!("Bearer {}", "09".repeat(32));
+        assert_eq!(hits[0].headers["authorization"], token.as_str());
+    }
+    // What it is asked to send is the signed event, to the endpoint.
+    let envelope = relay.body(0);
+    assert_eq!(envelope["url"], endpoint.url.as_str());
+    let headers = &envelope["headers"];
+    let body = envelope["body"].as_str().unwrap();
+    assert_eq!(headers["content-type"], "application/json");
+    assert_eq!(
+        headers["stor-signature"],
+        stortop::payroof::signature::sign_webhook(
+            &[5; 32],
+            headers["stor-timestamp"].as_str().unwrap().parse().unwrap(),
+            body.as_bytes(),
+        )
+    );
+    let event: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(event["type"], "order.paid");
+    assert_eq!(headers["stor-event-id"], event["id"]);
+
+    // The relay answers with what the endpoint said: a refusal is kept, a 2xx is final.
+    for (answer, left) in [
+        (json!({"status":404}), Some((2, Some(404)))),
+        (json!({"status":null}), Some((3, None))),
+        (json!({"status":204}), None),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = Router::new().fallback(move || async move { Json(answer) });
+        tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let app = StorState::new(
+            app.config.clone(),
+            app.db.clone(),
+            Zeroizing::new([7; 32]),
+            Zeroizing::new("test".into()),
+            reqwest::Client::new(),
+            Some(stortop::events::relay::Relay::new(&url, &[9; 32]).unwrap()),
+            app.sources.clone(),
+        );
+        sqlx::query("UPDATE stores SET events_after=0")
+            .execute(&app.db)
+            .await
+            .unwrap();
+        stortop::events::tick(&app).await.unwrap();
+        assert_eq!(waiting().await, left);
+    }
+    assert_eq!(endpoint.hits(), 0, "never directly");
 }
 
 #[tokio::test]

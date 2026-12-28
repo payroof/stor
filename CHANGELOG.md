@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] - 2026-12-28
+
+### Added
+- Events can go through a relay, so that sellers' endpoints do not learn the server's IP address. Set `relay` and `STOR_RELAY_TOKEN`. The relay is the one of Payroof 0.13, on Cloudflare Workers or on another machine, and one relay can serve both programs. Without `relay`, events are sent directly as before.
+
 ## [0.8.0] - 2026-12-28
 
 ### Breaking

@@ -156,6 +156,10 @@ answering. Stor reads only the status, never the body.
   checked. Redirects are not followed, no proxy is used, and TLS certificates are verified.
   A server in development mode (`development = true`) may also send to HTTP, other ports and
   private addresses.
+- **Relay**: an operator may send events through a relay to hide Stor's address (`relay` in the
+  [configuration](configuration.md)). The rules above, the signature and the retries stay the
+  same: the relay checks the address and connects. If the relay fails, the event waits; it is
+  never sent directly instead.
 - The secret is kept sealed in Stor's database. Anyone who can read the sheet can read it,
   as with the payment `KEY`. A changed `EVENTS` or `EVENTS SECRET` applies to the events
   not yet sent too.

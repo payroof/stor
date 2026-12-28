@@ -4,7 +4,7 @@
 #   docker compose up -d        # pulls the release image, or builds it with --build
 services:
   stor:
-    image: ghcr.io/payroof/stor:0.8.0
+    image: ghcr.io/payroof/stor:0.9.0
     build: .
     restart: unless-stopped
     read_only: true
@@ -15,6 +15,8 @@ services:
     environment:
       STOR_MASTER_KEY: ${STOR_MASTER_KEY:?set STOR_MASTER_KEY (32 random bytes, hex)}
       STOR_ALTCHA_KEY: ${STOR_ALTCHA_KEY:?set STOR_ALTCHA_KEY (32 random bytes, hex)}
+      # Passed on only if set: needed with `relay` in stor.toml.
+      STOR_RELAY_TOKEN:
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - ./stor.toml:/etc/stor/stor.toml:ro

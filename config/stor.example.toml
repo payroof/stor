@@ -39,6 +39,9 @@ inclusion_grace_minutes = 5
 seen_hold_hours = 24
 # Days a received webhook is remembered, to answer a repeat (30-365).
 received_events_days = 30
+# Events go straight to the sellers' endpoints, which see this server's address. To hide it,
+# send them through a Payroof relay of yours; STOR_RELAY_TOKEN must then be set.
+# relay = "https://relay.example.com"
 # Default: trust no forwarding headers. Only explicitly listed socket peers
 # may supply X-Forwarded-For. The chain is walked right-to-left.
 trusted_proxies = []

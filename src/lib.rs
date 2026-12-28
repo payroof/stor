@@ -57,6 +57,8 @@ pub struct State {
     /// The client for every outgoing call (Payroof servers, Google). Build it without
     /// redirects and proxies, as [`startup`] does.
     pub http: reqwest::Client,
+    /// What sellers' events are sent through; none sends them directly.
+    pub relay: Option<events::relay::Relay>,
     /// The kinds of source stores can use: none without credentials.
     pub sources: Vec<Arc<dyn source::Source>>,
     /// When Stor last made each store's sheet fetch its rates again (Unix seconds).
@@ -69,6 +71,7 @@ impl State {
         master: Zeroizing<[u8; 32]>,
         altcha_key: Zeroizing<String>,
         http: reqwest::Client,
+        relay: Option<events::relay::Relay>,
         sources: Vec<Arc<dyn source::Source>>,
     ) -> App {
         Arc::new(Self {
@@ -77,6 +80,7 @@ impl State {
             master,
             altcha_key,
             http,
+            relay,
             sources,
             rates_refreshed: Default::default(),
         })
@@ -92,9 +96,10 @@ impl State {
 pub type App = Arc<State>;
 
 /// Opens the database and reads the keys (`STOR_MASTER_KEY`, `STOR_ALTCHA_KEY`,
-/// each 32 random bytes as hex, and different) from the environment. Google is a
-/// source only when the config names credentials.
+/// each 32 random bytes as hex, and different; `STOR_RELAY_TOKEN` with a relay) from the
+/// environment. Google is a source only when the config names credentials.
 pub async fn startup(config: config::Config) -> anyhow::Result<App> {
+    let relay = events::relay::Relay::from_env(config.relay.as_deref())?;
     let db = db::connect(&config.database).await?;
     let master = crypto::env_key("STOR_MASTER_KEY")?;
     let key = crypto::env_key("STOR_ALTCHA_KEY")?;
@@ -117,6 +122,7 @@ pub async fn startup(config: config::Config) -> anyhow::Result<App> {
         master,
         Zeroizing::new(hex::encode(*key)),
         http,
+        relay,
         sources,
     ))
 }

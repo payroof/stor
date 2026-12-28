@@ -9,6 +9,7 @@
 //! buyer's alone (the codes and the delivery text). Delivery is signed as Payroof signs
 //! webhooks, retried with exponential backoff for a day, and never blocks another store.
 //! The queue is read by store and by sequence number, so its length costs nothing.
+pub mod relay;
 pub mod ssrf;
 use crate::{App, commerce, crypto, payroof::signature, stores::StoreId, time::now};
 use serde_json::{Value, json};
@@ -364,6 +365,30 @@ fn backoff(attempts: i64) -> anyhow::Result<i64> {
     Ok(base + jitter)
 }
 
+/// POSTs a signed event, through the relay if there is one: the endpoint's status, or none if
+/// the relay could not reach it. The status is all that is read of an answer.
+async fn send(
+    app: &App,
+    url: &str,
+    headers: [(&str, String); 4],
+    body: String,
+) -> anyhow::Result<Option<u16>> {
+    if let Some(relay) = &app.relay {
+        let envelope = relay::Envelope {
+            url: url.into(),
+            headers: headers.map(|(name, value)| (name.into(), value)).into(),
+            body,
+        };
+        return relay.post(&envelope, TIMEOUT).await;
+    }
+    let (http, url) = ssrf::client(url, app.config.development, TIMEOUT).await?;
+    let mut request = http.post(url).body(body);
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    Ok(Some(request.send().await?.status().as_u16()))
+}
+
 /// One attempt. `None` when the endpoint took the event, else how long to leave the store
 /// alone. An error means the event itself can't be read, which is not an outage: it is
 /// marked failed at once.
@@ -393,25 +418,17 @@ async fn deliver(app: &App, target: &Target, due: &Due) -> anyhow::Result<Option
         }
     };
     let timestamp = now();
-    let sent = async {
-        let (http, url) = ssrf::client(&target.url, app.config.development, TIMEOUT).await?;
-        // The answer's status is all that is read: its body never is.
-        let response = http
-            .post(url)
-            .header("content-type", "application/json")
-            .header("stor-event-id", &due.id)
-            .header("stor-timestamp", timestamp)
-            .header(
-                "stor-signature",
-                signature::sign_webhook(&*secret, timestamp, body.as_bytes()),
-            )
-            .body(body)
-            .send()
-            .await?;
-        Ok::<_, anyhow::Error>(response.status().as_u16())
-    }
-    .await;
-    let status = sent.as_ref().ok().copied();
+    let headers = [
+        ("content-type", "application/json".to_string()),
+        ("stor-event-id", due.id.clone()),
+        ("stor-timestamp", timestamp.to_string()),
+        (
+            "stor-signature",
+            signature::sign_webhook(&*secret, timestamp, body.as_bytes()),
+        ),
+    ];
+    // Without an answer there is no status, whatever the reason.
+    let status = send(app, &target.url, headers, body).await.ok().flatten();
     if status.is_some_and(|s| (200..300).contains(&s)) {
         sqlx::query("DELETE FROM event_outbox WHERE seq=?")
             .bind(due.seq)

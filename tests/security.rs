@@ -367,6 +367,7 @@ development=true
         Zeroizing::new([7; 32]),
         Zeroizing::new("test".into()),
         reqwest::Client::new(),
+        None,
         Vec::new(),
     );
     for (store, slug, key) in [("a", "alpha", [1; 32]), ("b", "beta", [2; 32])] {

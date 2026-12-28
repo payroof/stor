@@ -21,6 +21,7 @@ development=true
         Zeroizing::new([7; 32]),
         Zeroizing::new("test".into()),
         reqwest::Client::new(),
+        None,
         Vec::new(),
     );
     sqlx::query("INSERT INTO stores(id,slug,source_kind,source_id,metadata_json,created_at) VALUES('a','alpha','google','sheet','{}',0)")
