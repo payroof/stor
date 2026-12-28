@@ -1,5 +1,5 @@
-# Stor configuration. Pass the file as the only argument: `stortop config/stortop.example.toml`.
-# The keys come from the environment: STORTOP_MASTER_KEY and STORTOP_ALTCHA_KEY
+# Stor configuration. Pass the file as the only argument: `stor config/stor.example.toml`.
+# The keys come from the environment: STOR_MASTER_KEY and STOR_ALTCHA_KEY
 # (each 32 random bytes as 64 hex characters, and different).
 
 # Listen address, and Stor's own origin (creation page, webhook URLs): HTTPS unless
@@ -13,7 +13,7 @@ store_suffix = "stor.localhost:8081"
 # Other suffixes that reach the same stores (links use `store_suffix`).
 # store_suffix_aliases = []
 # SQLite URL. The directory must be writable.
-database = "sqlite://stortop.sqlite"
+database = "sqlite://stor.db"
 # The Payroof servers stores may use for payments (at least one).
 payroof_origins = ["http://127.0.0.1:8080"]
 # Allows HTTP origins and cookies without Secure. Never in production.

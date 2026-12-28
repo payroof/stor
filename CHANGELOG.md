@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-28
+
+### Breaking
+- One name everywhere: the command, the configuration and the keys are called `stor`. Rename `STORTOP_MASTER_KEY` and `STORTOP_ALTCHA_KEY` to `STOR_MASTER_KEY` and `STOR_ALTCHA_KEY`. The values and the database stay valid. The crate is still `stortop`, which now installs the command `stor`.
+- The container listens on port 8080 and reads `/etc/stor/stor.toml`. Set `bind = "0.0.0.0:8080"` in it.
+- The example configuration calls the database `stor.db`. To keep yours, leave `database` as it is or rename the file while Stor is stopped.
+
 ## [0.7.2] - 2026-12-27
 
 ### Fixed

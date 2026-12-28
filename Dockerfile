@@ -10,25 +10,25 @@ COPY Cargo.toml Cargo.lock ./
 COPY migrations migrations
 COPY src src
 COPY web web
-RUN --mount=type=cache,id=stortop-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=stortop-musl,target=/build/target \
+RUN --mount=type=cache,id=stor-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=stor-musl,target=/build/target \
     cargo build --locked --release \
     && mkdir -p /out/data /out/tmp && chmod 1777 /out/tmp \
-    && cp target/release/stortop /out/stortop \
-    && ! readelf -l /out/stortop | grep -q INTERP
+    && cp target/release/stor /out/stor \
+    && ! readelf -l /out/stor | grep -q INTERP
 
 # Runtime: nothing but the binary, CA certificates and two writable directories.
 FROM scratch
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=builder /out/stortop /usr/local/bin/stortop
+COPY --from=builder /out/stor /usr/local/bin/stor
 COPY --from=builder --chown=10001:10001 /out/data /data
 COPY --from=builder /out/tmp /tmp
 ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 USER 10001:10001
 WORKDIR /data
-EXPOSE 8081
+EXPOSE 8080
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=6 \
-    CMD ["/usr/local/bin/stortop", "healthcheck", "http://127.0.0.1:8081/readyz"]
-ENTRYPOINT ["/usr/local/bin/stortop"]
-CMD ["/etc/stortop/stortop.toml"]
+    CMD ["/usr/local/bin/stor", "healthcheck", "http://127.0.0.1:8080/readyz"]
+ENTRYPOINT ["/usr/local/bin/stor"]
+CMD ["/etc/stor/stor.toml"]

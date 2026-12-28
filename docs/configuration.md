@@ -5,8 +5,8 @@ description: The Stor configuration file, keys, Docker and running from source.
 
 # Configuration
 
-Stor reads one TOML file, passed as the only argument (`stortop <config.toml>`). Start
-from [`config/stortop.example.toml`](../config/stortop.example.toml), which documents
+Stor reads one TOML file, passed as the only argument (`stor <config.toml>`). Start
+from [`config/stor.example.toml`](../config/stor.example.toml), which documents
 every key and its default.
 
 ## Config file
@@ -36,15 +36,15 @@ every key and its default.
 
 | Variable | Purpose |
 |---|---|
-| `STORTOP_MASTER_KEY` | Encrypts payment keys, webhook secrets, delivery data and posts, and (through keys derived from it for one purpose each) signs media links and feed cursors |
-| `STORTOP_ALTCHA_KEY` | Signs proof-of-work challenges |
+| `STOR_MASTER_KEY` | Encrypts payment keys, webhook secrets, delivery data and posts, and (through keys derived from it for one purpose each) signs media links and feed cursors |
+| `STOR_ALTCHA_KEY` | Signs proof-of-work challenges |
 | `RUST_LOG` | Log filter, e.g. `info` (JSON logs on stdout) |
 
 Each key is 32 random bytes as 64 hex characters, and the two must differ:
 
 ```sh
-export STORTOP_MASTER_KEY=$(openssl rand -hex 32) \
-       STORTOP_ALTCHA_KEY=$(openssl rand -hex 32)
+export STOR_MASTER_KEY=$(openssl rand -hex 32) \
+       STOR_ALTCHA_KEY=$(openssl rand -hex 32)
 ```
 
 Back up the database **and** the master key.
@@ -53,11 +53,11 @@ Back up the database **and** the master key.
 
 [`compose.yaml`](../compose.yaml) runs `ghcr.io/payroof/stor:<version>` read-only,
 without capabilities or privilege escalation, as UID 10001, with the database on a
-named volume. Mount your config at `/etc/stortop/stortop.toml` and set
-`bind = "0.0.0.0:8081"` and `database = "sqlite:///data/stortop.sqlite"` in it.
+named volume. Mount your config at `/etc/stor/stor.toml` and set
+`bind = "0.0.0.0:8080"` and `database = "sqlite:///data/stor.db"` in it.
 
 ```sh
-cp config/stortop.example.toml stortop.toml   # edit as above, plus origin,
+cp config/stor.example.toml stor.toml   # edit as above, plus origin,
                                               # store_suffix and payroof_origins
 docker compose up -d                          # or add --build to build locally
 curl -fsS http://127.0.0.1:8081/readyz
@@ -71,7 +71,7 @@ Stor needs a reachable Payroof server (`payroof_origins`) and wildcard DNS and T
 Requires the Rust toolchain pinned in [`rust-toolchain.toml`](../rust-toolchain.toml).
 
 ```sh
-RUST_LOG=info cargo run --locked --release -- config/stortop.example.toml
+RUST_LOG=info cargo run --locked --release -- config/stor.example.toml
 ```
 
 With `google_credentials` set, open `http://127.0.0.1:8081` to create a store (or use

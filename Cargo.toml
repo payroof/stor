@@ -7,11 +7,17 @@ keywords = ["crypto", "ecommerce", "storefront", "payments", "google-sheets"]
 categories = ["web-programming::http-server", "command-line-utilities"]
 readme = "README.md"
 # The published crate holds only what it builds from, plus docs (no apps, CI, tests or Docker).
-include = ["/src/**", "/migrations/**", "/web/**", "/config/stortop.example.toml", "/README.md", "/CHANGELOG.md", "/LICENSE-*", "!**/.DS_Store"]
-version = "0.7.2"
+include = ["/src/**", "/migrations/**", "/web/**", "/config/stor.example.toml", "/README.md", "/CHANGELOG.md", "/LICENSE-*", "!**/.DS_Store"]
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
+
+# crates.io had no free `stor`, so the package and library are `stortop`; the command is `stor`.
+[[bin]]
+name = "stor"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "=1.0.105"
 altcha = "=1.1.0"

@@ -1,18 +1,17 @@
-//! The `stortop` binary: `stortop <config.toml>` serves, `stortop healthcheck [URL]` probes.
+//! The `stor` binary: `stor <config.toml>` serves, `stor healthcheck [URL]` probes.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     let first = args.next();
     if first.as_deref() == Some("healthcheck") {
-        return healthcheck(&args.next().unwrap_or("http://127.0.0.1:8081/readyz".into()));
+        return healthcheck(&args.next().unwrap_or("http://127.0.0.1:8080/readyz".into()));
     }
     tracing_subscriber::fmt()
         .json()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
-    let path = first.ok_or_else(|| {
-        anyhow::anyhow!("usage: stortop <config.toml> | stortop healthcheck [URL]")
-    })?;
+    let path = first
+        .ok_or_else(|| anyhow::anyhow!("usage: stor <config.toml> | stor healthcheck [URL]"))?;
     let config = stortop::config::Config::load(&path)
         .map_err(|error| anyhow::anyhow!("configuration {path}: {error}"))?;
     let app = stortop::startup(config).await?;

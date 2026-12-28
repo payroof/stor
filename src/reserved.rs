@@ -478,7 +478,7 @@ development=true
     #[test]
     fn the_example_configuration_lists_exactly_the_defaults() {
         let example: toml::Table =
-            toml::from_str(include_str!("../config/stortop.example.toml")).unwrap();
+            toml::from_str(include_str!("../config/stor.example.toml")).unwrap();
         let list = |key: &str| -> Vec<String> {
             example[key]
                 .as_array()

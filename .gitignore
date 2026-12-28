@@ -1,10 +1,11 @@
 /target/
 .env
-*.sqlite*
+*.db
+*.db-*
 *.log
 .DS_Store
 node_modules/
-/stortop.toml
+/stor.toml
 /docs/node_modules/
 /docs/.vitepress/cache/
 /docs/.vitepress/dist/

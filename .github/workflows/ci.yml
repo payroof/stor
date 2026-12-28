@@ -23,7 +23,7 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --all-targets
       - run: cargo build --locked --release
-      - run: du -h target/release/stortop | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: du -h target/release/stor | tee -a "$GITHUB_STEP_SUMMARY"
   web:
     name: browser JavaScript
     runs-on: ubuntu-latest

@@ -1,5 +1,5 @@
 //! The configuration file (TOML): where Stor listens, which payment servers it trusts, and
-//! the limits and schedules that keep it small. See `config/stortop.example.toml`.
+//! the limits and schedules that keep it small. See `config/stor.example.toml`.
 use serde::Deserialize;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -270,7 +270,7 @@ mod tests {
     }
     #[test]
     fn the_example_file_is_valid_and_lists_the_default_limits() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/config/stortop.example.toml");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/config/stor.example.toml");
         let config = Config::load(path).unwrap();
         let defaults = Limits::default();
         assert_eq!(config.limits.json_body, defaults.json_body);

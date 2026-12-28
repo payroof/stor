@@ -2,7 +2,7 @@
 //! delivery. Each store is a subdomain mapped to one source (a Google Sheet), and
 //! payments go through a Payroof server.
 //!
-//! The `stortop` binary is [`startup`] plus [`http::router`] and the three [`workers`].
+//! The `stor` binary is [`startup`] plus [`http::router`] and the three [`workers`].
 //! To embed Stor with a custom [`source::Source`] (an in-memory one in tests, say),
 //! build a [`State`] with [`State::new`] and serve it the same way:
 //!
@@ -51,7 +51,7 @@ pub struct State {
     /// Encrypts secrets at rest (payment keys, webhook secrets, delivery content).
     pub master: Zeroizing<[u8; 32]>,
     /// The HMAC secret that signs the anti-abuse challenges. [`startup`] sets it to the
-    /// hex of `STORTOP_ALTCHA_KEY`. A test that makes its own challenges signs them with
+    /// hex of `STOR_ALTCHA_KEY`. A test that makes its own challenges signs them with
     /// the same value.
     pub altcha_key: Zeroizing<String>,
     /// The client for every outgoing call (Payroof servers, Google). Build it without
@@ -91,16 +91,16 @@ impl State {
 }
 pub type App = Arc<State>;
 
-/// Opens the database and reads the keys (`STORTOP_MASTER_KEY`, `STORTOP_ALTCHA_KEY`,
+/// Opens the database and reads the keys (`STOR_MASTER_KEY`, `STOR_ALTCHA_KEY`,
 /// each 32 random bytes as hex, and different) from the environment. Google is a
 /// source only when the config names credentials.
 pub async fn startup(config: config::Config) -> anyhow::Result<App> {
     let db = db::connect(&config.database).await?;
-    let master = crypto::env_key("STORTOP_MASTER_KEY")?;
-    let key = crypto::env_key("STORTOP_ALTCHA_KEY")?;
+    let master = crypto::env_key("STOR_MASTER_KEY")?;
+    let key = crypto::env_key("STOR_ALTCHA_KEY")?;
     anyhow::ensure!(
         *master != *key,
-        "STORTOP_MASTER_KEY and STORTOP_ALTCHA_KEY must differ"
+        "STOR_MASTER_KEY and STOR_ALTCHA_KEY must differ"
     );
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
