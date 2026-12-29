@@ -67,6 +67,8 @@ const symbols = {
   file: "M6 3h8l5 5v13H6ZM14 3v5h5",
   post: "M4 5h16M4 10h16M4 15h10M4 20h7",
   list: "M9 6h11M9 12h11M9 18h11M4 6h1M4 12h1M4 18h1",
+  app: "M3 4h18v16H3ZM3 9h18M6 6.5h.01M9 6.5h.01",
+  map: "M4 4h4v4H4ZM10 4h4v4h-4ZM16 4h4v4h-4ZM4 10h4v4H4ZM10 10h4v4h-4ZM16 10h4v4h-4ZM8 18h8",
 };
 export function icon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -921,6 +923,8 @@ export async function request(
       answers_required: "Answer the required questions first",
       invalid_answers: "Those answers can't be used",
       not_on_sale: "Not on sale right now",
+      cart_limit: "That is more than one bag holds",
+      choice_required: "Choose one of its options first",
     };
     const error = new Error(
       response.status === 429

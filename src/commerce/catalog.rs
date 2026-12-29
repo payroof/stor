@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// A price option. In catalogs (CSV, Google Sheets) and storage the amount is a decimal
 /// in the token's unit, as the merchant wrote it ("0.001"). What `persisted_payments`
 /// returns, and everything after it, holds the exact smallest-unit integer.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Payment {
     pub asset: String,
@@ -205,24 +205,25 @@ pub fn persisted_payments(raw: &str, decimals: &Decimals) -> anyhow::Result<Vec<
     }
     Ok(exact)
 }
-/// What a product is. It decides how the storefront shows it, and nothing about how it is
-/// paid, granted or delivered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What a product is. It decides how the storefront lays it out and speaks of it, and
+/// nothing about how it is paid, granted or delivered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
-    /// Anything counted in units.
+    /// Anything counted in units: a shelf of cards.
+    #[default]
     Goods,
-    /// A file to keep.
+    /// An app, a plugin, a game: a page that presents it, and sells it.
+    Software,
+    /// A file to keep: a book, music, a template.
     Download,
-    /// Software: a key, or access for good or for a period.
-    License,
     /// A membership or a plan: access for a period.
     Subscription,
-    /// Work done for the buyer.
+    /// Work done for the buyer, or time with someone.
     Service,
-    /// Entry to an event.
+    /// Entry to an event, with a seat or without.
     Ticket,
-    /// A place one or a few hold at a time: an ad, a sponsor's spot.
+    /// A place one or a few hold for a while: an ad, a sponsor's spot, a desk.
     Slot,
     /// A gift with nothing owed.
     Donation,
@@ -233,8 +234,8 @@ impl Kind {
     /// What the Type column takes.
     pub const NAMES: [&str; 8] = [
         "goods",
+        "software",
         "download",
-        "license",
         "subscription",
         "service",
         "ticket",
@@ -243,8 +244,8 @@ impl Kind {
     ];
     const TYPES: [Kind; 8] = [
         Kind::Goods,
+        Kind::Software,
         Kind::Download,
-        Kind::License,
         Kind::Subscription,
         Kind::Service,
         Kind::Ticket,
@@ -262,7 +263,7 @@ impl Kind {
         if cell.is_empty() {
             return Ok(match access {
                 Some(access) if access.is_period() => Self::Subscription,
-                Some(_) => Self::License,
+                Some(_) => Self::Software,
                 None => Self::Goods,
             });
         }
@@ -287,24 +288,22 @@ impl Kind {
             .map_or(Self::Post, |at| Self::TYPES[at])
     }
 }
-/// How the storefront is laid out: what its front page is.
+/// What a store's front page is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Front {
     /// Told by what the store has (see [`Front::of`]).
     #[default]
     Auto,
-    /// A grid of products.
+    /// The products, each type laid out its own way.
     Shop,
-    /// A few plans side by side.
-    Plans,
-    /// The posts, with the plans beside them.
+    /// The posts, with what supports them beside.
     Feed,
 }
 impl Front {
-    pub const NAMES: [&str; 4] = ["auto", "shop", "plans", "feed"];
+    pub const NAMES: [&str; 3] = ["auto", "shop", "feed"];
     fn parse(cell: &str) -> Option<Self> {
-        let all = [Self::Auto, Self::Shop, Self::Plans, Self::Feed];
+        let all = [Self::Auto, Self::Shop, Self::Feed];
         match cell.trim() {
             "" => Some(Self::Auto),
             cell => Self::NAMES
@@ -313,9 +312,8 @@ impl Front {
                 .map(|at| all[at]),
         }
     }
-    /// The front page of a store that lists products of these kinds, and has posts or not.
-    /// A store of posts whose products only support it is a feed, a few licenses or
-    /// subscriptions are plans to compare, and anything else is a shop.
+    /// The front page of a store that lists products of these kinds, and has posts or not:
+    /// the feed when its products only support the posts, else the shop.
     pub fn of(self, kinds: &[Kind], posts: bool) -> Self {
         if self != Self::Auto {
             return self;
@@ -326,12 +324,6 @@ impl Front {
                 .all(|k| matches!(k, Kind::Subscription | Kind::Donation))
         {
             Self::Feed
-        } else if (1..=4).contains(&kinds.len())
-            && kinds
-                .iter()
-                .all(|k| matches!(k, Kind::Subscription | Kind::License))
-        {
-            Self::Plans
         } else {
             Self::Shop
         }
@@ -383,20 +375,29 @@ impl Metadata {
     }
 }
 /// One Products row, its payment options resolved against the payment server's tokens.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Product {
     pub sku: String,
     pub kind: Kind,
     pub title: String,
     pub description: String,
-    /// The first price as written, for display: `$25`, `25 USDC`.
-    pub price: String,
-    pub payments: Vec<Payment>,
+    /// What it costs: one tier for a product sold one way. One with choices has a tier for
+    /// each price among them, and starts with the lowest under the name `""`.
+    pub tiers: Vec<Tier>,
     /// How many are sold in all, or with an access period, how many keys may hold it at
-    /// once. None: no limit.
+    /// once. None: no limit. With choices, each of them says so itself.
     pub quantity: Option<i64>,
-    /// What buying it grants the order's access key.
+    /// What buying it grants the order's access key (with choices, what the first does).
     pub access: Option<super::access::Access>,
+    /// The ways it is sold: options, or places on a map.
+    pub choices: Vec<Choice>,
+    /// How the places are laid out (JSON), when the choices are places.
+    pub grid: Option<String>,
+    /// When it takes place: a wall clock's time as written, no time zone.
+    pub held_at: Option<i64>,
+    pub details: Vec<Detail>,
+    /// Each order is paid to an address of its own, not to the product's.
+    pub own_addresses: bool,
     /// The sale window (Unix seconds). Before `from` the product is listed but can't be
     /// bought. From `until` on it is not listed.
     pub from: Option<i64>,
@@ -405,6 +406,83 @@ pub struct Product {
     pub questions: Vec<super::ask::Question>,
     pub images: Vec<String>,
     pub delivery: zeroize::Zeroizing<String>,
+}
+/// A price of a product, by the name its choices refer to it by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tier {
+    pub name: String,
+    /// The first price as written, for display: `$25`, `25 USDC`.
+    pub price: String,
+    pub payments: Vec<Payment>,
+}
+/// One way a product is sold: an option, or a place on its map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    /// Its own SKU: the product's, `~` and a code made of its name ([`choice_sku`]).
+    pub sku: String,
+    pub name: String,
+    pub note: String,
+    /// The [`Tier`] it is sold at.
+    pub tier: String,
+    pub quantity: Option<i64>,
+    pub access: Option<super::access::Access>,
+}
+/// A line of what else is to know of a product: `Where: Main hall`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Detail {
+    pub name: String,
+    pub value: String,
+}
+/// Most options a product has, places a map has, and choices all products of a store have.
+pub const OPTIONS_MAX: usize = 30;
+pub const PLACES_MAX: usize = 2_000;
+pub const CHOICES_MAX: usize = 5_000;
+/// Longest SKU of a product with choices: the rest of 64 is for theirs.
+pub const PARENT_SKU_MAX: usize = 40;
+/// Longest name of a choice, and note on a place, in characters.
+pub const NAME_MAX: usize = 60;
+pub const NOTE_MAX: usize = 200;
+/// The SKU of a product's choice, made of its name alone, so a sold seat stays sold
+/// wherever its cell is moved. A name that doesn't fit an address gets a code of its hash.
+pub fn choice_sku(product: &str, name: &str) -> String {
+    const LONGEST: usize = 64 - PARENT_SKU_MAX - 1;
+    let plain = name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || " -._:,/()'\"".contains(c));
+    let code: String = name
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_'))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if plain && (1..=LONGEST).contains(&code.len()) {
+        format!("{product}~{code}")
+    } else {
+        format!(
+            "{product}~{}",
+            hex::encode(&crate::crypto::hash_bytes(name.as_bytes())[..6])
+        )
+    }
+}
+/// The lowest of several prices, by their first amounts when all are in one unit, else the
+/// first of them.
+pub fn lowest(prices: &[&Price]) -> usize {
+    let amount = |price: &Price| price.amount.parse::<f64>().unwrap_or(f64::MAX);
+    let Some(first) = prices.first() else {
+        return 0;
+    };
+    if !prices
+        .iter()
+        .all(|p| p.unit.eq_ignore_ascii_case(&first.unit))
+    {
+        return 0;
+    }
+    let mut best = 0;
+    for (at, price) in prices.iter().enumerate() {
+        if amount(price) < amount(prices[best]) {
+            best = at;
+        }
+    }
+    best
 }
 pub const MAX_IMAGES: usize = crate::media::IMAGES_MAX;
 /// Product images: up to five Google Drive files or HTTPS links, separated by spaces,
@@ -481,36 +559,63 @@ pub const DESCRIPTION_MAX: usize = 10_000;
 pub const DELIVERY_MAX: usize = 65_536;
 /// Most units a product's Stock (or Seats) counts.
 pub const QUANTITY_MAX: i64 = 1_000_000;
-/// A complete catalog snapshot: at most 1000 products with unique SKUs.
+/// A complete catalog snapshot: at most 1000 products and [`CHOICES_MAX`] choices, all
+/// with unique SKUs.
 pub fn validate_products(products: &[Product]) -> anyhow::Result<()> {
     anyhow::ensure!(products.len() <= 1000, "more than 1000 products");
+    anyhow::ensure!(
+        products.iter().map(|p| p.choices.len()).sum::<usize>() <= CHOICES_MAX,
+        "more than {CHOICES_MAX} options and places in all products"
+    );
+    let count = |quantity: Option<i64>| quantity.is_none_or(|n| (0..=QUANTITY_MAX).contains(&n));
     let mut skus = BTreeSet::new();
     for p in products {
         anyhow::ensure!(
             valid_sku(&p.sku)
-                && skus.insert(&p.sku)
+                && skus.insert(p.sku.as_str())
                 && !p.title.is_empty()
                 && p.title.chars().count() <= TITLE_MAX
                 && p.description.chars().count() <= DESCRIPTION_MAX
                 && p.delivery.len() <= DELIVERY_MAX
-                && p.quantity.is_none_or(|n| (0..=QUANTITY_MAX).contains(&n))
+                && count(p.quantity)
                 && p.images.len() <= MAX_IMAGES
                 && p.questions.len() <= super::ask::MAX_QUESTIONS
                 && p.from.zip(p.until).is_none_or(|(from, until)| until > from),
             "invalid product {}",
             p.sku
         );
-        let mut assets = BTreeSet::new();
-        anyhow::ensure!(
-            (1..=MAX_OPTIONS).contains(&p.payments.len()),
-            "invalid payment count"
-        );
-        for option in &p.payments {
-            asset(&option.asset)?;
+        for choice in &p.choices {
             anyhow::ensure!(
-                assets.insert(&option.asset) && valid_amount(&option.amount),
-                "invalid payment"
+                valid_sku(&choice.sku)
+                    && count(choice.quantity)
+                    && p.tiers.iter().any(|t| t.name == choice.tier),
+                "invalid choice {}",
+                choice.sku
             );
+            anyhow::ensure!(
+                skus.insert(choice.sku.as_str()),
+                "{} is the SKU of two things",
+                choice.sku
+            );
+        }
+        anyhow::ensure!(
+            p.tiers.iter().filter(|t| t.name.is_empty()).count() == 1,
+            "invalid price of {}",
+            p.sku
+        );
+        for option in p.tiers.iter().map(|tier| &tier.payments) {
+            let mut assets = BTreeSet::new();
+            anyhow::ensure!(
+                (1..=MAX_OPTIONS).contains(&option.len()),
+                "invalid payment count"
+            );
+            for payment in option {
+                asset(&payment.asset)?;
+                anyhow::ensure!(
+                    assets.insert(&payment.asset) && valid_amount(&payment.amount),
+                    "invalid payment"
+                );
+            }
         }
     }
     Ok(())
@@ -646,9 +751,9 @@ mod kind_tests {
             Access::parse("lifetime").unwrap(),
         );
         assert_eq!(Kind::parse("", month).unwrap(), Kind::Subscription);
-        assert_eq!(Kind::parse("", lifetime).unwrap(), Kind::License);
+        assert_eq!(Kind::parse("", lifetime).unwrap(), Kind::Software);
         assert_eq!(Kind::parse("", None).unwrap(), Kind::Goods);
-        assert_eq!(Kind::parse("License", month).unwrap(), Kind::License);
+        assert_eq!(Kind::parse("Software", month).unwrap(), Kind::Software);
         assert!(Kind::parse("slot", None).is_err());
         assert!(Kind::parse("subscription", lifetime).is_err());
         // A post is no Type: only a post's Price makes one.
@@ -666,9 +771,29 @@ mod kind_tests {
         assert_eq!(auto.of(&[], true), Front::Feed);
         assert_eq!(auto.of(&[Subscription, Donation], true), Front::Feed);
         assert_eq!(auto.of(&[Subscription, Goods], true), Front::Shop);
-        assert_eq!(auto.of(&[Subscription, License], false), Front::Plans);
-        assert_eq!(auto.of(&[License; 5], false), Front::Shop);
+        assert_eq!(auto.of(&[Subscription, Software], false), Front::Shop);
         assert_eq!(auto.of(&[], false), Front::Shop);
         assert_eq!(Front::Feed.of(&[Goods], false), Front::Feed);
+    }
+    #[test]
+    fn a_choices_sku_is_made_of_its_name() {
+        assert_eq!(choice_sku("show", "A12"), "show~A12");
+        assert_eq!(choice_sku("call", "10:00 Mon"), "call~10-00-Mon");
+        assert_eq!(choice_sku("ad", "Sidebar, top"), "ad~Sidebar-top");
+        assert_ne!(choice_sku("c", "C++"), choice_sku("c", "C"));
+        // Another alphabet or a long name still gets one, always the same.
+        let far = choice_sku("show", "Балкон 1");
+        assert!(valid_sku(&far) && far == choice_sku("show", "Балкон 1"));
+        assert_ne!(far, choice_sku("show", "Балкон 2"));
+        assert!(valid_sku(&choice_sku(&"x".repeat(40), &"y".repeat(60))));
+    }
+    #[test]
+    fn the_lowest_price_is_told_within_one_unit_only() {
+        let of = |cells: &[&str]| {
+            let prices: Vec<Price> = cells.iter().map(|c| prices(c).unwrap().remove(0)).collect();
+            lowest(&prices.iter().collect::<Vec<_>>())
+        };
+        assert_eq!(of(&["50 USD", "20 usd", "30 USD"]), 1);
+        assert_eq!(of(&["50 USD", "0.01 ETH"]), 0);
     }
 }

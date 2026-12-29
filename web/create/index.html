@@ -102,24 +102,13 @@
             <span class="cell-label">Next, connect payments</span>
             <span>
               In Payroof Wallet: Project → Stores → <b>Connect store</b>. It gives a <b>URL</b>
-              (your payment server) and a <b>KEY</b> (it lets Stor create a payment address for
-              each order and can't move funds). Paste both into the sheet's Payments tab.
-            </span>
-          </div>
-        </div>
-        <div class="sheet-row todo">
-          <span class="row-head" aria-hidden="true">3</span>
-          <div class="cell">
-            <span class="cell-label">Then, in Google Sheets</span>
-            <span>
-              Stor adds a Tokens tab whose formulas fetch USD rates from CoinGecko. Google warns
-              <q>Some formulas are trying to send and receive data from external parties</q>:
-              click <b>Allow access</b>. Until then, prices in USD can't be converted.
+              (your payment server) and a <b>KEY</b> (it lets Stor create payment addresses
+              and can't move funds). Paste both into the sheet's Payments tab.
             </span>
           </div>
         </div>
         <div class="sheet-row">
-          <span class="row-head" aria-hidden="true">4</span>
+          <span class="row-head" aria-hidden="true">3</span>
           <div class="cell actions">
             <a id="open-sheet" class="button create-cell" target="_blank" rel="noopener noreferrer" data-icon="sheet">Open sheet</a>
             <a id="open-store" class="button secondary" target="_blank" rel="noopener noreferrer" data-icon="external">Store</a>
@@ -167,17 +156,11 @@
             <span class="row-head" aria-hidden="true">3</span>
             <span class="cell"><span class="cell-label">Connect payments</span>
               <span>In Payroof Wallet: Project → Stores → Connect store. Paste its URL (your payment
-                server) and KEY (creates a payment address per order, can't move funds) into the
-                Payments tab. Stor then lists your tokens in a Tokens tab.</span></span>
+                server) and KEY (creates payment addresses, can't move funds) into the
+                Payments tab. Stor then lists your tokens, with their dollar rates, in a Tokens tab.</span></span>
           </div>
           <div class="sheet-row">
             <span class="row-head" aria-hidden="true">4</span>
-            <span class="cell"><span class="cell-label">Allow access</span>
-              <span>Google asks once to let the Tokens tab fetch USD rates from CoinGecko: click
-                <b>Allow access</b>.</span></span>
-          </div>
-          <div class="sheet-row">
-            <span class="row-head" aria-hidden="true">5</span>
             <span class="cell"><span class="cell-label">Sell</span>
               <span>Edit everything in the sheet. Each row's Status says if something needs fixing. Paid
                 orders appear in Orders. The address and the

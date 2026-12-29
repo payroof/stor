@@ -51,6 +51,9 @@ pub struct Config {
     /// Sends sellers' events through this relay (see [`crate::events::relay`]). Omitted:
     /// directly.
     pub relay: Option<String>,
+    /// Where dollar rates are read: CoinGecko's `simple/price`, or one that answers like it.
+    #[serde(default = "rates_url")]
+    pub rates_url: String,
     #[serde(default)]
     pub trusted_proxies: Vec<crate::trusted_proxy::Cidr>,
     /// Store names refused whole (impersonation, phishing bait). Given, it replaces the
@@ -63,6 +66,9 @@ pub struct Config {
     pub blocked_words: Vec<String>,
     #[serde(default)]
     pub limits: Limits,
+}
+fn rates_url() -> String {
+    "https://api.coingecko.com/api/v3/simple/price".into()
 }
 fn sync_seconds() -> i64 {
     120
@@ -226,6 +232,12 @@ impl Config {
         if let Some(relay) = &c.relay {
             check_relay(relay, c.development)?;
         }
+        let rates =
+            url::Url::parse(&c.rates_url).map_err(|_| anyhow::anyhow!("rates_url is not a URL"))?;
+        anyhow::ensure!(
+            rates.scheme() == "https" || (c.development && rates.scheme() == "http"),
+            "rates_url must be an HTTPS URL"
+        );
         anyhow::ensure!(
             (30..=3600).contains(&c.sync_seconds) && (1..=365).contains(&c.deactivate_after_days),
             "invalid sync schedule"

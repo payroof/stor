@@ -10,11 +10,15 @@
     <script src="/store-theme.js"></script>
     <script src="/theme.js"></script>
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/layouts.css" />
     <link rel="stylesheet" href="/store.css" />
     <link rel="modulepreload" href="/ui.js" />
     <link rel="modulepreload" href="/markdown.js" />
     <link rel="modulepreload" href="/posts.js" />
     <link rel="modulepreload" href="/products.js" />
+    <link rel="modulepreload" href="/layouts.js" />
+    <link rel="modulepreload" href="/map.js" />
+    <link rel="modulepreload" href="/skeleton.js" />
     <link rel="modulepreload" href="/proof.js" />
     <link rel="modulepreload" href="/qr.js" />
     <script type="module" src="/app.js"></script>
@@ -65,7 +69,13 @@
       </div>
     </header>
     <main id="main" class="store-main" tabindex="-1">
-      <div id="home-view">
+      <div id="boot">
+        <div class="skeleton bone-shop" role="status" aria-label="Loading">
+          <div class="bone-tools"><span class="bone chip"></span><span class="bone chip"></span></div>
+          <span class="bone picture"></span>
+        </div>
+      </div>
+      <div id="home-view" hidden>
         <p id="order-resume" class="resume" hidden>
           <span data-icon="clock" aria-hidden="true"></span>
           <span id="order-resume-text"></span>
@@ -84,21 +94,15 @@
         <nav id="tabs" class="tabs" aria-label="Store" hidden></nav>
         <div id="shop-view">
           <div id="kinds" class="kinds" role="group" aria-label="Type" hidden></div>
-          <div class="catalog-tools">
-            <label id="search-field" class="search-field" hidden>
+          <div id="shop-tools" class="catalog-tools" hidden>
+            <label id="search-field" class="search-field">
               <span class="sr-only">Search products</span>
               <span class="search-icon" data-icon="search" aria-hidden="true"></span>
               <input id="search" type="search" placeholder="Search" autocomplete="off" />
             </label>
             <p id="catalog-count" class="catalog-count" aria-live="polite"></p>
-            <div id="catalog-view" class="segmented" role="group" aria-label="View" hidden>
-              <button type="button" data-view="cards" aria-pressed="true" data-icon="grid">Cards</button>
-              <button type="button" data-view="list" aria-pressed="false" data-icon="list">List</button>
-            </div>
           </div>
-          <section id="catalog" class="product-grid" aria-label="Products">
-            <p class="loading-text"><span class="spinner" role="img" aria-label="Loading"></span></p>
-          </section>
+          <div id="catalog" class="shop-sections"></div>
         </div>
         <div id="posts-view" class="feed" hidden>
           <aside id="feed-offers" class="feed-offers" aria-label="Support this store" hidden></aside>
@@ -119,21 +123,31 @@
       <article id="product-view" class="product-page" hidden>
         <div id="product-missing" hidden></div>
         <div id="product-found" class="product-layout">
-          <div class="product-main">
-            <div id="product-gallery" class="gallery">
-              <div id="product-image" class="gallery-main" role="group" aria-label="Photos"></div>
-              <div id="product-thumbs" class="gallery-thumbs"></div>
+          <a id="product-back" class="back-link" href="/" data-nav data-icon="back">All products</a>
+          <header class="product-head">
+            <div id="product-date" hidden></div>
+            <div class="product-names">
+              <h1 id="product-title" tabindex="-1"></h1>
+              <p id="product-tagline" class="product-tagline" hidden></p>
+              <div id="product-status" class="row wrap"></div>
+              <button id="product-jump" class="button" type="button" hidden>
+                <span id="product-jump-label"></span><span id="product-jump-price"></span>
+              </button>
             </div>
-            <section id="product-about" class="product-about" aria-labelledby="about-heading">
-              <h2 id="about-heading" class="section-label">About</h2>
-              <div id="product-description" class="product-description"></div>
-              <dl id="product-facts" class="facts"></dl>
-            </section>
+          </header>
+          <div id="product-gallery" class="gallery">
+            <div id="product-image" class="gallery-main" role="group" aria-label="Photos"></div>
+            <div id="product-thumbs" class="gallery-thumbs"></div>
           </div>
-          <div class="product-info">
-            <a id="product-back" class="back-link" href="/" data-nav data-icon="back">All products</a>
-            <h1 id="product-title" tabindex="-1"></h1>
-            <div id="product-status" class="row wrap"></div>
+          <section id="product-map" class="product-map" aria-label="Map" hidden></section>
+          <section id="product-about" class="product-about" aria-labelledby="about-heading">
+            <h2 id="about-heading" class="section-label">About</h2>
+            <div id="product-description" class="product-description"></div>
+            <dl id="product-facts" class="facts"></dl>
+          </section>
+          <div id="product-buybox" class="product-buybox">
+            <section id="product-options" class="product-options" aria-label="Options" hidden></section>
+            <section id="product-picked" class="product-picked" aria-label="Your places" aria-live="polite" hidden></section>
             <section class="price-panel" aria-labelledby="price-heading">
               <h2 id="price-heading" class="sr-only">Price</h2>
               <div id="product-payments" class="price"></div>
@@ -213,6 +227,9 @@
                 <span id="payment-network" class="network"></span>
               </span>
             </div>
+            <p id="payment-exact" class="pay-row pay-exact" hidden>
+              Send this amount to the last digit: it tells your payment from others at this address.
+            </p>
             <div id="payment-progress-box" class="pay-row progress-box" hidden>
               <div class="row between caption">
                 <span id="payment-progress-label">Received</span>
@@ -244,6 +261,7 @@
             <span id="order-total-label">Total</span>
             <strong id="order-total"></strong>
           </div>
+          <p id="order-mark" class="caption muted order-mark" hidden></p>
         </div>
         <div id="delivery" class="stack" hidden></div>
       </section>

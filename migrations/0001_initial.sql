@@ -56,17 +56,32 @@ CREATE TABLE products (
   sku TEXT NOT NULL,
   -- What it is (see `Kind`): how the storefront shows it. `post` is one post of the Posts
   -- tab, sold by itself: its SKU is the post's ID.
-  kind TEXT NOT NULL CHECK(kind IN ('goods','download','license','subscription','service','ticket','slot','donation','post')),
+  kind TEXT NOT NULL CHECK(kind IN ('goods','software','download','subscription','service','ticket','slot','donation','post')),
+  -- A product sold in several ways (`choice`) has a row of its own for each: an option
+  -- (`options`), or a place on a map (`map`). Such a row names its product in `parent`, is
+  -- called `name` there, and is what the bag, stock, access and orders hold. The product
+  -- itself is then only shown. What a product says of itself (its description, images,
+  -- questions, sale window, delivery) is kept on the product's own row alone.
+  parent TEXT,
+  name TEXT NOT NULL DEFAULT '',
+  -- What the merchant wrote beside a place: `by the window`.
+  note TEXT NOT NULL DEFAULT '',
+  choice TEXT NOT NULL DEFAULT '' CHECK(choice IN ('','options','map')),
+  -- Which of the product's prices it is sold at (see `prices`).
+  tier TEXT NOT NULL DEFAULT '',
   -- Its place in the tab, which is the order the storefront lists products in.
   position INTEGER NOT NULL DEFAULT 0,
   title TEXT NOT NULL,
   description TEXT NOT NULL,
-  -- The first price as the merchant wrote it, for display: `$25`, `25 USDC`.
-  price TEXT NOT NULL DEFAULT '',
   -- What buying it grants the order's access key: NULL (nothing), `lifetime`, or a
   -- period such as `1 month`.
   access TEXT,
-  payments_json TEXT NOT NULL,
+  -- When it takes place, as the merchant wrote it (a wall clock, no time zone), and what
+  -- else is to know of it: `[{"name","value"}]`.
+  held_at INTEGER,
+  details_json TEXT NOT NULL DEFAULT '[]',
+  -- Whether its orders are paid to one address, the product's own, or each to its own.
+  address TEXT NOT NULL DEFAULT 'product' CHECK(address IN ('product','order')),
   -- The product's media references, as written by `Reference`: `drive:<ID>` or a link.
   images_json TEXT NOT NULL DEFAULT '[]',
   -- The sale window, as the Products tab's From and Until (NULL: no limit). Before `sale_from`
@@ -85,9 +100,36 @@ CREATE TABLE products (
   active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
   delivery_ciphertext TEXT NOT NULL,
   source_revision INTEGER NOT NULL,
+  -- Of everything the source says of it: an unchanged product is left as it is.
+  digest BLOB,
   PRIMARY KEY(store_id,sku),
+  CHECK(parent IS NULL OR choice=''),
   CHECK(capacity>=reserved+CASE WHEN access IS NULL OR access='lifetime' THEN sold ELSE 0 END),
   CHECK(sale_until IS NULL OR sale_from IS NULL OR sale_until>sale_from)
+);
+
+CREATE INDEX product_choices ON products(store_id,parent,position) WHERE parent IS NOT NULL;
+-- What a product costs, by tier: `''` for the product itself (for one with choices, the
+-- lowest, shown as `from`), and one for each other price its options or places have. Rates
+-- change these often and the products never.
+CREATE TABLE prices (
+  store_id TEXT NOT NULL,
+  sku TEXT NOT NULL,
+  tier TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  -- The first price as the merchant wrote it, for display: `$25`, `25 USDC`.
+  price TEXT NOT NULL,
+  payments_json TEXT NOT NULL,
+  PRIMARY KEY(store_id,sku,tier),
+  FOREIGN KEY(store_id,sku) REFERENCES products(store_id,sku)
+);
+-- How the places of a product with a map are laid out: the grid as last read.
+CREATE TABLE maps (
+  store_id TEXT NOT NULL,
+  sku TEXT NOT NULL,
+  grid_json TEXT NOT NULL,
+  PRIMARY KEY(store_id,sku),
+  FOREIGN KEY(store_id,sku) REFERENCES products(store_id,sku)
 );
 
 CREATE TABLE customers (
@@ -157,7 +199,11 @@ CREATE TABLE orders (
   id TEXT NOT NULL,
   customer_hash BLOB NOT NULL,
   connection_id TEXT NOT NULL,
+  -- What the payment server knows its address by: the order's own ID, or with a `shared`
+  -- address the product's (`shop.sku`) or the store's (`shop`, for several products paid
+  -- together). Orders at a shared address are told apart by their exact amount.
   reference TEXT NOT NULL,
+  shared INTEGER NOT NULL DEFAULT 0 CHECK(shared IN (0,1)),
   status TEXT NOT NULL CHECK(status IN ('creating','awaiting_payment','partial','seen','delivered','expired','late_payment','manual_review','failed')),
   chain TEXT NOT NULL,
   asset TEXT NOT NULL,
@@ -180,7 +226,6 @@ CREATE TABLE orders (
   due_at INTEGER,
   PRIMARY KEY(store_id,id),
   CHECK((access_hash IS NULL)=(access_ciphertext IS NULL)),
-  UNIQUE(store_id,connection_id,reference),
   FOREIGN KEY(store_id,customer_hash) REFERENCES customers(store_id,id_hash),
   FOREIGN KEY(store_id,connection_id) REFERENCES connections(store_id,id)
 );
@@ -188,9 +233,14 @@ CREATE TABLE orders (
 CREATE INDEX order_deadline ON orders(due_at) WHERE due_at IS NOT NULL;
 CREATE INDEX order_mapping ON orders(created_at) WHERE status='creating';
 CREATE INDEX order_dead ON orders(expires_at) WHERE status IN ('expired','failed');
+-- Which order a payment is for, and which amounts a shared address has seen used.
+CREATE INDEX order_reference ON orders(store_id,reference,asset,expected_amount,created_at);
+-- Two open orders never wait for the same amount at the same address.
+CREATE UNIQUE INDEX order_open_amount ON orders(store_id,reference,asset,expected_amount)
+WHERE status IN ('creating','awaiting_payment','partial','seen');
 CREATE INDEX order_customer ON orders(store_id,customer_hash);
 CREATE INDEX order_access ON orders(store_id,access_hash) WHERE access_hash IS NOT NULL;
-CREATE TRIGGER immutable_order BEFORE UPDATE OF store_id,id,customer_hash,connection_id,reference,chain,asset,expected_amount,items_json,delivery_ciphertext,access_hash,access_ciphertext,answers_ciphertext ON orders
+CREATE TRIGGER immutable_order BEFORE UPDATE OF store_id,id,customer_hash,connection_id,reference,shared,chain,asset,expected_amount,items_json,delivery_ciphertext,access_hash,access_ciphertext,answers_ciphertext ON orders
 BEGIN SELECT RAISE(ABORT,'immutable_order'); END;
 CREATE TRIGGER immutable_codes BEFORE UPDATE OF codes_ciphertext ON orders
 WHEN OLD.codes_ciphertext IS NOT NULL
@@ -223,6 +273,31 @@ CREATE TABLE payments (
   PRIMARY KEY(store_id,order_id,transfer),
   FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
 );
+CREATE INDEX payment_transfer ON payments(store_id,transfer);
+
+-- What reached a shared address and fits no order there: another amount than any asked
+-- for, or a payment made without an order. Nobody is credited. Once confirmed the seller
+-- is told (Orders row and `payment.unclaimed` event), to refund it or to give access.
+CREATE TABLE unclaimed_payments (
+  store_id TEXT NOT NULL,
+  connection_id TEXT NOT NULL,
+  transfer TEXT NOT NULL,
+  reference TEXT NOT NULL,
+  chain TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  address TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  transaction_id TEXT NOT NULL,
+  payer TEXT,
+  confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1)),
+  block_time INTEGER NOT NULL,
+  -- When its Orders row is tried next, until it is written.
+  next_attempt INTEGER NOT NULL DEFAULT 0,
+  written_at INTEGER,
+  PRIMARY KEY(store_id,transfer),
+  FOREIGN KEY(store_id,connection_id) REFERENCES connections(store_id,id)
+);
+CREATE INDEX unclaimed_due ON unclaimed_payments(store_id,next_attempt) WHERE confirmed=1 AND written_at IS NULL;
 
 -- What reached an order's addresses in another token or on another network than the order
 -- asked for. It counts toward nothing and never blocks the order: a correct payment still
@@ -313,9 +388,10 @@ CREATE TABLE event_outbox (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE DEFAULT ('evt_'||lower(hex(randomblob(16)))),
   store_id TEXT NOT NULL,
-  order_id TEXT NOT NULL,
-  type TEXT NOT NULL CHECK(type IN ('order.paid','order.late_payment','order.manual_review','order.stray_payment')),
-  -- The stray payment an `order.stray_payment` is about, empty for the others.
+  -- NULL for a `payment.unclaimed`, which is no order's.
+  order_id TEXT,
+  type TEXT NOT NULL CHECK(type IN ('order.paid','order.late_payment','order.manual_review','order.stray_payment','payment.unclaimed')),
+  -- The payment an `order.stray_payment` or `payment.unclaimed` is about, empty for the others.
   transfer TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
   attempts INTEGER NOT NULL DEFAULT 0,
@@ -323,6 +399,7 @@ CREATE TABLE event_outbox (
   last_status INTEGER,
   failed_at INTEGER,
   UNIQUE(store_id,order_id,type,transfer),
+  CHECK((order_id IS NULL)=(type='payment.unclaimed')),
   FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
 );
 CREATE INDEX event_queue ON event_outbox(store_id,seq) WHERE failed_at IS NULL;
@@ -348,6 +425,18 @@ BEGIN
   SELECT NEW.store_id,NEW.order_id,'order.stray_payment',NEW.transfer
   FROM stores WHERE id=NEW.store_id AND events_url IS NOT NULL
   ON CONFLICT DO NOTHING;
+END;
+CREATE TRIGGER event_unclaimed_new AFTER INSERT ON unclaimed_payments WHEN NEW.confirmed=1
+BEGIN
+  INSERT INTO event_outbox(store_id,type,transfer)
+  SELECT NEW.store_id,'payment.unclaimed',NEW.transfer
+  FROM stores WHERE id=NEW.store_id AND events_url IS NOT NULL;
+END;
+CREATE TRIGGER event_unclaimed_confirmed AFTER UPDATE OF confirmed ON unclaimed_payments WHEN NEW.confirmed=1 AND OLD.confirmed=0
+BEGIN
+  INSERT INTO event_outbox(store_id,type,transfer)
+  SELECT NEW.store_id,'payment.unclaimed',NEW.transfer
+  FROM stores WHERE id=NEW.store_id AND events_url IS NOT NULL;
 END;
 
 -- What the source's Access tab grants, as last read: one row per granting row (revoked
@@ -438,18 +527,19 @@ CREATE INDEX code_outbox_due ON code_outbox(store_id,next_attempt) WHERE written
 
 -- The free codes of each product that has any, used or not: those the tab lists with no
 -- order, less the ones Stor assigned that the tab doesn't show yet, and less the ones held
--- for orders in checkout. With no Codes tab there are none, so such a product is never
--- sold without one.
+-- for orders in checkout. The options and places of a product draw from its one pool. With
+-- no Codes tab there are none, so such a product is never sold without one.
 CREATE VIEW code_pool AS
 SELECT p.store_id,p.sku,CASE WHEN s.codes_tab IS NULL THEN 0 ELSE MAX(0,
   (SELECT COUNT(*) FROM codes c
-   WHERE c.store_id=p.store_id AND c.sku=p.sku AND c.order_id=''
+   WHERE c.store_id=p.store_id AND c.sku=COALESCE(p.parent,p.sku) AND c.order_id=''
      AND NOT EXISTS(SELECT 1 FROM code_outbox o
                     WHERE o.store_id=c.store_id AND o.hash=c.hash
                       AND (o.written_at IS NULL OR o.written_at>=s.codes_read_at)))
-  -p.codes_reserved) END AS free
+  -(SELECT q.codes_reserved FROM products q
+    WHERE q.store_id=p.store_id AND q.sku=COALESCE(p.parent,p.sku))) END AS free
 FROM products p JOIN stores s ON s.id=p.store_id
-WHERE EXISTS(SELECT 1 FROM codes c WHERE c.store_id=p.store_id AND c.sku=p.sku);
+WHERE EXISTS(SELECT 1 FROM codes c WHERE c.store_id=p.store_id AND c.sku=COALESCE(p.parent,p.sku));
 
 -- What can be bought of each product now (NULL: no limit): what Stock or Seats allow, or
 -- when it has a pool of codes, the smaller of that and the free codes (`pooled`, NULL
@@ -459,6 +549,18 @@ SELECT l.store_id,l.sku,l.taken,
        MIN(COALESCE(l.available,c.free),COALESCE(c.free,l.available)) AS available,
        c.free AS pooled
 FROM stock_left l LEFT JOIN code_pool c ON c.store_id=l.store_id AND c.sku=l.sku;
+
+-- What the choices of a product have together: how many there are and how many can still be
+-- bought, what is taken, and what is left (NULL when one of them has no limit). Codes are
+-- the product's, so no more is left than it has free.
+CREATE VIEW choice_stock AS
+SELECT c.store_id,c.parent AS sku,COUNT(*) AS total,
+       SUM(s.available IS NULL OR s.available>0) AS open,SUM(s.taken) AS taken,
+       CASE WHEN SUM(s.available IS NULL)>0 THEN NULL
+            ELSE MIN(SUM(s.available),COALESCE(MAX(s.pooled),SUM(s.available))) END AS available
+FROM products c JOIN stock s ON s.store_id=c.store_id AND s.sku=c.sku
+WHERE c.parent IS NOT NULL AND c.active=1
+GROUP BY c.store_id,c.parent;
 
 -- The Drive files the source's Products and Posts tabs name, as last read: what each is,
 -- learnt once from Drive when a row first named it. Stor keeps no file. A media link is

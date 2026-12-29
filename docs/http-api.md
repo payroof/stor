@@ -17,12 +17,14 @@ isolation.
 | Auth | Method · route | Body / result |
 |---|---|---|
 | Public | `GET /v1/info` | `share_with` (the account to share a sheet with), `store_suffix` |
-| Public | `GET /v1/templates/{Tab}.csv` | A new store's tab as Stor would add it, for making it by hand: `Store`, `Products`, `Posts`, `Payments`, `Orders`, `Access`, `Tokens` or `Codes` (Stor's own host only. Else `404`) |
+| Public | `GET /v1/templates/{Tab}.csv` | A new store's tab as Stor would add it, for making it by hand: `Store`, `Products`, `Posts`, `Payments`, `Orders`, `Access`, `Tokens`, `Codes`, or an example of a map: `Hall`, `Website`, `Timetable` (Stor's own host only. Else `404`) |
 | Public | `GET /v1/altcha?purpose=store` | Store-creation proof challenge |
 | Proof | `POST /v1/stores` | `subdomain`, `source`, optional `payments`, `altcha` → `201` |
 | Public | `GET /v1/altcha?purpose=checkout` | Store-bound checkout challenge |
 | Public | `GET /` · `/shop` · `/posts` · `/p/{sku}` · `/post/{id}` | Storefront page, one document for all (store hosts only). A malformed `sku` or `id` is `404` |
 | Cookie | `GET /v1/catalog` · `GET /v1/cart` | Catalog / current cart |
+| Cookie | `GET /v1/products/{sku}/map` | The [places](#options-and-places) of a product sold by them |
+| Cookie | `POST /v1/cart` | `{"skus":["show~A5","show~A6"],"answers":["Ada"]}`: one of each, all of them or none |
 | Cookie | `PUT /v1/cart/{sku}` | `{"quantity":2}` → **set**, not increment. With questions: `{"quantity":2,"answers":["Ada",""]}` ([answers](#questions-and-sale-windows)) |
 | Cookie | `DELETE /v1/cart/{sku}` · `DELETE /v1/cart` | Remove item / clear cart |
 | Cookie | `PATCH /v1/cart` | `{"access":"<key>"}` or `{"access":null}`: the access key the bag buys for |
@@ -92,12 +94,12 @@ each product's and post's Status and sums it up in the Store tab's STATUS (`Live
 
 ## Storefront
 
-The front page is what the store's `layout` says: a grid of products with a filter by type, a few
-plans side by side, or the feed of posts. The other view, when there is one, is at `/shop` or
+The front page is what the store's `layout` says: the shop, a section for each type of product laid
+out its own way, or the feed of posts. The other view, when there is one, is at `/shop` or
 `/posts`. A card opens the product's page at `/p/{sku}`, a post its own at `/post/{id}` (History API
 navigation: Back/Forward, reloads and shared links work, an unknown one shows a not-found
-state). A product's `kind` decides its button, how its stock is worded and whether a quantity
-is asked. The product page has a gallery of up to 5
+state). A product's `kind` decides how it is laid out in the list and on its page, its button, how
+its stock is worded and whether a quantity is asked. While a page is on its way its shape is shown. The product page has a gallery of up to 5
 photos, payment options, the product's questions (if it asks any), quantity and add to
 bag, a sold-out state, "On sale from …" before a sale window opens, and the
 description, in Markdown. Checkout offers shared-asset payment
@@ -149,7 +151,8 @@ the Wallet.
 | `--store-font` | Local/system font stack |
 
 Stable classes: `.store`, `.store-header`, `.store-brand`, `.store-hero` (title intro),
-`.product-grid`, `.product-card`, `.product-title`, `.product-description`,
+`.shop-section` (with `data-kind`), `.product-grid`, `.product-card`, `.showcase`, `.book`, `.row-card`,
+`.board`, `.support`, `.option`, `.map-grid`, `.map-place`, `.product-title`, `.product-description`,
 `.product-price`, `.product-action`, `.plan`, `.post`, `.post-title`, `.lock`, `.cart`, `.cart-item`, `.cart-summary`,
 `.checkout`, `.payment`, `.delivery`. Other DOM details are internal.
 
@@ -168,7 +171,7 @@ Written in the cell as `dark` followed by the CSS, the first rule fixes the dark
 
 Health endpoints accept no body: `/healthz` returns `{"alive":true}`.
 `/readyz` returns `{"ready":true}`, or an error when the database can't answer. Static browser resources are `/`,
-`/app.js`, `/proof.js`, `/ui.js`, `/markdown.js`, `/posts.js`, `/products.js`, `/qr.js`, `/theme.js`, `/style.css` and `/favicon.svg`. `/store.css` and `/store-theme.js` are a store's own style and theme. They contain no credentials.
+`/app.js`, `/proof.js`, `/ui.js`, `/markdown.js`, `/posts.js`, `/products.js`, `/layouts.js`, `/map.js`, `/skeleton.js`, `/layouts.css`, `/qr.js`, `/theme.js`, `/style.css` and `/favicon.svg`. `/store.css` and `/store-theme.js` are a store's own style and theme. They contain no credentials.
 ALTCHA returns the challenge object. Solve it and submit
 `{"challenge":{…},"solution":{…}}` with the purpose-bound operation.
 
@@ -329,6 +332,7 @@ GET `/v1/orders/{id}` return the customer-owned immutable order:
   "paid": "0",
   "remaining": "2000",
   "address": "0x...",
+  "exact": true,
   "asset_display": {
     "id": "eip155:1/slip44:60",
     "chain": "eip155:1",
@@ -353,6 +357,12 @@ GET `/v1/orders/{id}` return the customer-owned immutable order:
 
 Each item of an order whose product asked questions carries `answers`:
 `[{"question":"Name on the receipt","answer":"Ada"}]`, from the order's sealed copy.
+
+With `exact`, other orders are paid to the same address and this one is told by its `amount`, to the
+last digit: it may be a hair over the sum of the lines (a hundredth at most). One transfer of exactly
+that amount pays it. Any other is the seller's to settle (`payment.unclaimed`), and `partial` and
+`stray` never occur. Without it, the address is the order's own. See
+[Addresses](google-sheets.md#addresses).
 
 An order has one payment address on each network the payment server watches for it; they
 may differ, and `address` is the one on the order's own network. The buyer has an hour
@@ -401,11 +411,33 @@ device finds what they bought. Each has `id`, `status`, `created_at`, `expires_a
 Through a key, an order's `answers` are left out. There is no cross-tenant order lookup.
 
 
-`kind` is the product's Type (`goods`, `download`, `license`, `subscription`, `service`, `ticket`,
+`kind` is the product's Type (`goods`, `software`, `download`, `subscription`, `service`, `ticket`,
 `slot`, `donation`), or `post` for a post sold by itself, which is in carts and orders and never
 in the catalog: put it in the cart by the post's ID. `opens` is how many posts a product opens.
 `available` is how many can be bought now, `null` when there is no limit. `description` is
-Markdown. `store.layout` is `shop`, `plans` or `feed`, already chosen when the sheet says `auto`.
+Markdown, `date` a wall clock's time (`2027-01-15T19:00`, no time zone, or `null`) and `details` a list
+of `{"name","value"}`. `price_from` says that `price` is the lowest of several. `free_at` is when a
+product that is taken for a while is free again. `store.layout` is `shop` or `feed`, already chosen when the sheet says `auto`.
+
+### Options and places
+
+`choice` is `""` for a product sold one way, `options` or `map`. One with choices is bought by the SKU
+of one of them, never by its own (`400 choice_required`). `choices` counts them, `open_choices` those
+that can be bought now, and `available` what they have left together.
+
+`options` lists the options: `{"sku","name","price","payment_options","available","access","renewal",
+"free_at"}`. Places are many, and are read by themselves, `GET /v1/products/{sku}/map`:
+
+```json
+{"rows": 9, "columns": 14,
+ "cells": [{"r":0,"c":3,"h":1,"w":11,"text":"STAGE"}, {"r":2,"c":3,"h":1,"w":1,"sku":"show~A1"}],
+ "tiers": [{"name":"Front","price":"$35","payment_options":[…]}],
+ "places": [{"sku":"show~A1","name":"A1","tier":"Front","note":"","available":1,
+             "access":null,"renewal":false,"free_at":null}]}
+```
+
+A cell is a label (`text`) or a place (`sku`), `r` and `c` where it begins and `h` and `w` how far it
+reaches. A bag line and an order's item name their product in `parent`.
 
 Catalog products and cart items carry `access` and `renewal` (the bag's key holds the
 product already, so buying it again extends it and takes no stock). The cart carries
@@ -421,7 +453,7 @@ events.
   "id": "evt_...",
   "event": "confirmed",
   "project_id": "prj_...",
-  "reference": "ord_...",
+  "reference": "shop.guide",
   "chain": "eip155:1",
   "asset": "eip155:1/slip44:60",
   "address": "0x...",
@@ -450,8 +482,11 @@ fields are ignored.
 - A transfer is one however often it is reported, by event `id` and by `transfer`. A
   confirmed one never goes back to `seen`, and one mined again after a reorganisation
   takes its new block's time.
-- It counts for the order whose ID is `reference`, at the address that order has on
-  `chain`. Anything else (another address, a chain the order has no address on, an unknown
+- `reference` names the address: an order's own ID, or an address many orders share: `shop.sku` for a
+  product of the store `shop`, `shop` for its common one (`shop~2…` for a further one, once every
+  amount at the first is waited for). At an order's own address the transfer counts for that order.
+  At a shared one it counts for the order that asked for exactly this amount of this asset there, and
+  stays with it whatever is reported later; one that fits none is kept as unclaimed. Anything else (another address, a chain the order has no address on, an unknown
   reference) is logged, remembered and answered 204: sending it again couldn't help.
 - **204 means stored**: it is answered only after the commit. A database that can't be
   written, a full disk included, is a 5xx with nothing applied, and the server sends the
@@ -570,7 +605,7 @@ Use codes/status, not message wording. No error exposes credentials or SQL.
 | 405 | Method mismatch |
 | 502 | Source or payment server failed (`source_unavailable`, `mapping_unavailable`, `media_unavailable`) |
 | 408 | Request timeout |
-| 409 | Taken subdomain or sheet, inventory or payment conflict, a product not on sale (`not_on_sale`) or a required question unanswered (`answers_required`) |
+| 409 | Taken subdomain or sheet, inventory or payment conflict, a product not on sale (`not_on_sale`), more lines than a bag holds (`cart_limit`) or a required question unanswered (`answers_required`) |
 | 422 | Sheet unreachable, read-only or ambiguous |
 | 413 | Body too large |
 | 416 | A media range outside the file (`range_not_satisfiable`) |

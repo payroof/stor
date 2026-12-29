@@ -4,24 +4,24 @@
 //! the Store tab's STATUS and in full on each row's own Status.
 use super::{
     Change, Failure, File, Oversold, Plan, Source, access, codes, failure, files, posts,
-    sheet::{self, By, Cell, POSTS, PRODUCTS, Problem, Reading, Role, Tab},
+    sheet::{self, By, Cell, Deal, POSTS, PRODUCTS, Problem, Reading, Role, Tab},
 };
 use crate::{
     App,
     commerce::{
-        catalog::{self, Kind, Metadata, Product, Token},
+        catalog::{self, Choice, Kind, Metadata, Price, Product, Tier, Token},
         posts::{MEMBERS, ORDER_PREFIX, Post, Summary, make_id},
     },
     media::{self, Reference},
     payroof::client,
+    rates::{self, Rate},
     stores::StoreId,
     time::now,
 };
+use serde_json::json;
 use sqlx::Row;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// When Stor makes Google fetch rates again (seconds since CoinGecko priced them).
-const RATE_REFRESH: i64 = 45 * 60;
 /// The oldest rate a dollar price is converted with.
 const RATE_AGE: i64 = 2 * 60 * 60;
 
@@ -185,9 +185,19 @@ struct Sheet<'a> {
 #[derive(Default)]
 struct Money {
     tokens: Vec<Token>,
-    /// Tokens whose rate Google hasn't fetched, and those whose rate is out of date.
+    /// Tokens whose rate isn't known now, and those CoinGecko doesn't list by their ID.
     waiting: Vec<String>,
-    stale: Vec<String>,
+    unlisted: Vec<String>,
+    /// Products are paid to an address for each order, unless they say otherwise.
+    own_addresses: bool,
+}
+/// How a product is sold.
+#[derive(Default)]
+struct Sold {
+    tiers: Vec<Tier>,
+    quantity: Option<i64>,
+    choices: Vec<Choice>,
+    grid: Option<String>,
 }
 /// What a sync found wrong, the most important first, and what it says on each row.
 #[derive(Default)]
@@ -239,11 +249,7 @@ impl Sheet<'_> {
                 .fetch_one(&self.app.db)
                 .await?;
             let rows = sheet::store_template(&serde_json::from_str(&raw)?);
-            let place = sheet::status_place(&Tab {
-                id: 0,
-                title: String::new(),
-                rows: sheet::render(&rows),
-            });
+            let place = sheet::status_place(&Tab::of(0, sheet::render(&rows)));
             let tab = plan.fresh(&sheet::STORE, rows);
             new.status = place.map(|place| (tab, place));
         }
@@ -348,7 +354,7 @@ impl Sheet<'_> {
                 }
             } else {
                 // The tab is the merchant's, and is not made again: without it, no posts.
-                posts::publish(self.app, self.store, &[], &[]).await?;
+                posts::publish(self.app, self.store, &[], &[], false).await?;
             }
         }
         if let Some(first) = report.wrong.first() {
@@ -365,12 +371,15 @@ impl Sheet<'_> {
         let money = money.unwrap_or_default();
         if !money.waiting.is_empty() {
             status += &format!(
-                " · no USD rate for {}: click Allow access on Google's external data warning",
+                " · no USD rate for {} at the moment: Stor keeps trying",
                 money.waiting.join(", ")
             );
         }
-        if !money.stale.is_empty() {
-            status += &format!(" · USD rate out of date for {}", money.stale.join(", "));
+        if !money.unlisted.is_empty() {
+            status += &format!(
+                " · CoinGecko has no USD rate for {}: check its ID in Tokens, or empty it and type the rate",
+                money.unlisted.join(", ")
+            );
         }
         if let Some(reason) = client::refusal(self.app, self.store).await? {
             status += &format!(" · not taking new orders: {reason}");
@@ -397,64 +406,54 @@ impl Sheet<'_> {
             let mut plan = Plan::new(tabs, layout);
             plan.tokens(layout.tokens, &offered);
             self.source.apply(self.id, &plan.changes).await?;
-            return Ok(Err("Tokens added; prices follow in a moment".into()));
+            return Ok(Err("Tokens added, prices follow in a moment".into()));
         }
-        // Rates read from CoinGecko stay empty until someone allows external data in the
-        // sheet (Google asks once per sheet), and Google fetches them again only while the
-        // sheet is open, or when the fetching cell is written. So Stor rewrites that cell
-        // before rates age, and a rate older than RATE_AGE is not used: the status names
-        // both kinds of token instead of failing.
         let now = now();
         let tab = self.tab(layout.tokens, &sheet::TOKENS)?;
         let rows = sheet::tokens(tab)?;
-        let aging = rows
+        // Stor reads the rates itself, for every store at once. What the tab shows is what
+        // Stor last wrote there: it bridges a restart, while it is young enough.
+        let coins: BTreeSet<String> = rows
             .iter()
-            .any(|r| r.updated.is_some_and(|t| now - t > RATE_REFRESH));
-        // At most once per RATE_REFRESH: each rewrite is one call to CoinGecko.
-        let due = aging
-            && app
-                .rates_refreshed
-                .lock()
-                .map(|mut asked| {
-                    let due = asked
-                        .get(&self.store.0)
-                        .is_none_or(|t| now - t > RATE_REFRESH);
-                    if due {
-                        asked.insert(self.store.0.clone(), now);
-                    }
-                    due
-                })
-                .unwrap_or(false);
-        if due {
-            let (column, cells) = sheet::rates_source(tab.rows.first().map_or(&[], Vec::as_slice));
-            let change = Change::Write {
-                tab: tab.id,
-                row: 0,
-                column,
-                rows: cells,
-            };
-            self.source
-                .apply(self.id, std::slice::from_ref(&change))
-                .await?;
-        }
-        let mut money = Money::default();
-        for mut row in rows {
-            let old = row.updated.is_some_and(|t| now - t > RATE_AGE);
-            let list = if old {
-                Some(&mut money.stale)
-            } else if row.fetched && row.rate.is_none() {
-                Some(&mut money.waiting)
+            .filter(|r| !r.coin.is_empty())
+            .map(|r| r.coin.clone())
+            .collect();
+        let known = app.rates.of(&coins).await;
+        let mut money = Money {
+            own_addresses: payments.own_addresses,
+            ..Default::default()
+        };
+        let mut marks: Vec<Mark> = Vec::new();
+        for row in rows {
+            let rate = if row.coin.is_empty() {
+                row.rate
             } else {
-                None
+                let shown = row.rate.zip(row.updated).map(|(usd, at)| Rate { usd, at });
+                let answered = known.get(&row.coin).copied();
+                let rate = match answered {
+                    Some(rates::Known::Rate(rate)) => Some(rate),
+                    Some(rates::Known::Unlisted) => None,
+                    _ => shown,
+                }
+                .filter(|rate| now - rate.at <= RATE_AGE);
+                if let Some(rate) = rate {
+                    // The minute it was priced is all the tab shows of the time.
+                    if shown.is_none_or(|s| s.usd != rate.usd || (s.at - rate.at).abs() > 60) {
+                        marks.push((row.at, "USD rate", Cell::Number(rate.usd)));
+                        marks.push((row.at, "Rate time", Cell::Date(rate.at)));
+                    }
+                } else {
+                    let list = if answered == Some(rates::Known::Unlisted) {
+                        &mut money.unlisted
+                    } else {
+                        &mut money.waiting
+                    };
+                    if !list.contains(&row.symbol) {
+                        list.push(row.symbol.clone());
+                    }
+                }
+                rate.map(|rate| rate.usd)
             };
-            if let Some(list) = list
-                && !list.contains(&row.symbol)
-            {
-                list.push(row.symbol.clone());
-            }
-            if old {
-                row.rate = None;
-            }
             let decimals = offered
                 .iter()
                 .find(|a| a["id"] == row.asset.as_str())
@@ -466,10 +465,139 @@ impl Sheet<'_> {
                 symbol: row.symbol,
                 asset: row.asset,
                 decimals: decimals as u32,
-                rate: row.rate,
+                rate,
             });
         }
+        self.mark(tab, &sheet::TOKENS, marks).await;
         Ok(Ok(money))
+    }
+
+    /// The tiers and choices of a product: what each of its offers costs, and for a map
+    /// what each place does.
+    fn sold(&self, row: &sheet::Row, money: &Money) -> anyhow::Result<Sold> {
+        let tier = |name: &str, prices: &[Price]| {
+            Ok::<_, anyhow::Error>(Tier {
+                name: name.into(),
+                price: prices[0].label(),
+                payments: catalog::resolve(prices, &money.tokens)?,
+            })
+        };
+        // The lowest of the prices stands for the product where it is listed.
+        let from = |priced: &[(Tier, Price)]| {
+            let prices: Vec<&Price> = priced.iter().map(|(_, price)| price).collect();
+            let mut tiers = Vec::with_capacity(priced.len() + 1);
+            if let Some((lowest, _)) = priced.get(catalog::lowest(&prices)) {
+                tiers.push(Tier {
+                    name: String::new(),
+                    ..lowest.clone()
+                });
+            }
+            tiers.extend(priced.iter().map(|(tier, _)| tier.clone()));
+            tiers
+        };
+        let Some(title) = &row.map else {
+            if let [only] = row.offers.as_slice()
+                && only.name.is_empty()
+            {
+                return Ok(Sold {
+                    tiers: vec![tier("", &only.prices)?],
+                    quantity: only.quantity,
+                    ..Default::default()
+                });
+            }
+            let priced = row
+                .offers
+                .iter()
+                .map(|o| Ok((tier(&o.name, &o.prices)?, o.prices[0].clone())))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            let choices = row.offers.iter().map(|o| Choice {
+                sku: catalog::choice_sku(&row.sku, &o.name),
+                name: o.name.clone(),
+                note: String::new(),
+                tier: o.name.clone(),
+                quantity: o.quantity,
+                access: o.access,
+            });
+            return Ok(Sold {
+                tiers: from(&priced),
+                choices: choices.collect(),
+                ..Default::default()
+            });
+        };
+        let tab = sheet::titled(self.tabs, title)
+            .ok_or_else(|| anyhow::anyhow!("Map: there is no tab called {title}"))?;
+        let mut units: Vec<&str> = money.tokens.iter().map(|t| t.symbol.as_str()).collect();
+        units.push("USD");
+        let map = sheet::map(tab, &row.offers, &units)
+            .map_err(|e| anyhow::anyhow!("Map {title}: {e}"))?;
+        // A tier for every price a place has, in the order of Price, then of the map.
+        let mut priced: Vec<(Tier, Price)> = Vec::new();
+        for (at, offer) in row.offers.iter().enumerate() {
+            if map.places.iter().any(|p| p.deal == Deal::Offer(at)) {
+                let name = if offer.name.is_empty() {
+                    offer.prices[0].label()
+                } else {
+                    offer.name.clone()
+                };
+                priced.push((tier(&name, &offer.prices)?, offer.prices[0].clone()));
+            }
+        }
+        let mut choices = Vec::with_capacity(map.places.len());
+        for place in &map.places {
+            let (tier_name, access) = match &place.deal {
+                Deal::Offer(at) => {
+                    let offer = &row.offers[*at];
+                    let name = if offer.name.is_empty() {
+                        offer.prices[0].label()
+                    } else {
+                        offer.name.clone()
+                    };
+                    (name, offer.access)
+                }
+                Deal::Own(prices) => {
+                    let name = prices
+                        .iter()
+                        .map(Price::label)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if !priced.iter().any(|(t, _)| t.name == name) {
+                        priced.push((tier(&name, prices)?, prices[0].clone()));
+                    }
+                    (name, row.access)
+                }
+            };
+            choices.push(Choice {
+                sku: catalog::choice_sku(&row.sku, &place.name),
+                name: place.name.clone(),
+                note: place.note.clone(),
+                tier: tier_name,
+                quantity: Some(1),
+                access,
+            });
+        }
+        let cell = |area: &sheet::Area| json!({"r": area.row, "c": area.column, "h": area.height, "w": area.width});
+        let cells: Vec<serde_json::Value> = map
+            .labels
+            .iter()
+            .map(|label| {
+                let mut cell = cell(&label.area);
+                cell["text"] = json!(label.text);
+                cell
+            })
+            .chain(map.places.iter().zip(&choices).map(|(place, choice)| {
+                let mut cell = cell(&place.area);
+                cell["sku"] = json!(choice.sku);
+                cell
+            }))
+            .collect();
+        Ok(Sold {
+            tiers: from(&priced),
+            quantity: None,
+            choices,
+            grid: Some(
+                json!({"rows": map.height, "columns": map.width, "cells": cells}).to_string(),
+            ),
+        })
     }
 
     /// Puts the shown products on sale, when no row is wrong. What is wrong only now (a
@@ -478,8 +606,8 @@ impl Sheet<'_> {
         let mut products = Vec::new();
         let mut wanted = Vec::new();
         for row in read.rows.iter().filter(|p| p.shown) {
-            let payments = match catalog::resolve(&row.prices, &money.tokens) {
-                Ok(payments) => payments,
+            let sold = match self.sold(row, money) {
+                Ok(sold) => sold,
                 Err(error) => {
                     read.wrong.push(PRODUCTS.wrong_at(row.at, error));
                     continue;
@@ -487,14 +615,21 @@ impl Sheet<'_> {
             };
             wanted.extend(files::wanted(row.at, &row.images));
             products.push(Product {
-                price: row.prices[0].label(),
                 sku: row.sku.clone(),
                 kind: row.kind,
                 title: row.title.clone(),
                 description: row.description.clone(),
-                payments,
-                quantity: row.quantity,
-                access: row.access,
+                tiers: sold.tiers,
+                quantity: sold.quantity,
+                access: sold
+                    .choices
+                    .first()
+                    .map_or(row.access, |first| first.access),
+                choices: sold.choices,
+                grid: sold.grid,
+                held_at: row.held_at,
+                details: row.details.clone(),
+                own_addresses: row.own_addresses.unwrap_or(money.own_addresses),
                 from: row.from,
                 until: row.until,
                 questions: row.questions.clone(),
@@ -619,7 +754,7 @@ impl Sheet<'_> {
                 }
             })
             .collect();
-        posts::publish(self.app, self.store, &entries, &named).await?;
+        posts::publish(self.app, self.store, &entries, &named, money.own_addresses).await?;
         for row in &mut read.rows {
             if let Some(id) = ids.remove(&row.at) {
                 row.id = id;
@@ -713,10 +848,14 @@ impl Sheet<'_> {
         tab: &Tab,
         read: &Reading<sheet::Row>,
     ) -> anyhow::Result<Vec<Mark>> {
+        // A product with choices has sold, and has left, what they have together.
         let live: BTreeMap<String, sqlx::sqlite::SqliteRow> = sqlx::query(
-            "SELECT p.sku,p.active,p.sale_from,p.sale_until,p.access,s.taken,s.available,s.pooled
+            "SELECT p.sku,p.active,p.sale_from,p.sale_until,p.access,s.pooled,
+                    CASE WHEN p.choice='' THEN s.taken ELSE COALESCE(c.taken,0) END AS taken,
+                    CASE WHEN p.choice='' THEN s.available ELSE c.available END AS available
              FROM products p JOIN stock s ON s.store_id=p.store_id AND s.sku=p.sku
-             WHERE p.store_id=? AND p.kind<>'post'",
+             LEFT JOIN choice_stock c ON c.store_id=p.store_id AND c.sku=p.sku
+             WHERE p.store_id=? AND p.parent IS NULL AND p.kind<>'post'",
         )
         .bind(&self.store.0)
         .fetch_all(&self.app.db)
@@ -843,11 +982,10 @@ impl Sheet<'_> {
         let Some(last) = cells.keys().next_back() else {
             return Ok(done);
         };
-        let fresh = Tab {
-            id: tab.id,
-            title: tab.title.clone(),
-            rows: self.source.rows(self.id, tab.id, 0, last + 1).await?,
-        };
+        let fresh = Tab::of(
+            tab.id,
+            self.source.rows(self.id, tab.id, 0, last + 1).await?,
+        );
         let again = fresh.table(role)?;
         let same = |row: usize| {
             role.columns.iter().all(|c| {

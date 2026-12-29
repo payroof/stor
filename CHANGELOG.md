@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] - 2026-12-29
+
+### Breaking
+- No upgrade from 0.9: start with an empty database, and add the new columns to the sheet (or delete the Products and Tokens tabs and let Stor add them again).
+- **Products** has the new columns `Map`, `Date`, `Details` and `Address`. The Type `license` is now `software`. The Layout `plans` is gone: `shop` lays out every type its own way.
+- **Tokens**: `Rate time` is a date that Stor writes. The formula in column N is gone.
+- A product with options or places is bought by their SKUs. In orders, one more status is written into the sheet: `unclaimed payment`.
+
+### Added
+- **One address for each product.** All orders of a product are paid to its address and are told apart by their exact amount, so a hundred payments of ten cents are collected for one network fee. `Address` of a product, or `ADDRESS` in Payments for the whole store, set to `order` gives each order an address of its own, as before.
+- **Options**: sizes, editions, kinds of ticket, periods. A line for each in Price (`VIP: 50 USD`), with its own Duration, Stock and Seats.
+- **Maps**: draw a hall, a page or a week in a tab, a cell for each place, merged cells as one. Buyers choose on it, several at once. One map serves any number of products, each with its own prices and sales. New sheets come with three examples: Hall, Website, Timetable.
+- **A layout for each type**, in the list and on the product's page: software is presented on a landing page, plans stand side by side, files are covers on a shelf, events go by date, ad places show what is free and when the next one is.
+- `Date` and `Details` (facts such as `Where: Main hall`) of a product.
+- The `payment.unclaimed` event and Orders row: a payment that no order asked for.
+- `GET /v1/access` answers for a product when the key holds one of its options.
+- `rates_url`: where dollar rates are read.
+
+### Changed
+- Stor reads dollar rates from CoinGecko itself, once for all stores. Google is not asked to fetch anything, so there is no **Allow access** to click.
+- Pages show their shape while they load, in the light and the dark theme, in place of a spinner.
+- A sync writes only what changed.
+
+### Fixed
+- The icon of the **View** button beside an order in progress had the colour of the button.
+- `no USD rate for …: click Allow access` stayed after access was allowed: Google fetched the rates only while the sheet was open.
+
 ## [0.9.1] - 2026-12-28
 
 ### Changed

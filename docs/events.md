@@ -32,6 +32,7 @@ set is never sent.
 | `order.paid` | The payment confirmed and the order was delivered | `delivered` |
 | `order.late_payment` | A payment made in time confirmed with nothing left to deliver (stock or codes ran out, or a renewal's access was taken) | `late_payment` |
 | `order.manual_review` | The order needs you: it was paid only after the deadline, in part or with a stray transfer alone, or a timely payment is still unconfirmed `seen_hold_hours` later. A timely confirmation can still deliver it (`order.paid` follows) | `manual_review` |
+| `payment.unclaimed` | A payment to a product's [shared address](google-sheets.md#addresses) confirmed that no order asked for: refund it, or give access | none: it is no order's |
 | `order.stray_payment` | A transfer in another token or on another network than the order asked for confirmed: refund it | whatever the order is (it carries on) |
 
 An event is queued in the same moment the order's status changes (or the stray transfer
@@ -86,6 +87,9 @@ changes or blocks the order: the buyer can still pay it correctly, and then you 
   "amount_atomic","transaction","payer"}`, what arrived in its own token and network
   (`payer` is `null` when the payment server didn't say). `order.status` is the order's
   status when the event is sent, and `payment` still describes what the order asked for.
+- `payment.unclaimed` has no `order` but a `payment`: `{"sku","chain","asset","token","amount",
+  "amount_atomic","address","transaction","payer","paid_at"}`. `sku` is the product whose address it
+  reached (`null`: the store's common one).
 - The payload is made when it is sent, from the order as it was bought, so a retry sends
   the same body.
 
@@ -183,8 +187,8 @@ subscription that lapsed, or access you revoked in the Access tab, ends the memb
 same key opens the members' posts in [`GET /v1/posts`](http-api.md#posts): you can post
 once, to the Posts tab, and let a group's pinned message link to it.
 
-**Watching what needs you.** `order.manual_review`, `order.late_payment` and
-`order.stray_payment` are the ones only you can settle (a refund, a replacement, a payment
+**Watching what needs you.** `order.manual_review`, `order.late_payment`,
+`order.stray_payment` and `payment.unclaimed` are the ones only you can settle (a refund, a replacement, a payment
 sent in the wrong token or on the wrong network). Route
 them to a channel you read, with the order ID in the message: the payment itself is in
 your wallet, and the order is in the Orders tab.

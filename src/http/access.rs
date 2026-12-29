@@ -15,7 +15,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,20 +68,44 @@ pub async fn check(
             .or_default()
             .push((r.get("starts_at"), r.get("ends_at")));
     }
-    let titles: BTreeMap<String, String> =
-        sqlx::query_as::<_, (String, String)>("SELECT sku,title FROM products WHERE store_id=?")
-            .bind(&store.0)
-            .fetch_all(&app.db)
-            .await?
-            .into_iter()
-            .collect();
+    let named: BTreeSet<&str> = grants
+        .keys()
+        .map(String::as_str)
+        .chain(q.sku.as_deref())
+        .collect();
+    let products: BTreeMap<String, (String, Option<String>)> =
+        sqlx::query_as::<_, (String, String, Option<String>)>(
+            "SELECT sku,title,parent FROM products
+             WHERE store_id=? AND sku IN (SELECT value FROM json_each(?))",
+        )
+        .bind(&store.0)
+        .bind(serde_json::to_string(&named)?)
+        .fetch_all(&app.db)
+        .await?
+        .into_iter()
+        .map(|(sku, title, parent)| (sku, (title, parent)))
+        .collect();
     let answer = |sku: &str| {
-        let now_held = grants
-            .get(sku)
-            .and_then(|grants| access::coverage(grants, now));
+        // Whoever holds an option or a place of a product holds the product.
+        let part_of = |held: &str| {
+            held == sku
+                || products
+                    .get(held)
+                    .is_some_and(|(_, parent)| parent.as_deref() == Some(sku))
+        };
+        let parts: Vec<(&String, &Vec<access::Grant>)> =
+            grants.iter().filter(|(held, _)| part_of(held)).collect();
+        let all: Vec<access::Grant> = parts.iter().flat_map(|(_, g)| g.iter().copied()).collect();
+        let now_held = access::coverage(&all, now);
+        let options: Vec<&String> = parts
+            .iter()
+            .filter(|(held, g)| *held != sku && access::coverage(g, now).is_some())
+            .map(|(held, _)| *held)
+            .collect();
         json!({
             "sku": sku,
-            "title": titles.get(sku),
+            "title": products.get(sku).map(|(title, _)| title),
+            "options": options,
             "active": now_held.is_some(),
             "since": now_held.map(|c: Coverage| crate::time::rfc(c.since)),
             "until": now_held.and_then(|c| c.until).map(crate::time::rfc),

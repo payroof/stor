@@ -4,7 +4,7 @@ use crate::{
     App,
     commerce::{
         access::Access,
-        catalog::{Kind, Payment, Product},
+        catalog::{Kind, Payment, Product, Tier},
         posts::{self, Post},
     },
     stores::StoreId,
@@ -22,12 +22,14 @@ pub struct Entry {
 /// Replaces the store's posts with `entries` (and the Drive files they name with `named`)
 /// in one transaction. A post with a price is a product too, of kind `post` and with the
 /// post's ID as its SKU: buying it grants that SKU for good, which opens the post. A post
-/// that didn't change is left as it is.
+/// that didn't change is left as it is. `own_addresses`: each order of one is paid to an
+/// address of its own.
 pub async fn publish(
     app: &App,
     store: &StoreId,
     entries: &[Entry],
     named: &[(String, File)],
+    own_addresses: bool,
 ) -> anyhow::Result<()> {
     let products: Vec<Product> = entries
         .iter()
@@ -38,15 +40,14 @@ pub async fn publish(
                 kind: Kind::Post,
                 title: e.post.summary.title.clone(),
                 description: e.post.summary.teaser.clone(),
-                price,
-                payments,
-                quantity: None,
+                tiers: vec![Tier {
+                    name: String::new(),
+                    price,
+                    payments,
+                }],
                 access: Some(Access::Lifetime),
-                from: None,
-                until: None,
-                questions: Vec::new(),
-                images: Vec::new(),
-                delivery: Default::default(),
+                own_addresses,
+                ..Default::default()
             })
         })
         .collect();

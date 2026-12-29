@@ -159,9 +159,11 @@ impl Viewer {
         let mut held = orders;
         let mut member = false;
         for key in keys {
-            let mut grants: BTreeMap<String, (bool, Vec<access::Grant>)> = BTreeMap::new();
+            // An option or a place opens what its product does.
+            type Held = (bool, Option<String>, Vec<access::Grant>);
+            let mut grants: BTreeMap<String, Held> = BTreeMap::new();
             for r in sqlx::query(
-                "SELECT e.sku,e.starts_at,e.ends_at,p.kind FROM access_effective e
+                "SELECT e.sku,e.starts_at,e.ends_at,p.kind,p.parent FROM access_effective e
                  LEFT JOIN products p ON p.store_id=e.store_id AND p.sku=e.sku
                  WHERE e.store_id=? AND e.key_hash=?",
             )
@@ -175,12 +177,14 @@ impl Viewer {
                     .is_some_and(|kind| Kind::stored(kind) == Kind::Subscription);
                 let sku = grants.entry(r.get("sku")).or_default();
                 sku.0 = subscription;
-                sku.1.push((r.get("starts_at"), r.get("ends_at")));
+                sku.1 = r.get("parent");
+                sku.2.push((r.get("starts_at"), r.get("ends_at")));
             }
-            for (sku, (subscription, grants)) in grants {
+            for (sku, (subscription, product, grants)) in grants {
                 if access::coverage(&grants, now).is_some() {
                     member |= subscription;
                     held.push(sku);
+                    held.extend(product);
                 }
             }
         }
@@ -245,9 +249,10 @@ pub async fn feed(
 ) -> anyhow::Result<(Vec<Item>, bool)> {
     let holdings = serde_json::to_string(&viewer.holdings(app, store, now).await?)?;
     let offers: Vec<Offer> = sqlx::query(
-        "SELECT sku,kind,title,price,access FROM products
-         WHERE store_id=? AND active=1 AND access IS NOT NULL
-           AND (sale_until IS NULL OR sale_until>?) ORDER BY position",
+        "SELECT p.sku,p.kind,p.title,t.price,p.access FROM products p
+         JOIN prices t ON t.store_id=p.store_id AND t.sku=p.sku AND t.tier=''
+         WHERE p.store_id=? AND p.active=1 AND p.parent IS NULL AND p.access IS NOT NULL
+           AND (p.sale_until IS NULL OR p.sale_until>?) ORDER BY p.position",
     )
     .bind(&store.0)
     .bind(now)

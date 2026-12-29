@@ -42,6 +42,8 @@ received_events_days = 30
 # Events go straight to the sellers' endpoints, which see this server's address. To hide it,
 # send them through a Payroof relay of yours; STOR_RELAY_TOKEN must then be set.
 # relay = "https://relay.example.com"
+# Where dollar rates are read: CoinGecko, or a server that answers as it does.
+# rates_url = "https://api.coingecko.com/api/v3/simple/price"
 # Default: trust no forwarding headers. Only explicitly listed socket peers
 # may supply X-Forwarded-For. The chain is walked right-to-left.
 trusted_proxies = []

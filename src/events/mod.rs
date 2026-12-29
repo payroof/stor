@@ -1,6 +1,7 @@
 //! Events: telling the seller's own systems what happened. Stor implements no Telegram,
 //! Discord or email: when the Payments tab names an `EVENTS` URL, each paid order, late
-//! payment, order left for review and stray payment (another token or network, to refund) is POSTed there as signed JSON, and whatever the
+//! payment, order left for review, stray payment (another token or network, to refund) and
+//! unclaimed payment (it fits no order) is POSTed there as signed JSON, and whatever the
 //! seller connects (a bot, a mailer, a script) takes it from there.
 //!
 //! An event is queued in the transaction that changes the order's status (see the
@@ -114,6 +115,9 @@ pub async fn payload(
     order: &str,
     transfer: &str,
 ) -> anyhow::Result<String> {
+    if kind == "payment.unclaimed" {
+        return unclaimed(app, store, slug, (id, created_at), transfer).await;
+    }
     let o = sqlx::query(
         "SELECT o.created_at,o.status,o.items_json,o.chain,o.asset,o.expected_amount,
                 o.transaction_id,o.access_ciphertext,c.view_json
@@ -222,13 +226,57 @@ pub async fn payload(
     Ok(serde_json::to_string(&body)?)
 }
 
+/// The JSON body of a `payment.unclaimed`: what reached a product's address and fits no
+/// order. `sku` is that product (null: the store's common address).
+async fn unclaimed(
+    app: &App,
+    store: &StoreId,
+    slug: &str,
+    (id, created_at): (&str, i64),
+    transfer: &str,
+) -> anyhow::Result<String> {
+    let p = sqlx::query(
+        "SELECT u.reference,u.chain,u.asset,u.address,u.amount,u.transaction_id,u.payer,
+                u.block_time,c.view_json
+         FROM unclaimed_payments u JOIN connections c ON c.store_id=u.store_id AND c.id=u.connection_id
+         WHERE u.store_id=? AND u.transfer=?",
+    )
+    .bind(&store.0)
+    .bind(transfer)
+    .fetch_one(&app.db)
+    .await?;
+    let asset: String = p.get("asset");
+    let known = crate::payroof::client::display_assets(&serde_json::from_str(p.get("view_json"))?)
+        .into_iter()
+        .find(|a| a["id"] == asset.as_str())
+        .unwrap_or_default();
+    let atomic: String = p.get("amount");
+    let decimals = known["decimals"].as_u64().unwrap_or(0) as usize;
+    Ok(serde_json::to_string(&json!({
+        "id": id, "type": "payment.unclaimed", "created_at": crate::time::rfc(created_at),
+        "store": slug,
+        "payment": {
+            "sku": commerce::address::product(slug, p.get("reference")),
+            "chain": p.get::<String, _>("chain"), "asset": asset,
+            "token": known["symbol"].as_str().unwrap_or(&asset),
+            "amount": crate::source::orders::decimal(&atomic, decimals),
+            "amount_atomic": atomic,
+            "address": p.get::<String, _>("address"),
+            "transaction": p.get::<String, _>("transaction_id"),
+            "payer": p.get::<Option<String>, _>("payer"),
+            "paid_at": crate::time::rfc(p.get("block_time")),
+        },
+    }))?)
+}
+
 /// An event due to be sent.
 struct Due {
     seq: i64,
     id: String,
+    /// Empty for a `payment.unclaimed`.
     order: String,
     kind: String,
-    /// The stray payment of an `order.stray_payment`, else empty.
+    /// The payment an `order.stray_payment` or `payment.unclaimed` is about, else empty.
     transfer: String,
     created_at: i64,
     attempts: i64,
@@ -315,7 +363,7 @@ async fn serve(app: &App, target: &Target) -> anyhow::Result<()> {
         let due = Due {
             seq: r.get("seq"),
             id: r.get("id"),
-            order: r.get("order_id"),
+            order: r.get::<Option<String>, _>("order_id").unwrap_or_default(),
             kind: r.get("type"),
             transfer: r.get("transfer"),
             created_at: r.get("created_at"),

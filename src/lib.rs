@@ -34,6 +34,7 @@ pub mod http;
 pub mod limits;
 pub mod media;
 pub mod payroof;
+pub mod rates;
 pub mod reserved;
 pub mod retention;
 pub mod source;
@@ -54,15 +55,15 @@ pub struct State {
     /// hex of `STOR_ALTCHA_KEY`. A test that makes its own challenges signs them with
     /// the same value.
     pub altcha_key: Zeroizing<String>,
-    /// The client for every outgoing call (Payroof servers, Google). Build it without
+    /// The client for every outgoing call (Payroof servers, Google, CoinGecko). Build it without
     /// redirects and proxies, as [`startup`] does.
     pub http: reqwest::Client,
     /// What sellers' events are sent through; none sends them directly.
     pub relay: Option<events::relay::Relay>,
     /// The kinds of source stores can use: none without credentials.
     pub sources: Vec<Arc<dyn source::Source>>,
-    /// When Stor last made each store's sheet fetch its rates again (Unix seconds).
-    rates_refreshed: std::sync::Mutex<std::collections::HashMap<String, i64>>,
+    /// The dollar rates of tokens, shared by every store.
+    pub rates: rates::Rates,
 }
 impl State {
     pub fn new(
@@ -74,6 +75,7 @@ impl State {
         relay: Option<events::relay::Relay>,
         sources: Vec<Arc<dyn source::Source>>,
     ) -> App {
+        let rates = rates::Rates::new(config.rates_url.clone(), http.clone());
         Arc::new(Self {
             db,
             config,
@@ -82,7 +84,7 @@ impl State {
             http,
             relay,
             sources,
-            rates_refreshed: Default::default(),
+            rates,
         })
     }
     /// The source of this kind (see [`source::Source::kind`]), if Stor has one.

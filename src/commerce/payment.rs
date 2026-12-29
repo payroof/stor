@@ -4,7 +4,7 @@
 //! the order then becomes what [`rules::decide`] says, as it also does when its deadline or
 //! hold end passes ([`settle_due`]).
 use super::{
-    access, amount, inventory,
+    access, address, amount, inventory,
     rules::{self, Facts, Status, Times},
 };
 use crate::{
@@ -83,6 +83,110 @@ pub enum Applied {
     /// A confirmed transfer was reported orphaned, which can't happen: a payment server
     /// halts instead of orphaning what it confirmed.
     Refused,
+}
+
+/// The address a transfer reached, as the payment server knows it.
+pub struct Address<'a> {
+    pub store: &'a StoreId,
+    pub slug: &'a str,
+    pub connection: &'a str,
+    pub reference: &'a str,
+}
+/// Seconds a block's clock may be behind Stor's.
+const SKEW: i64 = 15 * 60;
+
+/// Takes in a transfer to an address many orders are paid to. It is for the order that
+/// asked for exactly this amount of this token there, and stays with it whatever is
+/// reported of it later. An order takes one transfer: a second of the same amount is
+/// someone else's, or a mistake. What fits no order credits nobody. It is kept, and once
+/// confirmed the seller is told.
+pub async fn apply_shared(
+    app: &App,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    at: &Address<'_>,
+    t: &Transfer,
+    checked: &Checked,
+) -> anyhow::Result<Applied> {
+    let store = at.store;
+    if !address::is_shared(at.slug, at.reference) {
+        return Ok(Applied::Elsewhere);
+    }
+    let known: Option<String> = sqlx::query_scalar(
+        "SELECT p.order_id FROM payments p INDEXED BY payment_transfer JOIN orders o ON o.store_id=p.store_id AND o.id=p.order_id
+         WHERE p.store_id=? AND p.transfer=? AND o.reference=?",
+    )
+    .bind(&store.0)
+    .bind(&t.transfer)
+    .bind(at.reference)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some(order) = known {
+        return apply(app, tx, store, &order, t, checked).await;
+    }
+    let unclaimed: Option<bool> = sqlx::query_scalar(
+        "SELECT confirmed FROM unclaimed_payments WHERE store_id=? AND transfer=?",
+    )
+    .bind(&store.0)
+    .bind(&t.transfer)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if t.state == State::Orphaned {
+        return Ok(match unclaimed {
+            Some(true) => Applied::Refused,
+            Some(false) => {
+                sqlx::query("DELETE FROM unclaimed_payments WHERE store_id=? AND transfer=?")
+                    .bind(&store.0)
+                    .bind(&t.transfer)
+                    .execute(&mut **tx)
+                    .await?;
+                Applied::Done
+            }
+            None => Applied::Done,
+        });
+    }
+    if unclaimed.is_none() {
+        let order: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM orders o WHERE store_id=? AND reference=? AND asset=? AND expected_amount=?
+               AND shared=1 AND status<>'failed' AND created_at<=?
+               AND NOT EXISTS(SELECT 1 FROM payments p WHERE p.store_id=o.store_id AND p.order_id=o.id)
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(&store.0)
+        .bind(at.reference)
+        .bind(&t.asset)
+        .bind(checked.amount.to_string())
+        .bind(checked.block_time + SKEW)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(order) = order {
+            return apply(app, tx, store, &order, t, checked).await;
+        }
+    }
+    sqlx::query(
+        "INSERT INTO unclaimed_payments(store_id,connection_id,transfer,reference,chain,asset,
+                                        address,amount,transaction_id,payer,confirmed,block_time)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(store_id,transfer)
+         DO UPDATE SET confirmed=MAX(confirmed,excluded.confirmed),
+                       payer=COALESCE(excluded.payer,payer),
+                       block_time=CASE WHEN confirmed>excluded.confirmed THEN block_time
+                                  ELSE excluded.block_time END",
+    )
+    .bind(&store.0)
+    .bind(at.connection)
+    .bind(&t.transfer)
+    .bind(at.reference)
+    .bind(&t.chain)
+    .bind(&t.asset)
+    .bind(&t.address)
+    .bind(checked.amount.to_string())
+    .bind(&t.transaction)
+    .bind(&t.from)
+    .bind(t.state == State::Confirmed)
+    .bind(checked.block_time)
+    .execute(&mut **tx)
+    .await?;
+    Ok(Applied::Done)
 }
 
 /// Takes in a transfer to `order`, in the caller's transaction. Idempotent per transfer: a

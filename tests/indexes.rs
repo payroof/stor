@@ -17,13 +17,14 @@ async fn plan(db: &sqlx::SqlitePool, sql: &str) -> Vec<String> {
 }
 
 /// Tables that grow with sales, visitors or time. A step that scans one whole is a bug.
-const GROWING: [&str; 17] = [
+const GROWING: [&str; 18] = [
     "orders",
     "order_addresses",
     "customers",
     "carts",
     "payments",
     "stray_payments",
+    "unclaimed_payments",
     "allocations",
     "received_events",
     "sales_outbox",
@@ -129,9 +130,43 @@ async fn the_hot_queries_are_served_by_their_indexes() {
         (
             "the order a webhook is about",
             "SELECT id FROM orders
-             WHERE store_id='s' AND reference='r' AND connection_id IN
+             WHERE store_id='s' AND reference='r' AND shared=0 AND connection_id IN
                    (SELECT id FROM connections WHERE store_id='s' AND origin='o' AND project_id='p')".into(),
-            "sqlite_autoindex_orders",
+            "order_reference",
+        ),
+        (
+            "the order a payment to a shared address is for",
+            "SELECT id FROM orders o WHERE store_id='s' AND reference='r' AND asset='a' AND expected_amount='1'
+               AND shared=1 AND status<>'failed' AND created_at<=1
+               AND NOT EXISTS(SELECT 1 FROM payments p WHERE p.store_id=o.store_id AND p.order_id=o.id)
+             ORDER BY created_at DESC LIMIT 1".into(),
+            "order_reference",
+        ),
+        (
+            "an amount free at a shared address",
+            "SELECT value FROM json_each('[1]') WHERE NOT EXISTS(
+               SELECT 1 FROM orders WHERE store_id='s' AND reference='r' AND asset='a' AND expected_amount=value)
+             LIMIT 1".into(),
+            "order_reference",
+        ),
+        (
+            "the order a transfer was counted for",
+            "SELECT p.order_id FROM payments p INDEXED BY payment_transfer JOIN orders o ON o.store_id=p.store_id AND o.id=p.order_id
+             WHERE p.store_id='s' AND p.transfer='t' AND o.reference='r'".into(),
+            "payment_transfer",
+        ),
+        (
+            "the stores with unclaimed payments to tell of",
+            "SELECT s.id FROM stores s WHERE s.status='active' AND s.orders_tab IS NOT NULL
+               AND EXISTS(SELECT 1 FROM unclaimed_payments u WHERE u.store_id=s.id AND u.confirmed=1
+                          AND u.written_at IS NULL AND u.next_attempt<=1) LIMIT 20".into(),
+            "unclaimed_due",
+        ),
+        (
+            "the places of a map",
+            "SELECT c.sku FROM products o JOIN products c ON c.store_id=o.store_id AND c.parent=o.sku AND c.active=1
+             WHERE o.store_id='s' AND o.sku='k' ORDER BY c.parent,c.position".into(),
+            "product_choices",
         ),
         (
             "an order's address on a chain",

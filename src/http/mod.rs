@@ -341,9 +341,11 @@ pub fn router(app: App) -> Router {
         .route("/v1/templates/{file}", get(create::sample_table))
         .route("/v1/stores", post(create::create))
         .route("/v1/catalog", get(storefront::catalog))
+        .route("/v1/products/{sku}/map", get(storefront::map))
         .route(
             "/v1/cart",
             get(storefront::cart)
+                .post(storefront::add)
                 .patch(storefront::name_key)
                 .delete(storefront::clear),
         )

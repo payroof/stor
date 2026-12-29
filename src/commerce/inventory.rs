@@ -22,8 +22,7 @@ pub async fn transition(
         // A sold seat is held by the key's access from now on, not counted as sold.
         let counted = sold && !r.get::<bool, _>("seat");
         sqlx::query(
-            "UPDATE products SET reserved=reserved-?,sold=sold+?,codes_reserved=codes_reserved-?
-             WHERE store_id=? AND sku=?",
+            "UPDATE products SET reserved=reserved-?,sold=sold+? WHERE store_id=? AND sku=?",
         )
         .bind(r.get::<i64, _>("quantity"))
         .bind(if counted {
@@ -31,11 +30,19 @@ pub async fn transition(
         } else {
             0
         })
-        .bind(r.get::<i64, _>("codes"))
         .bind(&store.0)
         .bind(r.get::<String, _>("sku"))
         .execute(&mut **tx)
         .await?;
+        if r.get::<i64, _>("codes") > 0 {
+            pool(
+                tx,
+                store,
+                &r.get::<String, _>("sku"),
+                -r.get::<i64, _>("codes"),
+            )
+            .await?;
+        }
         sqlx::query(
             "UPDATE allocations SET state=?
              WHERE store_id=? AND order_id=? AND sku=? AND state='reserved'",
@@ -47,6 +54,24 @@ pub async fn transition(
         .execute(&mut **tx)
         .await?;
     }
+    Ok(())
+}
+/// Holds `codes` more (or fewer) of the pool that `sku` draws from: its product's.
+async fn pool(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    store: &StoreId,
+    sku: &str,
+    codes: i64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE products SET codes_reserved=codes_reserved+?3 WHERE store_id=?1
+           AND sku=(SELECT COALESCE(parent,sku) FROM products WHERE store_id=?1 AND sku=?2)",
+    )
+    .bind(&store.0)
+    .bind(sku)
+    .bind(codes)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 /// Sells the order's stock: the units still reserved for it or, once its window ended
@@ -121,7 +146,12 @@ async fn short(
          LEFT JOIN products p ON p.store_id=a.store_id AND p.sku=a.sku
          LEFT JOIN stock s ON s.store_id=a.store_id AND s.sku=a.sku
          WHERE a.store_id=? AND a.order_id=? AND a.state='released'
-           AND (p.sku IS NULL OR p.active=0 OR s.available<a.quantity OR s.pooled<a.codes))",
+           AND (p.sku IS NULL OR p.active=0 OR s.available<a.quantity
+             -- The lines of one product share its codes.
+             OR s.pooled<(SELECT SUM(b.codes) FROM allocations b
+                          JOIN products q ON q.store_id=b.store_id AND q.sku=b.sku
+                          WHERE b.store_id=a.store_id AND b.order_id=a.order_id AND b.state='released'
+                            AND COALESCE(q.parent,q.sku)=COALESCE(p.parent,p.sku))))",
     )
     .bind(&store.0)
     .bind(order)
@@ -139,7 +169,7 @@ pub async fn hold(
         return Ok(false);
     }
     sqlx::query(
-        "UPDATE products SET reserved=reserved+a.quantity,codes_reserved=codes_reserved+a.codes
+        "UPDATE products SET reserved=reserved+a.quantity
          FROM allocations a
          WHERE a.store_id=?1 AND a.order_id=?2 AND a.state='released'
            AND products.store_id=a.store_id AND products.sku=a.sku",
@@ -148,6 +178,17 @@ pub async fn hold(
     .bind(order)
     .execute(&mut **tx)
     .await?;
+    let codes: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT sku,codes FROM allocations
+         WHERE store_id=? AND order_id=? AND state='released' AND codes>0",
+    )
+    .bind(&store.0)
+    .bind(order)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (sku, codes) in codes {
+        pool(tx, store, &sku, codes).await?;
+    }
     sqlx::query(
         "UPDATE allocations SET state='reserved'
          WHERE store_id=? AND order_id=? AND state='released'",

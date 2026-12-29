@@ -836,11 +836,6 @@ details > :not(summary) + :not(summary) {
   background: color-mix(in srgb, var(--color-accent) 8%, transparent);
   color: var(--color-accent);
 }
-.loading {
-  display: grid;
-  place-items: center;
-  min-height: 8rem;
-}
 .waiting .spinner {
   width: 14px;
   height: 14px;
@@ -1813,13 +1808,13 @@ dialog::backdrop {
   --sheet-head: #303134;
   --sheet-grid: #444649;
 }
-.store :is(.topbar, dialog, .product-card, .price-panel, .facts, .pay-card, .cart-sheet, .cart-group, .sheet-table, .order-lines, .delivery-card, .post, .plan, .offer) {
+.store :is(.topbar, dialog, .product-card, .price-panel, .facts, .pay-card, .cart-sheet, .cart-group, .sheet-table, .order-lines, .delivery-card, .post, .plan, .offer, .showcase, .row-card, .board, .support, .option, .map-frame, .product-picked) {
   border-color: var(--store-border);
 }
-.store :is(.topbar, .product-card, .price-panel, .facts, .pay-card, .cart-sheet, .order-lines, .delivery-card, .post, .plan, .offer, dialog) {
+.store :is(.topbar, .product-card, .price-panel, .facts, .pay-card, .cart-sheet, .order-lines, .delivery-card, .post, .plan, .offer, .showcase, .row-card, .board, .support, .option, .map-frame, .product-picked, dialog) {
   background: var(--store-surface);
 }
-.store :is(dialog, .product-card, .price-panel, .facts, .pay-card, .cart-sheet, .order-lines, .delivery-card, .post, .plan, .offer, .gallery-main, .cart-group) {
+.store :is(dialog, .product-card, .price-panel, .facts, .pay-card, .cart-sheet, .order-lines, .delivery-card, .post, .plan, .offer, .gallery-main, .cart-group, .showcase, .book-cover, .row-card, .board, .support, .option, .map-frame, .product-picked) {
   border-radius: var(--store-radius);
 }
 .store :is(.muted, .caption, .help-content) {
@@ -1986,6 +1981,9 @@ dialog::backdrop {
   font-size: 0.82rem;
   color: var(--store-muted);
   white-space: nowrap;
+}
+.catalog-count:empty {
+  display: none;
 }
 .catalog-tools .segmented {
   background: var(--sheet-head);
@@ -2214,20 +2212,10 @@ dialog::backdrop {
     display: none;
   }
 }
-.catalog-empty,
-.loading-text {
+.catalog-empty {
   grid-column: 1 / -1;
 }
-.loading-text {
-  display: flex;
-  justify-content: center;
-  padding: var(--space-6);
-}
 
-/* One product. Wide: the photos with the description and facts under them on the left,
-   a compact buy column on the right (back link, title, price, token and network chips,
-   quantity and Add to bag) that stays in view while the left side scrolls.
-   Narrow: one column, the buy bar pinned to the bottom edge. */
 .back-link {
   display: inline-flex;
   align-items: center;
@@ -2242,24 +2230,6 @@ dialog::backdrop {
   width: 16px;
   height: 16px;
 }
-.product-layout {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-/* Narrow: both columns dissolve so their parts can be ordered in one column. */
-.product-main,
-.product-info {
-  display: contents;
-}
-.product-info > .back-link { order: 0; }
-.gallery { order: 1; }
-.product-info > h1 { order: 2; }
-#product-status { order: 3; }
-.price-panel { order: 4; }
-.product-about { order: 5; }
-.product-questions { order: 6; }
-.product-action { order: 7; }
 #product-status:empty {
   display: none;
 }
@@ -2321,14 +2291,13 @@ dialog::backdrop {
   border-color: var(--store-accent);
   box-shadow: 0 0 0 1px var(--store-accent);
 }
-.product-info h1 {
-  margin-top: calc(var(--space-2) * -1);
+.product-head h1 {
   font-size: clamp(1.35rem, 3.6vw, 1.75rem);
   line-height: 1.25;
   font-weight: 500;
   letter-spacing: -0.01em;
 }
-.product-info h1:focus {
+.product-head h1:focus {
   outline: none;
 }
 .price-panel,
@@ -2917,7 +2886,8 @@ dialog::backdrop {
   flex: 1;
   min-width: 0;
 }
-.resume .ui-icon {
+/* Its own icon, not the one in the button on the accent. */
+.resume > span > .ui-icon {
   color: var(--store-accent);
 }
 
@@ -3313,7 +3283,8 @@ progress::-moz-progress-bar {
 }
 .product-price small,
 .plan-price small,
-.offer-price small {
+.offer-price small,
+.big-price small {
   display: inline-block;
   margin-left: 4px;
   white-space: nowrap;
@@ -3323,18 +3294,10 @@ progress::-moz-progress-bar {
 }
 
 /* Plans: side by side, each saying all it gives. */
-.store .product-grid.plans {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
-  gap: var(--space-4);
-  align-items: stretch;
-}
 .plan {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  max-width: 460px;
-  width: 100%;
-  margin-inline: auto;
   padding: var(--space-5);
   border: 1px solid var(--store-border);
 }
@@ -4088,59 +4051,8 @@ progress::-moz-progress-bar {
   }
 }
 @media (min-width: 760px) {
-  .product-layout {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
-    gap: var(--space-6);
-    align-items: start;
-  }
-  .product-main,
-  .product-info {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-    min-width: 0;
-  }
-  .product-main {
-    gap: var(--space-5);
-  }
-  .product-info {
-    gap: var(--space-3);
-  }
   .store-main {
     padding-top: var(--space-5);
-  }
-  /* The buy column is a card: the price and chips, then quantity, total and Add. */
-  .store .price-panel:has(~ .product-action:not([hidden])) {
-    border-bottom-left-radius: 0;
-    border-bottom-right-radius: 0;
-  }
-  .product-questions {
-    margin: calc(var(--space-3) * -1) 0 0;
-    padding: var(--space-3) var(--space-4);
-    border: 1px solid var(--store-border);
-    border-top: 0;
-    background: var(--sheet-head);
-  }
-  .product-questions:not([hidden]) + .product-action {
-    margin-top: calc(var(--space-3) * -1);
-    border-top: 0;
-  }
-  .product-action {
-    position: static;
-    margin: calc(var(--space-3) * -1) 0 0;
-    padding: var(--space-3) var(--space-4);
-    border: 1px solid var(--store-border);
-    border-radius: 0 0 var(--store-radius) var(--store-radius);
-    background: var(--sheet-head);
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-areas: "qty total" "add add";
-  }
-}
-@media (min-width: 760px) and (min-height: 640px) {
-  .product-info {
-    position: sticky;
-    top: calc(56px + env(safe-area-inset-top) + var(--space-4));
   }
 }
 @media (pointer: coarse) {

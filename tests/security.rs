@@ -582,8 +582,17 @@ async fn expiry_with_a_confirmed_partial_payment_needs_review() {
     assert_eq!(status(&app, "a").await, "manual_review");
     assert_eq!(status(&app, "b").await, "expired");
 }
+/// What a product put straight into the database costs.
+async fn price(app: &App, sku: &str, payments: &str) {
+    sqlx::query("INSERT INTO prices(store_id,sku,tier,price,payments_json) VALUES('a',?,'','',?)")
+        .bind(sku)
+        .bind(payments)
+        .execute(&app.db)
+        .await
+        .unwrap();
+}
 async fn expired_order_with_stock(app: &App, sold: i64) {
-    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,sold,delivery_ciphertext,source_revision) VALUES('a','sku','goods','Title','','[]',1,?,'unused',1)")
+    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,capacity,sold,delivery_ciphertext,source_revision) VALUES('a','sku','goods','Title','',1,?,'unused',1)")
         .bind(sold)
         .execute(&app.db)
         .await
@@ -686,7 +695,8 @@ async fn corrupt_catalog_and_cart_fail_closed_over_http() {
     use tower::ServiceExt;
     let app = fixture().await;
     let hash = stortop::crypto::hash("customer");
-    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,delivery_ciphertext,source_revision) VALUES('a','sku','goods','Title','','corrupt',10,'unused',1)").execute(&app.db).await.unwrap();
+    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,capacity,delivery_ciphertext,source_revision) VALUES('a','sku','goods','Title','',10,'unused',1)").execute(&app.db).await.unwrap();
+    price(&app, "sku", "corrupt").await;
     sqlx::query("INSERT INTO carts(store_id,customer_hash,sku,quantity) VALUES('a',?,'sku',1)")
         .bind(hash)
         .execute(&app.db)
@@ -699,7 +709,7 @@ async fn corrupt_catalog_and_cart_fail_closed_over_http() {
         "null",
         "[]",
     ] {
-        sqlx::query("UPDATE products SET payments_json=? WHERE store_id='a'")
+        sqlx::query("UPDATE prices SET payments_json=? WHERE store_id='a'")
             .bind(corrupt)
             .execute(&app.db)
             .await
@@ -818,8 +828,13 @@ async fn final_cart_put_sets_quantity_and_preserves_exact_amounts() {
     let app = fixture().await;
     // The catalog's readable decimal becomes the exact integer, with no float rounding.
     eth_with_decimals(&app, 15).await;
-    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,delivery_ciphertext,source_revision) VALUES('a','sku','goods','Title','',?,100,'unused',1)")
-        .bind(r#"[{"asset":"eip155:1/slip44:60","amount":"9.007199254740993"}]"#).execute(&app.db).await.unwrap();
+    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,capacity,delivery_ciphertext,source_revision) VALUES('a','sku','goods','Title','',100,'unused',1)").execute(&app.db).await.unwrap();
+    price(
+        &app,
+        "sku",
+        r#"[{"asset":"eip155:1/slip44:60","amount":"9.007199254740993"}]"#,
+    )
+    .await;
     for (method, path, body, quantity) in [
         ("PUT", "/v1/cart/sku", r#"{"quantity":2}"#, 2),
         ("PUT", "/v1/cart/sku", r#"{"quantity":1}"#, 1),
@@ -878,8 +893,9 @@ async fn a_bag_without_a_shared_asset_is_kept_and_split_into_payments() {
             r#"[{"asset":"eip155:8453/slip44:60","amount":"0.7"}]"#,
         ),
     ] {
-        sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,delivery_ciphertext,source_revision) VALUES('a',?,'goods',?,'',?,100,'unused',1)")
-            .bind(sku).bind(sku).bind(payments).execute(&app.db).await.unwrap();
+        sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,capacity,delivery_ciphertext,source_revision) VALUES('a',?,'goods',?,'',100,'unused',1)")
+            .bind(sku).bind(sku).execute(&app.db).await.unwrap();
+        price(&app, sku, payments).await;
     }
     let mut value = Value::Null;
     for sku in ["eth", "base", "both"] {
@@ -931,7 +947,7 @@ async fn a_paid_group_leaves_the_rest_of_the_bag() {
     Arc::get_mut(&mut app).unwrap().config.payroof_origins = vec![origin.clone()];
     let customer = stortop::crypto::hash("customer");
     for sku in ["paid", "also-paid", "other"] {
-        sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,delivery_ciphertext,source_revision) VALUES('a',?,'goods',?,'','[]',100,'unused',1)")
+        sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,capacity,delivery_ciphertext,source_revision) VALUES('a',?,'goods',?,'',100,'unused',1)")
             .bind(sku).bind(sku).execute(&app.db).await.unwrap();
         sqlx::query("INSERT INTO carts(store_id,customer_hash,sku,quantity) VALUES('a',?,?,1)")
             .bind(&customer)
@@ -1010,6 +1026,7 @@ async fn sample_tables_download_as_csv_that_stor_recognises_as_its_tabs() {
             id: index as i64,
             title: name.to_string(),
             rows,
+            merges: Vec::new(),
         });
     }
     let layout = sheet::classify(&tabs).unwrap();
@@ -1071,7 +1088,7 @@ async fn sample_tables_download_as_csv_that_stor_recognises_as_its_tabs() {
 async fn a_renewal_paid_after_its_slot_was_taken_is_left_for_the_merchant() {
     let app = fixture().await;
     let now = stortop::time::now();
-    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,delivery_ciphertext,source_revision,access) VALUES('a','slot','slot','Slot','','[]',1,'unused',1,'1 month')")
+    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,capacity,delivery_ciphertext,source_revision,access) VALUES('a','slot','slot','Slot','',1,'unused',1,'1 month')")
         .execute(&app.db)
         .await
         .unwrap();

@@ -1,13 +1,11 @@
 use super::*;
 fn tab(rows: &[Vec<&str>]) -> Tab {
-    Tab {
-        id: 1,
-        title: "Any".into(),
-        rows: rows
-            .iter()
+    Tab::of(
+        1,
+        rows.iter()
             .map(|r| r.iter().map(|c| c.to_string()).collect())
             .collect(),
-    }
+    )
 }
 /// A tab of `role` with rows given as `(column, cell)` pairs.
 fn table(role: &'static Role, rows: &[&[(&str, &str)]]) -> Tab {
@@ -52,11 +50,15 @@ fn roles_and_columns_are_found_by_name_wherever_they_are() {
                 "Duration",
                 "Stock",
                 "Seats",
+                "Map",
+                "Date",
+                "Details",
                 "Description",
                 "Images",
                 "Ask",
                 "From",
                 "Until",
+                "Address",
             ],
             vec!["code", "x", "5 USDC", "a", "A", "TRUE"],
         ]),
@@ -146,7 +148,18 @@ fn a_product_row_reads_whole() {
     let [a, b] = read.rows.as_slice() else {
         panic!("two products")
     };
-    assert_eq!((a.quantity, a.prices.len(), a.at), (Some(3), 2, 1));
+    let ([plain], [other]) = (a.offers.as_slice(), b.offers.as_slice()) else {
+        panic!("sold one way each")
+    };
+    assert_eq!(
+        (
+            plain.name.as_str(),
+            plain.quantity,
+            plain.prices.len(),
+            a.at
+        ),
+        ("", Some(3), 2, 1)
+    );
     assert_eq!(a.kind, Kind::Subscription);
     assert_eq!(a.images, ["https://x.example/a.png"]);
     assert_eq!(
@@ -158,7 +171,11 @@ fn a_product_row_reads_whole() {
         [true, false]
     );
     // Empty means no limit, and no access.
-    assert_eq!((b.quantity, b.access, b.kind), (None, None, Kind::Goods));
+    assert_eq!(
+        (other.quantity, other.access, b.kind),
+        (None, None, Kind::Goods)
+    );
+    assert!(b.own_addresses.is_none() && b.map.is_none() && b.details.is_empty());
 }
 #[test]
 fn a_hidden_product_is_not_checked() {
@@ -194,7 +211,7 @@ fn every_wrong_product_names_its_row() {
         ("SKU", "ord_1", "can't be a SKU"),
         ("Show", "yes", "Show must be ticked or not"),
         ("Title", "", "add a Title"),
-        ("Type", "thing", "Type must be one of goods, download"),
+        ("Type", "thing", "Type must be one of goods, software"),
         ("Type", "slot", "a slot needs a Duration that ends"),
         ("Price", "", "add a price"),
         ("Price", "5", "amount and unit"),
@@ -342,19 +359,18 @@ fn the_store_tab_sets_the_presentation() {
         store(&rows("wide"), Metadata::new("x"))
             .unwrap_err()
             .to_string(),
-        "Store row 5: Layout must be one of auto, shop, plans, feed"
+        "Store row 5: Layout must be one of auto, shop, feed"
     );
     assert_eq!(status_place(&rows("")), Some((1, 1)));
     let odd = tab(&[vec!["Setting", "Value"], vec!["Titel", "x"]]);
     assert!(store(&odd, Metadata::new("x")).is_err());
     // What Stor writes back reads as the same.
-    let again = Tab {
-        id: 1,
-        title: String::new(),
-        rows: render(&store_template(
+    let again = Tab::of(
+        1,
+        render(&store_template(
             &store(&rows("Feed"), Metadata::new("x")).unwrap(),
         )),
-    };
+    );
     let twice = store(&again, Metadata::new("y")).unwrap();
     assert_eq!((twice.title, twice.theme), ("Shop".into(), "dark".into()));
 }
@@ -397,18 +413,18 @@ fn tokens_keep_a_missing_rate_out_of_dollar_prices_only() {
                 ("Asset", "eip155:1/slip44:60"),
                 ("CoinGecko", "ethereum"),
                 ("USD rate", "#N/A"),
-                ("Rate time", "1760000000"),
+                ("Rate time", "46023"),
             ],
         ],
     ))
     .unwrap();
     assert_eq!(
-        (read[0].rate, read[0].fetched, read[0].updated),
-        (Some(1.0), false, None)
+        (read[0].rate, read[0].coin.as_str(), read[0].updated),
+        (Some(1.0), "", None)
     );
     assert_eq!(
-        (read[1].rate, read[1].fetched, read[1].updated),
-        (None, true, Some(1_760_000_000))
+        (read[1].rate, read[1].coin.as_str(), read[1].updated),
+        (None, "ethereum", Some(1_767_225_600))
     );
     let twice = table(
         &TOKENS,
@@ -426,18 +442,163 @@ fn tokens_keep_a_missing_rate_out_of_dollar_prices_only() {
     );
     assert!(tokens_empty(&table(&TOKENS, &[])));
 }
+/// The first of these products, read right, and what each of its offers is.
+fn offers(cells: &[(&str, &str)]) -> Vec<(String, String, Option<i64>, Option<String>)> {
+    let mut all = vec![("SKU", "a"), ("Show", "TRUE"), ("Title", "A")];
+    all.extend(cells);
+    let read = products(&table(&PRODUCTS, &[&all])).unwrap();
+    assert!(read.wrong.is_empty(), "{:?}", read.wrong);
+    read.rows[0]
+        .offers
+        .iter()
+        .map(|o| {
+            let prices: Vec<String> = o.prices.iter().map(Price::label).collect();
+            (
+                o.name.clone(),
+                prices.join(" "),
+                o.quantity,
+                o.access.map(|a| a.to_string()),
+            )
+        })
+        .collect()
+}
 #[test]
-fn rates_are_fetched_where_the_answer_shows() {
-    let first = |cells: &[&str]| cells.iter().map(|c| c.to_string()).collect::<Vec<_>>();
-    assert_eq!(rates_source(&[]).0, RATES_COLUMN);
-    let (column, cells) = rates_source(&first(&[
-        "Token",
-        "CoinGecko",
-        "",
-        "{\"ethereum\":{\"usd\":1",
-    ]));
-    assert_eq!(column, 3);
-    assert!(matches!(&cells[0][0], Cell::Formula(f) if f.contains("UNIQUE(B2:B)")));
+fn a_product_is_sold_in_as_many_ways_as_its_price_names() {
+    let of = |name: &str, price: &str, quantity, access: Option<&str>| {
+        (
+            name.to_string(),
+            price.to_string(),
+            quantity,
+            access.map(str::to_string),
+        )
+    };
+    assert_eq!(
+        offers(&[
+            ("Price", "VIP: 50 USD, 0.02 ETH\nStandard: 20 USD"),
+            ("Stock", "vip: 10")
+        ]),
+        [
+            of("VIP", "$50 0.02 ETH", Some(10), None),
+            of("Standard", "$20", None, None)
+        ]
+    );
+    // One number is each one's, and a period may differ.
+    assert_eq!(
+        offers(&[
+            ("Price", "Monthly: 10 USD\nYearly: 100 USD"),
+            ("Duration", "Monthly: 1 month\nYearly: 1 year"),
+            ("Seats", "5"),
+            ("Type", "subscription"),
+        ]),
+        [
+            of("Monthly", "$10", Some(5), Some("1 month")),
+            of("Yearly", "$100", Some(5), Some("1 year"))
+        ]
+    );
+    // A name may hold a colon.
+    assert_eq!(offers(&[("Price", "10:00: 5 USD")])[0].0, "10:00");
+    for (cells, expected) in [
+        (
+            vec![("Price", "VIP: 50 USD\n20 USD")],
+            "write every line as a name",
+        ),
+        (
+            vec![("Price", "VIP: 50 USD"), ("Stock", "Gold: 5")],
+            "Gold is not a name in Price",
+        ),
+        (
+            vec![
+                ("Price", "A: 5 USD\nB: 6 USD"),
+                ("Duration", "A: 1 month"),
+                ("Type", "slot"),
+            ],
+            "a slot needs a Duration",
+        ),
+        (
+            vec![("Price", "5 USD"), ("Map", "Hall"), ("Stock", "5")],
+            "Leave Stock and Seats empty",
+        ),
+        (
+            vec![("Price", "5 USD"), ("Details", "no colon")],
+            "Details: write every line",
+        ),
+        (
+            vec![("Price", "5 USD"), ("Address", "mine")],
+            "Address must be product or order",
+        ),
+    ] {
+        let mut all = vec![("SKU", "a"), ("Show", "TRUE"), ("Title", "A")];
+        all.extend(cells);
+        let error = wrong(&table(&PRODUCTS, &[&all]));
+        assert!(error.contains(expected), "{error}");
+    }
+}
+fn offer(name: &str, price: &str) -> Offer {
+    Offer {
+        name: name.into(),
+        prices: catalog::prices(price).unwrap(),
+        quantity: None,
+        access: None,
+    }
+}
+fn names(map: &Map) -> Vec<&str> {
+    map.places.iter().map(|p| p.name.as_str()).collect()
+}
+#[test]
+fn a_map_names_its_places_by_where_they_stand() {
+    let tiers = [offer("VIP", "50 USD"), offer("Standard", "20 USD")];
+    // Rows of seats: the row's letter and the seat's number, the aisle a gap.
+    let hall = tab(&[
+        vec![],
+        vec!["", "", "STAGE"],
+        vec!["", "A", "VIP", "vip", "", "VIP | Sofa | by the window"],
+        vec!["", "B", "Standard", "25 USDC", "", "Standard"],
+    ]);
+    let read = map(&hall, &tiers, &["USD", "USDC"]).unwrap();
+    assert_eq!(names(&read), ["A1", "A2", "Sofa", "B1", "B2", "B3"]);
+    // A box before the seats takes no number of theirs.
+    let boxed = tab(&[vec!["VIP | Box 1", "A", "VIP", "VIP"]]);
+    let read_boxed = map(&boxed, &tiers, &["USD"]).unwrap();
+    assert_eq!(names(&read_boxed), ["Box 1", "A1", "A2"]);
+    assert_eq!(read.places[2].note, "by the window");
+    assert_eq!(
+        read.places[4].deal,
+        Deal::Own(catalog::prices("25 USDC").unwrap())
+    );
+    // The empty margins are not drawn.
+    assert_eq!((read.height, read.width), (3, 5));
+    assert_eq!(read.labels[0].text, "STAGE");
+    // A week: the hour and the day. An hour is no price, whatever it looks like.
+    let week = tab(&[
+        vec!["", "Mon", "Tue"],
+        vec!["10 am", "*", ""],
+        vec!["11 am", "*", "*"],
+    ]);
+    let read = map(&week, &[offer("", "5 USD")], &["USD"]).unwrap();
+    assert_eq!(names(&read), ["10 am Mon", "11 am Mon", "11 am Tue"]);
+    // A page: merged cells are one place, called what they say.
+    let page = Tab {
+        merges: vec![Area {
+            row: 1,
+            column: 0,
+            height: 2,
+            width: 4,
+        }],
+        ..tab(&[vec!["Menu"], vec!["Hero | 90 USD"], vec![], vec!["30 USD"]])
+    };
+    let read = map(&page, &[], &["USD"]).unwrap();
+    assert_eq!(names(&read), ["Hero", "4-1"]);
+    assert_eq!((read.places[0].area.width, read.width), (4, 4));
+}
+#[test]
+fn a_map_that_sells_nothing_or_one_place_twice_says_so() {
+    let tiers = [offer("VIP", "50 USD")];
+    let error = |rows: &[Vec<&str>]| map(&tab(rows), &tiers, &["USD"]).unwrap_err().to_string();
+    assert!(error(&[vec!["STAGE"]]).contains("a name from Price like VIP"));
+    assert_eq!(
+        error(&[vec!["VIP | Box", "VIP | box"]]),
+        "cells A1 and B1 are both called box. Write a name beside the price: box left | 25 USD"
+    );
 }
 #[test]
 fn access_rows_grant_unless_revoked() {
@@ -543,11 +704,7 @@ fn row_values() -> Vec<Cell> {
 /// the payment server has.
 #[test]
 fn the_templates_read_back() {
-    let read = |rows: &[Vec<Cell>]| Tab {
-        id: 1,
-        title: String::new(),
-        rows: render(rows),
-    };
+    let read = |rows: &[Vec<Cell>]| Tab::of(1, render(rows));
     for symbol in [None, Some("USDC")] {
         let tab = read(&products_template(symbol));
         let products = products(&tab).unwrap();
@@ -559,12 +716,26 @@ fn the_templates_read_back() {
                 "{name}"
             );
         }
+        // Every map a sample names is drawn, and each of its places reads.
+        for product in products.rows.iter().filter(|p| p.map.is_some()) {
+            let sample = SAMPLE_MAPS
+                .iter()
+                .find(|m| Some(m.title) == product.map.as_deref())
+                .unwrap();
+            let drawn = Tab {
+                merges: sample.merges(),
+                ..read(&sample.cells())
+            };
+            let places = map(&drawn, &product.offers, &["USD"]).unwrap().places;
+            assert_eq!(places.len(), sample.places().len(), "{}", sample.title);
+        }
         if symbol.is_none() {
             assert!(
                 products
                     .rows
                     .iter()
-                    .flat_map(|p| &p.prices)
+                    .flat_map(|p| &p.offers)
+                    .flat_map(|o| &o.prices)
                     .all(|p| p.unit == "USD")
             );
         }

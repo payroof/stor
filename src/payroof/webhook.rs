@@ -42,7 +42,7 @@ pub async fn receive(
     body: Bytes,
 ) -> Result<StatusCode> {
     let c = sqlx::query(
-        "SELECT c.store_id,c.id,c.origin,c.project_id,c.webhook_ciphertext FROM connections c
+        "SELECT c.store_id,c.id,c.origin,c.project_id,c.webhook_ciphertext,s.slug FROM connections c
          JOIN stores s ON s.id=c.store_id WHERE c.hook_id=? AND s.status='active'",
     )
     .bind(&hook)
@@ -110,11 +110,17 @@ pub async fn receive(
                 Err(Error::conflict("event_identity_collision"))
             });
         }
-        let applied = match order_of(&mut tx, &store, &c, &reference).await? {
+        let at = payment::Address {
+            store: &store,
+            slug: c.get("slug"),
+            connection: &connection,
+            reference: &reference,
+        };
+        let applied = match own_order(&mut tx, &store, &c, &reference).await? {
             Some(order) => {
                 payment::apply(&app, &mut tx, &store, &order, &transfer, &checked).await?
             }
-            None => Applied::Elsewhere,
+            None => payment::apply_shared(&app, &mut tx, &at, &transfer, &checked).await?,
         };
         match applied {
             Applied::Done => {}
@@ -158,9 +164,9 @@ pub async fn receive(
     })??;
     Ok(StatusCode::NO_CONTENT)
 }
-/// Any order of this project: a store that changed its key keeps one webhook per project,
-/// and older orders settle through the newer one.
-async fn order_of(
+/// The order whose own address this is: any of this project, since a store that changed its
+/// key keeps one webhook per project, and older orders settle through the newer one.
+async fn own_order(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     store: &StoreId,
     connection: &SqliteRow,
@@ -168,7 +174,7 @@ async fn order_of(
 ) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(
         "SELECT id FROM orders
-         WHERE store_id=? AND reference=? AND connection_id IN
+         WHERE store_id=? AND reference=? AND shared=0 AND connection_id IN
                (SELECT id FROM connections WHERE store_id=? AND origin=? AND project_id=?)",
     )
     .bind(&store.0)

@@ -52,7 +52,7 @@ pub fn copies(quantity: u32, access: Option<super::access::Access>) -> usize {
     }
 }
 
-/// Holds `count` codes of a product's pool for an order in checkout. False when fewer
+/// Holds `count` codes of a product's pool (which all its options and places share) for an order in checkout. False when fewer
 /// than that are free (after the ones held for other orders).
 pub async fn reserve(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -61,11 +61,11 @@ pub async fn reserve(
     count: usize,
 ) -> sqlx::Result<bool> {
     let n = sqlx::query(
-        "UPDATE products SET codes_reserved=codes_reserved+?
-         WHERE store_id=? AND sku=? AND active=1
-           AND (SELECT pooled FROM stock s WHERE s.store_id=products.store_id AND s.sku=products.sku)>=?",
+        "UPDATE products SET codes_reserved=codes_reserved+?3
+         WHERE store_id=?1 AND active=1
+           AND sku=(SELECT COALESCE(parent,sku) FROM products WHERE store_id=?1 AND sku=?2)
+           AND (SELECT pooled FROM stock s WHERE s.store_id=?1 AND s.sku=products.sku)>=?3",
     )
-    .bind(count as i64)
     .bind(&store.0)
     .bind(sku)
     .bind(count as i64)
@@ -89,8 +89,9 @@ pub async fn assign(
     state: &str,
 ) -> anyhow::Result<bool> {
     let needs = sqlx::query(
-        "SELECT sku,codes FROM allocations
-         WHERE store_id=? AND order_id=? AND state=? AND codes>0 ORDER BY sku",
+        "SELECT a.sku,a.codes,COALESCE(p.parent,p.sku) AS pool FROM allocations a
+         JOIN products p ON p.store_id=a.store_id AND p.sku=a.sku
+         WHERE a.store_id=? AND a.order_id=? AND a.state=? AND a.codes>0 ORDER BY a.sku",
     )
     .bind(&store.0)
     .bind(order)
@@ -101,24 +102,30 @@ pub async fn assign(
         return Ok(true);
     }
     let mut taken: Vec<(String, Vec<u8>, String)> = Vec::new();
+    // Codes each pool has given to earlier lines of this order.
+    let mut given: BTreeMap<String, i64> = BTreeMap::new();
     for need in &needs {
-        let (sku, count): (String, i64) = (need.get("sku"), need.get("codes"));
+        let (sku, pool, count): (String, String, i64) =
+            (need.get("sku"), need.get("pool"), need.get("codes"));
+        let skipped = given.entry(pool.clone()).or_default();
         let free = sqlx::query(
             "SELECT c.hash,c.ciphertext FROM codes c JOIN stores s ON s.id=c.store_id
              WHERE c.store_id=? AND c.sku=? AND c.order_id=''
                AND NOT EXISTS(SELECT 1 FROM code_outbox o
                               WHERE o.store_id=c.store_id AND o.hash=c.hash
                                 AND (o.written_at IS NULL OR o.written_at>=s.codes_read_at))
-             ORDER BY c.row LIMIT ?",
+             ORDER BY c.row LIMIT ? OFFSET ?",
         )
         .bind(&store.0)
-        .bind(&sku)
+        .bind(&pool)
         .bind(count)
+        .bind(*skipped)
         .fetch_all(&mut **tx)
         .await?;
         if (free.len() as i64) < count {
             return Ok(false);
         }
+        *skipped += count;
         for r in free {
             taken.push((sku.clone(), r.get("hash"), r.get("ciphertext")));
         }

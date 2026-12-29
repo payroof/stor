@@ -11,14 +11,22 @@ pub mod sheet;
 pub mod sync;
 use crate::{
     App,
-    commerce::catalog::{Kind, Product},
+    commerce::{
+        access::Access,
+        catalog::{Choice, Kind, Product},
+    },
     crypto::{open, seal},
     stores::StoreId,
 };
-use sheet::{Cell, Role, Tab};
+use sheet::{Area, Cell, Role, Tab};
 use sqlx::Row;
-use std::{future::Future, pin::Pin};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    pin::Pin,
+};
 pub use sync::sync;
+use zeroize::Zeroizing;
 
 /// A boxed future, so [`Source`] can be used as a trait object.
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send + 'a>>;
@@ -42,6 +50,12 @@ pub enum Change {
     /// A tab Stor made or filled gets the looks of its role: colours, widths, notes on the
     /// names, lists to pick from. It changes no value.
     Format { tab: i64, role: &'static Role },
+    /// A map Stor made as an example gets its looks: these cells merged, the places tinted.
+    Map {
+        tab: i64,
+        merges: Vec<Area>,
+        places: Vec<Area>,
+    },
     /// A tab of statistics over the Orders tab (`orders` is its title).
     Stats { tab: i64, orders: String },
     /// Marks the source as this store's.
@@ -165,12 +179,14 @@ pub async fn setup(
     }
     let products = if sheet::wants_content(&tabs, layout.products) {
         let rows = sheet::products_template(symbol.as_deref());
-        let sold = Tab {
-            id: 0,
-            title: String::new(),
-            rows: sheet::render(&rows),
-        };
+        let sold = Tab::of(0, sheet::render(&rows));
         plan.place(layout.products, &sheet::PRODUCTS, rows);
+        // The maps the samples choose places on.
+        for sample in &sheet::SAMPLE_MAPS {
+            if sheet::titled(&tabs, sample.title).is_none() {
+                plan.map(sample);
+            }
+        }
         sheet::products(&sold)
     } else {
         layout.products.map_or_else(
@@ -323,20 +339,26 @@ impl<'a> Plan<'a> {
             })
             .unwrap_or_default()
     }
-    /// A Tokens tab listing `assets`, with its rate source.
-    fn tokens(&mut self, found: Option<usize>, assets: &[serde_json::Value]) {
-        self.place(found, &sheet::TOKENS, sheet::tokens_template(assets));
-        let Some(Change::Format { tab, .. }) = self.changes.last() else {
-            return;
-        };
-        let tab = *tab;
-        let (column, rows) = sheet::rates_source(&[]);
+    /// A new tab with an example of a map, under its own title, which products name.
+    fn map(&mut self, sample: &sheet::SampleMap) {
+        let (tab, title) = (self.id(), sample.title.to_string());
+        self.titles.push(title.to_lowercase());
+        self.changes.push(Change::Add { tab, title });
         self.changes.push(Change::Write {
             tab,
             row: 0,
-            column,
-            rows,
+            column: 0,
+            rows: sample.cells(),
         });
+        self.changes.push(Change::Map {
+            tab,
+            merges: sample.merges(),
+            places: sample.places(),
+        });
+    }
+    /// A Tokens tab listing `assets`.
+    fn tokens(&mut self, found: Option<usize>, assets: &[serde_json::Value]) {
+        self.place(found, &sheet::TOKENS, sheet::tokens_template(assets));
     }
     /// A Stats tab charting the Orders tab added as `orders`.
     fn stats(&mut self, orders: i64) {
@@ -368,11 +390,7 @@ async fn arranged(
     role: &'static Role,
     rows: Vec<Vec<Cell>>,
 ) -> anyhow::Result<Vec<Vec<Cell>>> {
-    let first = Tab {
-        id: tab,
-        title: String::new(),
-        rows: source.rows(id, tab, 0, 1).await?,
-    };
+    let first = Tab::of(tab, source.rows(id, tab, 0, 1).await?);
     anyhow::ensure!(first.plays(role), "the {} tab lost its header", role.title);
     first.table(role)?;
     Ok(rows
@@ -437,7 +455,8 @@ pub async fn publish(
     tx.commit().await?;
     Ok(())
 }
-/// Makes `products` the ones of their sort on sale: posts' own, or all others.
+/// Makes `products` the ones of their sort on sale: posts' own, or all others. What didn't
+/// change is left as it is, so a sheet read every other minute costs nothing.
 async fn list(
     app: &App,
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -451,72 +470,226 @@ async fn list(
             .bind(&store.0)
             .fetch_one(&mut **tx)
             .await?;
-    sqlx::query("UPDATE products SET active=0 WHERE store_id=? AND active=1 AND (kind='post')=?")
-        .bind(&store.0)
-        .bind(posts)
-        .execute(&mut **tx)
-        .await?;
-    for (position, p) in products.iter().enumerate() {
-        // The holders of a product with a period are counted, not what it sold: fewer
-        // Seats than that only means no new ones.
-        let ends = p.access.is_some_and(|a| a.is_period());
-        let committed: Option<i64> = sqlx::query_scalar(
-            "SELECT reserved+CASE WHEN ? THEN 0 ELSE sold END FROM products WHERE store_id=? AND sku=?",
-        )
-        .bind(ends)
-        .bind(&store.0)
-        .bind(&p.sku)
-        .fetch_optional(&mut **tx)
-        .await?;
-        if let (Some(quantity), Some(committed)) = (p.quantity, committed)
-            && committed > quantity
-        {
-            return Err(Oversold {
-                sku: p.sku.clone(),
-                committed,
+    let kept: HashMap<String, sqlx::sqlite::SqliteRow> = sqlx::query(
+        "SELECT sku,active,digest,reserved,sold,(kind='post')=?2 AS ours FROM products WHERE store_id=?1",
+    )
+    .bind(&store.0)
+    .bind(posts)
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .map(|r| (r.get("sku"), r))
+    .collect();
+    let mut listed: HashSet<&str> = HashSet::new();
+    let mut position = 0;
+    for p in products {
+        for row in rows(p) {
+            position += 1;
+            listed.insert(row.sku);
+            let known = kept.get(row.sku);
+            if let (Some(quantity), Some(known)) = (row.quantity, known) {
+                // The holders of a product with a period are counted, not what it sold:
+                // fewer Seats than that only means no new ones.
+                let ends = row.access.is_some_and(|a| a.is_period());
+                let committed =
+                    known.get::<i64, _>("reserved") + if ends { 0 } else { known.get("sold") };
+                if committed > quantity {
+                    return Err(Oversold {
+                        sku: p.sku.clone(),
+                        committed,
+                    }
+                    .into());
+                }
             }
-            .into());
+            let digest = row.digest(app, position)?;
+            if known.is_some_and(|r| {
+                r.get::<bool, _>("active")
+                    && r.get::<Option<&[u8]>, _>("digest") == Some(digest.as_slice())
+            }) {
+                continue;
+            }
+            row.write(app, tx, store, (position, revision), &digest)
+                .await?;
         }
-        let sealed = seal(
-            &app.master,
-            delivery_aad(store, &p.sku, revision).as_bytes(),
-            p.delivery.as_bytes(),
-        )?;
+        price(tx, store, p).await?;
+        if let Some(grid) = &p.grid {
+            sqlx::query(
+                "INSERT INTO maps(store_id,sku,grid_json) VALUES(?,?,?)
+                 ON CONFLICT(store_id,sku) DO UPDATE SET grid_json=excluded.grid_json
+                 WHERE grid_json<>excluded.grid_json",
+            )
+            .bind(&store.0)
+            .bind(&p.sku)
+            .bind(grid)
+            .execute(&mut **tx)
+            .await?;
+        }
+    }
+    for (sku, known) in &kept {
+        if known.get("active") && known.get("ours") && !listed.contains(sku.as_str()) {
+            sqlx::query("UPDATE products SET active=0 WHERE store_id=? AND sku=?")
+                .bind(&store.0)
+                .bind(sku)
+                .execute(&mut **tx)
+                .await?;
+        }
+    }
+    Ok(())
+}
+/// The prices of a product. One no longer used stays, for the bags that hold it.
+async fn price(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    store: &StoreId,
+    p: &Product,
+) -> anyhow::Result<()> {
+    for (position, tier) in p.tiers.iter().enumerate() {
         sqlx::query(
-            "INSERT INTO products
-             (store_id,sku,kind,position,title,description,price,payments_json,images_json,
-              capacity,delivery_ciphertext,source_revision,access,sale_from,sale_until,
-              questions_json)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-             ON CONFLICT(store_id,sku) DO UPDATE SET kind=excluded.kind,
-                 position=excluded.position,title=excluded.title,price=excluded.price,
-                 description=excluded.description,payments_json=excluded.payments_json,
-                 images_json=excluded.images_json,capacity=excluded.capacity,
-                 access=excluded.access,sale_from=excluded.sale_from,
-                 sale_until=excluded.sale_until,questions_json=excluded.questions_json,
-                 delivery_ciphertext=excluded.delivery_ciphertext,
-                 source_revision=excluded.source_revision,active=1",
+            "INSERT INTO prices(store_id,sku,tier,position,price,payments_json) VALUES(?,?,?,?,?,?)
+             ON CONFLICT(store_id,sku,tier) DO UPDATE SET position=excluded.position,
+                 price=excluded.price,payments_json=excluded.payments_json
+             WHERE position<>excluded.position OR price<>excluded.price
+                OR payments_json<>excluded.payments_json",
         )
         .bind(&store.0)
         .bind(&p.sku)
-        .bind(p.kind.name())
+        .bind(&tier.name)
         .bind(position as i64)
-        .bind(&p.title)
-        .bind(&p.description)
-        .bind(&p.price)
-        .bind(serde_json::to_string(&p.payments)?)
-        .bind(serde_json::to_string(&p.images)?)
-        .bind(p.quantity)
-        .bind(sealed)
-        .bind(revision)
-        .bind(p.access.map(|a| a.to_string()))
-        .bind(p.from)
-        .bind(p.until)
-        .bind(serde_json::to_string(&p.questions)?)
+        .bind(&tier.price)
+        .bind(serde_json::to_string(&tier.payments)?)
         .execute(&mut **tx)
         .await?;
     }
     Ok(())
+}
+/// A row of `products`: a product, or one of its choices.
+struct Listed<'a> {
+    product: &'a Product,
+    sku: &'a str,
+    choice: Option<&'a Choice>,
+    quantity: Option<i64>,
+    access: Option<Access>,
+}
+fn rows(p: &Product) -> impl Iterator<Item = Listed<'_>> {
+    std::iter::once(Listed {
+        product: p,
+        sku: &p.sku,
+        choice: None,
+        // What there is of it is told by its choices.
+        quantity: p.quantity.filter(|_| p.choices.is_empty()),
+        access: p.access,
+    })
+    .chain(p.choices.iter().map(move |c| Listed {
+        product: p,
+        sku: &c.sku,
+        choice: Some(c),
+        quantity: c.quantity,
+        access: c.access,
+    }))
+}
+impl Listed<'_> {
+    fn title(&self) -> String {
+        match self.choice {
+            Some(choice) => format!("{} · {}", self.product.title, choice.name),
+            None => self.product.title.clone(),
+        }
+    }
+    /// Keyed, because it covers the delivery, which may be a guessable code.
+    fn digest(&self, app: &App, position: i64) -> anyhow::Result<Vec<u8>> {
+        let p = self.product;
+        let own = self.choice.is_none().then_some((
+            &p.description,
+            (&p.details, p.held_at, p.own_addresses),
+            (p.from, p.until),
+            &p.questions,
+            &p.images,
+            p.delivery.as_str(),
+            (p.grid.is_some(), p.choices.is_empty()),
+        ));
+        let choice = self.choice.map(|c| (&p.sku, &c.name, &c.note, &c.tier));
+        let what = Zeroizing::new(serde_json::to_vec(&(
+            position,
+            p.kind,
+            self.title(),
+            self.quantity,
+            self.access,
+            choice,
+            own,
+        ))?);
+        Ok(crate::crypto::keyed_hash(
+            &app.master,
+            "stortop:v1:product-digest",
+            &what,
+        ))
+    }
+    async fn write(
+        &self,
+        app: &App,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        store: &StoreId,
+        (position, revision): (i64, i64),
+        digest: &[u8],
+    ) -> anyhow::Result<()> {
+        let p = self.product;
+        let own = self.choice.is_none();
+        // What the product says of itself is on its own row alone.
+        let sealed = if own {
+            seal(
+                &app.master,
+                delivery_aad(store, &p.sku, revision).as_bytes(),
+                p.delivery.as_bytes(),
+            )?
+        } else {
+            String::new()
+        };
+        let list = |json: serde_json::Result<String>| if own { json } else { Ok("[]".into()) };
+        sqlx::query(
+            "INSERT INTO products
+             (store_id,sku,kind,parent,name,note,choice,tier,position,title,description,held_at,
+              details_json,address,images_json,capacity,delivery_ciphertext,source_revision,
+              access,sale_from,sale_until,questions_json,digest)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(store_id,sku) DO UPDATE SET kind=excluded.kind,parent=excluded.parent,
+                 name=excluded.name,note=excluded.note,choice=excluded.choice,
+                 tier=excluded.tier,position=excluded.position,title=excluded.title,
+                 description=excluded.description,held_at=excluded.held_at,
+                 details_json=excluded.details_json,address=excluded.address,
+                 images_json=excluded.images_json,capacity=excluded.capacity,
+                 access=excluded.access,sale_from=excluded.sale_from,
+                 sale_until=excluded.sale_until,questions_json=excluded.questions_json,
+                 delivery_ciphertext=excluded.delivery_ciphertext,
+                 source_revision=excluded.source_revision,digest=excluded.digest,active=1",
+        )
+        .bind(&store.0)
+        .bind(self.sku)
+        .bind(p.kind.name())
+        .bind(self.choice.map(|_| &p.sku))
+        .bind(self.choice.map_or("", |c| &c.name))
+        .bind(self.choice.map_or("", |c| &c.note))
+        .bind(match (own, p.choices.is_empty(), p.grid.is_some()) {
+            (true, false, true) => "map",
+            (true, false, false) => "options",
+            _ => "",
+        })
+        .bind(self.choice.map_or("", |c| &c.tier))
+        .bind(position)
+        .bind(self.title())
+        .bind(if own { p.description.as_str() } else { "" })
+        .bind(p.held_at.filter(|_| own))
+        .bind(list(serde_json::to_string(&p.details))?)
+        .bind(if p.own_addresses { "order" } else { "product" })
+        .bind(list(serde_json::to_string(&p.images))?)
+        .bind(self.quantity)
+        .bind(sealed)
+        .bind(revision)
+        .bind(self.access.map(|a| a.to_string()))
+        .bind(p.from.filter(|_| own))
+        .bind(p.until.filter(|_| own))
+        .bind(list(serde_json::to_string(&p.questions))?)
+        .bind(digest)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
 }
 pub fn delivery(
     app: &App,

@@ -3,7 +3,7 @@
 //! a merchant.
 use super::{
     Change, Download, Failure, File, Fut, Source,
-    sheet::{self, By, Cell, Input, Role, Tab},
+    sheet::{self, Area, By, Cell, Input, Role, Tab},
 };
 use crate::media::valid_drive_id;
 use serde::{Deserialize, Serialize};
@@ -19,8 +19,10 @@ const SCOPE: &str =
     "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.readonly";
 /// Most bytes of one answer: a page of a tab, whose cells hold whole posts.
 const ANSWER_MAX: usize = 32 * 1024 * 1024;
-/// Most tabs a source may have.
-const TABS: usize = 30;
+/// Most tabs a source may have: Stor's own, and one for each map.
+const TABS: usize = 60;
+/// Columns of a tab Stor adds. A merchant may add more, up to [`sheet::COLUMNS`] are read.
+const GRID_COLUMNS: usize = 40;
 
 #[derive(Deserialize)]
 struct ServiceAccount {
@@ -140,7 +142,7 @@ impl Google {
             .call(
                 self.http
                     .get(format!("{SHEETS}/{id}"))
-                    .query(&[("fields", "sheets.properties(sheetId,title)")]),
+                    .query(&[("fields", "sheets(properties(sheetId,title),merges)")]),
                 false,
             )
             .await?;
@@ -155,6 +157,12 @@ impl Google {
                     id: p["sheetId"].as_i64().unwrap_or(0),
                     title: p["title"].as_str()?.to_string(),
                     rows: Vec::new(),
+                    merges: t["merges"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(area)
+                        .collect(),
                 })
             })
             .collect::<Option<_>>()
@@ -312,6 +320,17 @@ impl Source for Google {
     }
 }
 
+/// A merged range. Google leaves out an index that is zero.
+fn area(range: &Value) -> Area {
+    let index = |name: &str| range[name].as_u64().unwrap_or(0) as usize;
+    let (row, column) = (index("startRowIndex"), index("startColumnIndex"));
+    Area {
+        row,
+        column,
+        height: index("endRowIndex").saturating_sub(row).max(1),
+        width: index("endColumnIndex").saturating_sub(column).max(1),
+    }
+}
 fn grid(values: &Value) -> Vec<Vec<String>> {
     values
         .as_array()
@@ -380,7 +399,7 @@ fn requests(change: &Change) -> Vec<Value> {
     match change {
         Change::Add { tab, title } => vec![json!({"addSheet": {"properties": {
             "sheetId": tab, "title": title, "gridProperties": {
-                "rowCount": sheet::ROWS, "columnCount": sheet::COLUMNS, "frozenRowCount": 1
+                "rowCount": sheet::ROWS, "columnCount": GRID_COLUMNS
             }
         }}})],
         Change::Rename { tab, title } => vec![json!({"updateSheetProperties": {
@@ -400,6 +419,11 @@ fn requests(change: &Change) -> Vec<Value> {
             "sheetId": tab, "rows": rows(values), "fields": fields(values)
         }})],
         Change::Format { tab, role } => format(*tab, role),
+        Change::Map {
+            tab,
+            merges,
+            places,
+        } => map(*tab, merges, places),
         Change::Stats { tab, orders } => stats(*tab, orders),
         Change::Mark { store } => vec![json!({"createDeveloperMetadata": {"developerMetadata": {
             "metadataKey": "stortop", "metadataValue": store,
@@ -564,7 +588,12 @@ fn format(tab: i64, role: &'static Role) -> Vec<Value> {
             0xe6f4ea,
             0x137333,
         );
-        for word in ["manual review", "late payment", "stray payment"] {
+        for word in [
+            "manual review",
+            "late payment",
+            "stray payment",
+            "unclaimed payment",
+        ] {
             flag(at, starts(word), 0xfef7e0, 0x8a5a00);
         }
     }
@@ -596,6 +625,42 @@ fn format(tab: i64, role: &'static Role) -> Vec<Value> {
     out
 }
 
+/// The looks of an example of a map: everything centred, places tinted, merged cells one.
+fn map(tab: i64, merges: &[Area], places: &[Area]) -> Vec<Value> {
+    let range = |a: &Area| {
+        json!({"sheetId": tab, "startRowIndex": a.row, "endRowIndex": a.row + a.height,
+               "startColumnIndex": a.column, "endColumnIndex": a.column + a.width})
+    };
+    let mut out = vec![
+        json!({"updateSheetProperties": {
+            "properties": {"sheetId": tab, "tabColorStyle": colour(YOURS)},
+            "fields": "tabColorStyle"
+        }}),
+        json!({"repeatCell": {
+            "range": {"sheetId": tab},
+            "cell": {"userEnteredFormat": {
+                "horizontalAlignment": "CENTER", "verticalAlignment": "MIDDLE",
+                "wrapStrategy": "WRAP", "numberFormat": {"type": "TEXT"},
+                "textFormat": {"foregroundColorStyle": colour(0x5f6368)}}},
+            "fields": "userEnteredFormat(horizontalAlignment,verticalAlignment,wrapStrategy,numberFormat,textFormat.foregroundColorStyle)"
+        }}),
+    ];
+    out.extend(
+        merges
+            .iter()
+            .map(|a| json!({"mergeCells": {"range": range(a), "mergeType": "MERGE_ALL"}})),
+    );
+    out.extend(places.iter().map(|a| {
+        json!({"repeatCell": {
+            "range": range(a),
+            "cell": {"userEnteredFormat": {"backgroundColorStyle": colour(0xe6f4ea),
+                     "textFormat": {"foregroundColorStyle": colour(0x137333)}}},
+            "fields": "userEnteredFormat(backgroundColorStyle,textFormat.foregroundColorStyle)"
+        }})
+    }));
+    out
+}
+
 /// A tab title quoted for a formula: `'It''s'`.
 fn quoted(title: &str) -> String {
     format!("'{}'", title.replace('\'', "''"))
@@ -607,7 +672,7 @@ fn quoted(title: &str) -> String {
 /// are moved or added.
 fn stats(tab: i64, orders: &str) -> Vec<Value> {
     // An order left for review (Status `manual review`) is no sale yet (when it is paid a
-    // row of its own says so), and a stray payment (Status `stray payment`) is none at all.
+    // row of its own says so), and a stray or unclaimed payment is none at all.
     let columns: Vec<String> = [
         "Date", "Product", "Quantity", "Amount", "Token", "Network", "Status",
     ]
@@ -625,7 +690,8 @@ fn stats(tab: i64, orders: &str) -> Vec<Value> {
             "=IF(COUNTA({first})=0,\"No sales yet\",QUERY({source},\"{select}\",0))"
         ))
     };
-    let sale = "Col7 <> 'manual review' and Col7 <> 'stray payment'";
+    let sale =
+        "Col7 <> 'manual review' and Col7 <> 'stray payment' and Col7 <> 'unclaimed payment'";
     let tables = [
         (
             0,
@@ -774,6 +840,25 @@ mod tests {
         assert_eq!(cell(&Cell::Empty), json!({}));
     }
     #[test]
+    fn a_merged_range_is_an_area() {
+        let of = |range: Value| area(&range);
+        assert_eq!(
+            of(json!({"endRowIndex": 2, "startColumnIndex": 1, "endColumnIndex": 5})),
+            Area {
+                row: 0,
+                column: 1,
+                height: 2,
+                width: 4
+            }
+        );
+        let merged = map(
+            7,
+            &[of(json!({"endRowIndex": 2, "endColumnIndex": 3}))],
+            &[],
+        );
+        assert_eq!(merged[2]["mergeCells"]["range"]["endColumnIndex"], 3);
+    }
+    #[test]
     fn stats_quote_the_orders_title_and_add_four_charts() {
         let requests = stats(7, "It's");
         let charts = requests
@@ -784,7 +869,7 @@ mod tests {
         let text = serde_json::to_string(&requests).unwrap();
         // An order left for review and a stray payment are no sale in any of the four tables.
         assert_eq!(
-            text.matches("Col7 <> 'manual review' and Col7 <> 'stray payment'")
+            text.matches("Col7 <> 'stray payment' and Col7 <> 'unclaimed payment'")
                 .count(),
             4
         );

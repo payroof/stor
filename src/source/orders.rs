@@ -33,6 +33,7 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
     .bind(STORES)
     .fetch_all(&app.db)
     .await?;
+    unclaimed(app).await?;
     for r in stores {
         let store = StoreId(r.get("id"));
         let Some(source) = app.source(r.get("source_kind")) else {
@@ -52,6 +53,96 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Appends a row for each confirmed payment that fits no order, a batch per store.
+async fn unclaimed(app: &App) -> anyhow::Result<()> {
+    let stores = sqlx::query(
+        "SELECT s.id,s.slug,s.source_kind,s.source_id,s.orders_tab FROM stores s
+         WHERE s.status='active' AND s.orders_tab IS NOT NULL
+           AND EXISTS(SELECT 1 FROM unclaimed_payments u WHERE u.store_id=s.id AND u.confirmed=1
+                      AND u.written_at IS NULL AND u.next_attempt<=?)
+         LIMIT ?",
+    )
+    .bind(now())
+    .bind(STORES)
+    .fetch_all(&app.db)
+    .await?;
+    for s in stores {
+        let Some(source) = app.source(s.get("source_kind")) else {
+            continue;
+        };
+        let (store, id): (String, String) = (s.get("id"), s.get("source_id"));
+        let waiting = sqlx::query(
+            "SELECT u.transfer,u.reference,u.chain,u.asset,u.amount,u.transaction_id,u.block_time,
+                    c.view_json
+             FROM unclaimed_payments u
+             JOIN connections c ON c.store_id=u.store_id AND c.id=u.connection_id
+             WHERE u.store_id=? AND u.confirmed=1 AND u.written_at IS NULL AND u.next_attempt<=?
+             ORDER BY u.next_attempt,u.block_time LIMIT ?",
+        )
+        .bind(&store)
+        .bind(now())
+        .bind(BATCH)
+        .fetch_all(&app.db)
+        .await?;
+        let written = async {
+            let rows = waiting
+                .iter()
+                .map(|p| unclaimed_line(s.get("slug"), p))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            let tab = s.get("orders_tab");
+            let rows = super::arranged(source, &id, tab, &ORDERS, rows).await?;
+            source.apply(&id, &[Change::Append { tab, rows }]).await
+        }
+        .await;
+        if let Err(error) = &written {
+            tracing::warn!(worker = "sync", operation = "orders", %error, "unclaimed payments pending");
+        }
+        for p in &waiting {
+            sqlx::query(if written.is_ok() {
+                "UPDATE unclaimed_payments SET written_at=? WHERE store_id=? AND transfer=?"
+            } else {
+                "UPDATE unclaimed_payments SET next_attempt=? WHERE store_id=? AND transfer=?"
+            })
+            .bind(if written.is_ok() {
+                now()
+            } else {
+                now() + RETRY
+            })
+            .bind(&store)
+            .bind(p.get::<String, _>("transfer"))
+            .execute(&app.db)
+            .await?;
+        }
+    }
+    Ok(())
+}
+/// The row of a payment that fits no order: what arrived, and at which product's address.
+fn unclaimed_line(slug: &str, p: &sqlx::sqlite::SqliteRow) -> anyhow::Result<Vec<Cell>> {
+    let asset: String = p.get("asset");
+    let known = crate::payroof::client::display_assets(&serde_json::from_str(p.get("view_json"))?)
+        .into_iter()
+        .find(|a| a["id"] == asset.as_str())
+        .unwrap_or_default();
+    let decimals = known["decimals"].as_u64().unwrap_or(0) as usize;
+    Ok(vec![
+        Cell::Date(p.get("block_time")),
+        text(""),
+        text(crate::commerce::address::product(slug, p.get("reference")).unwrap_or_default()),
+        text("No order asked for this amount: refund it, or give access"),
+        Cell::Number(0.0),
+        Cell::Number(
+            decimal(p.get("amount"), decimals)
+                .parse()
+                .unwrap_or_default(),
+        ),
+        text(known["symbol"].as_str().unwrap_or(&asset)),
+        text(known["network"].as_str().unwrap_or(p.get("chain"))),
+        text("unclaimed payment"),
+        text(p.get::<String, _>("transaction_id")),
+        text(""),
+    ])
 }
 
 /// One store's batch: the oldest orders waiting, appended in one change.

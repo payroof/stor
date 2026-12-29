@@ -73,7 +73,7 @@ async fn seed(app: &App, origin: &str) {
         .execute(&app.db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,reserved,delivery_ciphertext,source_revision) VALUES('a','sku','goods','Title','','[]',1,1,'unused',1)")
+    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,capacity,reserved,delivery_ciphertext,source_revision) VALUES('a','sku','goods','Title','',1,1,'unused',1)")
         .execute(&app.db)
         .await
         .unwrap();
@@ -912,4 +912,66 @@ async fn the_worker_finishes_or_ends_an_order_left_creating() {
         worker.abort();
         assert_eq!(status(&app).await, expected);
     }
+}
+
+/// Makes the fixture's order one of many paid to a shared address, asked for exactly 10.
+async fn shared(app: &App) {
+    for sql in [
+        "DROP TRIGGER immutable_order",
+        "UPDATE orders SET shared=1,reference='alpha.sku'",
+    ] {
+        sqlx::query(sql).execute(&app.db).await.unwrap();
+    }
+}
+fn at(reference: &str, mut t: Value) -> Value {
+    t["reference"] = json!(reference);
+    t
+}
+
+#[tokio::test]
+async fn a_transfer_to_a_shared_address_stays_with_its_order_whatever_becomes_of_it() {
+    let app = fixture().await;
+    shared(&app).await;
+    let to = |t: Value| at("alpha.sku", t);
+    hear(&app, to(transfer("seen", "t1", "10"))).await;
+    assert_eq!(status(&app).await, "seen");
+    // Another of the same amount is not this order's: it has its own.
+    hear(&app, to(transfer("seen", "t2", "10"))).await;
+    assert_eq!(payments(&app).await, ["t1:10:0"]);
+    // Taken back by a reorg, the order waits again. An unclaimed one is forgotten.
+    hear(&app, to(transfer("orphaned", "t1", "10"))).await;
+    assert_eq!(status(&app).await, "awaiting_payment");
+    let unclaimed = "SELECT COUNT(*) FROM unclaimed_payments";
+    assert_eq!(count(&app, unclaimed).await, 1);
+    hear(&app, to(transfer("orphaned", "t2", "10"))).await;
+    assert_eq!(count(&app, unclaimed).await, 0);
+    // Another amount, token or network counts for nothing here.
+    hear(&app, to(transfer("confirmed", "t3", "9"))).await;
+    hear(&app, to(other_token("confirmed", "t4", "10"))).await;
+    assert_eq!(status(&app).await, "awaiting_payment");
+    assert_eq!(count(&app, unclaimed).await, 2);
+    assert_eq!(
+        refused(&app, &to(transfer("orphaned", "t3", "9"))).await,
+        (400, "invalid_event")
+    );
+    hear(&app, to(transfer("confirmed", "t5", "10"))).await;
+    assert_eq!(status(&app).await, "delivered");
+    // Another store of the same project has its own addresses.
+    hear(&app, at("alpha-2.sku", transfer("confirmed", "t6", "10"))).await;
+    assert_eq!(count(&app, unclaimed).await, 2);
+}
+
+#[tokio::test]
+async fn a_late_payment_to_a_shared_address_finds_its_expired_order() {
+    let app = fixture().await;
+    shared(&app).await;
+    window_ended(&app, HOUR).await;
+    settle(&app).await;
+    assert_eq!(status(&app).await, "expired");
+    hear(&app, at("alpha.sku", transfer("confirmed", "t1", "10"))).await;
+    assert_eq!(status(&app).await, "manual_review");
+    assert_eq!(
+        count(&app, "SELECT COUNT(*) FROM unclaimed_payments").await,
+        0
+    );
 }

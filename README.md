@@ -26,8 +26,10 @@ lives at a subdomain of yours, such as `your-name.example.com`.
 | Keep the money | Customers pay your own address. Stor holds a Payroof key that makes addresses, never a wallet key |
 | Price exactly | `25 USDC`, `0.01 ETH`: exact integer amounts per network, a QR code and a payment window |
 | Deliver instantly | Codes, links or instructions appear only after the payment confirms |
-| Sell access | Licenses, subscriptions and slots your app checks with `GET /v1/access`; revoke or extend in the sheet |
-| Sell anything | Goods, downloads, licenses, subscriptions, services, tickets, ad slots, donations: the storefront adapts to each |
+| Sell access | Software, subscriptions and places your app checks with `GET /v1/access`; revoke or extend in the sheet |
+| Sell anything | Goods, software, downloads, subscriptions, services, tickets, ad places, donations: each is laid out its own way |
+| Sell by the place | Draw a hall, a page or a week in a tab, cell by cell. Buyers choose on it. One map serves any number of events |
+| Sell for cents | A product's orders share one address and are told apart by their exact amount: a hundred small payments are collected for one fee |
 | Publish | A feed of posts mixing text, images, video, audio and files: free, for subscribers, or sold one by one |
 | Keep buyers without accounts | A buyer's access key brings their purchases back on another device |
 | Give every unit a code | A Codes tab pools license keys or vouchers: held at checkout, handed out on payment, written back to the sheet |
@@ -39,7 +41,7 @@ lives at a subdomain of yours, such as `your-name.example.com`.
 
 ```text
   Google Sheet ──► Stor ──► Storefront ──► Bag ──► Order ──► Payroof address ──► Buyer pays
-  Store  Products   │       you.example.com         │            (one per order         │
+  Store  Products   │       you.example.com         │            (one per product       │
   Posts             │                               ▼             and network)          ▼
   Payments          │                       stock, codes held             Payroof sees the transfer
   Access            │                                                                   │
@@ -97,10 +99,11 @@ whatever they are named.
 | Tab | You write | Stor writes |
 |---|---|---|
 | **Store** | Title, description, website, layout, theme and CSS | `STATUS` |
-| **Products** | What you sell: type, price, duration, stock or seats, images, delivery, questions, sale window | Sold, left, and what to fix |
+| **Products** | What you sell: type, prices, options, duration, stock or seats, map, date, images, delivery, questions, sale window | Sold, left, and what to fix |
 | **Posts** | Text, media, who may read it and its price | The ID, and what to fix |
 | **Payments** | The Payroof `URL` and `KEY`, optionally `EVENTS` | `EVENTS SECRET` |
-| **Tokens** | Which tokens prices use, and their rates | The offered tokens, the rate formulas |
+| **Tokens** | Which tokens prices use | The offered tokens, their dollar rates |
+| **Maps** (optional) | A tab for each: seats, ad places, hours | |
 | **Access** | Revoke, extend or add keys | Each paid grant |
 | **Codes** (optional) | A pool of codes per SKU | The order of each code handed out |
 | **Orders** | | One row per product line of each paid order |

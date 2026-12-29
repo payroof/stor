@@ -34,16 +34,19 @@ impl<T> Reading<T> {
 }
 
 pub struct TokenRow {
+    /// Its index in the tab.
+    pub at: usize,
     pub symbol: String,
     pub asset: String,
+    /// The rate the tab shows.
     pub rate: Option<f64>,
-    /// When CoinGecko last priced it (Unix seconds). None for a rate typed in.
+    /// When CoinGecko priced that rate (Unix seconds), when Stor wrote it.
     pub updated: Option<i64>,
-    /// It should get its rate from CoinGecko (a CoinGecko ID is set).
-    pub fetched: bool,
+    /// The CoinGecko ID its rate follows. Empty: the rate is the merchant's.
+    pub coin: String,
 }
-/// The Tokens tab's rows. A rate that isn't a positive number (empty, or a formula that
-/// failed) leaves the token out of dollar prices only.
+/// The Tokens tab's rows. A rate that isn't a positive number leaves the token out of
+/// dollar prices only.
 pub fn tokens(tab: &Tab) -> Result<Vec<TokenRow>, Problem> {
     let table = tab.table(&TOKENS)?;
     let mut assets: Vec<String> = Vec::new();
@@ -70,21 +73,22 @@ pub fn tokens(tab: &Tab) -> Result<Vec<TokenRow>, Problem> {
             "{asset} is listed twice"
         );
         assets.push(asset.into());
+        let coin = table.get(r, "CoinGecko");
+        anyhow::ensure!(
+            coin.is_empty() || crate::rates::valid_coin(coin),
+            "CoinGecko must be the token's ID there, like ethereum"
+        );
         Ok(Some(TokenRow {
+            at: r,
             symbol: symbol.into(),
             asset: asset.into(),
             rate: table
                 .get(r, "USD rate")
                 .parse::<f64>()
                 .ok()
-                .filter(|v| v.is_finite() && *v > 0.0 && *v < 1e12),
-            updated: table
-                .get(r, "Rate time")
-                .parse::<f64>()
-                .ok()
-                .filter(|t| *t > 0.0 && *t < 1e11)
-                .map(|t| t as i64),
-            fetched: !table.get(r, "CoinGecko").is_empty(),
+                .filter(|v| crate::rates::valid_rate(*v)),
+            updated: date(table.get(r, "Rate time")).ok().flatten(),
+            coin: coin.into(),
         }))
     })
     .whole()
@@ -137,6 +141,119 @@ fn sku(cell: &str) -> anyhow::Result<String> {
     Ok(cell.into())
 }
 
+/// A cell that says one thing, or a thing for each of several names: `50 USD`, or `VIP: 50
+/// USD` and `Standard: 20 USD` on lines of their own. Lines of one name are one entry.
+fn named(cell: &str, column: &str) -> anyhow::Result<Vec<(String, String)>> {
+    let lines: Vec<&str> = cell
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if !lines.iter().any(|l| l.contains(':')) {
+        return Ok(vec![(String::new(), lines.join("\n"))]);
+    }
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for line in lines {
+        // A name may hold a colon (`10:00: 25 USD`), what follows it never does.
+        let (name, value) = line
+            .rsplit_once(':')
+            .map(|(name, value)| (name.trim(), value.trim()))
+            .filter(|(name, value)| !name.is_empty() && !value.is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!("{column}: write every line as a name and its value, like VIP: 20")
+            })?;
+        match entries.iter_mut().find(|(n, _)| same(n, name)) {
+            Some((_, value_so_far)) => {
+                value_so_far.push('\n');
+                value_so_far.push_str(value);
+            }
+            None => entries.push((short(name, "a name", catalog::NAME_MAX)?, value.into())),
+        }
+    }
+    Ok(entries)
+}
+/// Whether two names are one, whatever their case.
+pub(super) fn same(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+/// What each of `offers` has in a cell written like [`named`]: its own line's, or what the
+/// cell says for all of them.
+fn each_of<T: Copy>(
+    cell: &str,
+    column: &str,
+    offers: &[(String, Vec<Price>)],
+    read: impl Fn(&str) -> anyhow::Result<T>,
+) -> anyhow::Result<Vec<T>> {
+    let entries = named(cell, column)?;
+    if let Some((_, value)) = entries.iter().find(|(name, _)| name.is_empty()) {
+        let value = read(value)?;
+        return Ok(vec![value; offers.len().max(1)]);
+    }
+    if let Some((unknown, _)) = entries
+        .iter()
+        .find(|(name, _)| !offers.iter().any(|(offer, _)| same(offer, name)))
+    {
+        anyhow::bail!("{column}: {unknown} is not a name in Price");
+    }
+    offers
+        .iter()
+        .map(|(offer, _)| {
+            read(
+                entries
+                    .iter()
+                    .find(|(name, _)| same(name, offer))
+                    .map_or("", |(_, value)| value),
+            )
+        })
+        .collect()
+}
+/// `Name: value` lines, the facts of a product.
+fn details(cell: &str) -> anyhow::Result<Vec<Detail>> {
+    const MOST: usize = 20;
+    let details = cell
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|line| {
+            let (name, value) = line
+                .split_once(':')
+                .map(|(name, value)| (name.trim(), value.trim()))
+                .filter(|(name, value)| !name.is_empty() && !value.is_empty())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Details: write every line as a name and its value, like Where: Main hall"
+                    )
+                })?;
+            Ok(Detail {
+                name: short(name, "a name in Details", catalog::NAME_MAX)?,
+                value: short(value, "a line of Details", 300)?,
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    anyhow::ensure!(details.len() <= MOST, "Details has more than {MOST} lines");
+    Ok(details)
+}
+/// A cell that picks between one address for a product and one for each order: whether it
+/// is one for each order. None when empty.
+fn own_addresses(cell: &str) -> anyhow::Result<Option<bool>> {
+    match cell.to_ascii_lowercase().as_str() {
+        "" => Ok(None),
+        "product" => Ok(Some(false)),
+        "order" => Ok(Some(true)),
+        _ => anyhow::bail!("Address must be product or order"),
+    }
+}
+
+/// One way a product is sold, as written: a line of its Price.
+#[derive(Clone, Debug)]
+pub struct Offer {
+    /// Empty for a product sold one way.
+    pub name: String,
+    pub prices: Vec<Price>,
+    /// Stock, or Seats with a period. None: no limit.
+    pub quantity: Option<i64>,
+    pub access: Option<Access>,
+}
 /// A product as written in the Products tab, before its prices are resolved.
 pub struct Row {
     /// Its index in the tab.
@@ -147,10 +264,16 @@ pub struct Row {
     pub kind: Kind,
     pub title: String,
     pub description: String,
-    pub prices: Vec<Price>,
-    /// Stock, or Seats with a period. None: no limit.
-    pub quantity: Option<i64>,
+    /// None only when the prices are all in the map's cells.
+    pub offers: Vec<Offer>,
+    /// What a place priced in its own cell grants.
     pub access: Option<Access>,
+    /// The title of the tab that draws its places.
+    pub map: Option<String>,
+    pub held_at: Option<i64>,
+    pub details: Vec<Detail>,
+    /// Paid to an address for each order, or the product's. None: as the store says.
+    pub own_addresses: Option<bool>,
     pub from: Option<i64>,
     pub until: Option<i64>,
     pub questions: Vec<Question>,
@@ -176,7 +299,10 @@ pub fn products(tab: &Tab) -> Result<Reading<Row>, Problem> {
             anyhow::bail!("SKU {sku} is already in row {first}");
         }
         if !shown {
-            let access = Access::parse(cell("Duration")).unwrap_or_default();
+            let access = named(cell("Duration"), "Duration")
+                .ok()
+                .and_then(|entries| Access::parse(&entries[0].1).ok())
+                .flatten();
             return Ok(Some(Row {
                 at: r,
                 sku,
@@ -184,9 +310,12 @@ pub fn products(tab: &Tab) -> Result<Reading<Row>, Problem> {
                 kind: Kind::parse(cell("Type"), access).unwrap_or(Kind::Goods),
                 title: cell("Title").into(),
                 description: String::new(),
-                prices: Vec::new(),
-                quantity: None,
+                offers: Vec::new(),
                 access,
+                map: None,
+                held_at: None,
+                details: Vec::new(),
+                own_addresses: None,
                 from: None,
                 until: None,
                 questions: Vec::new(),
@@ -195,20 +324,50 @@ pub fn products(tab: &Tab) -> Result<Reading<Row>, Problem> {
             }));
         }
         anyhow::ensure!(!cell("Title").is_empty(), "add a Title");
-        let access = Access::parse(cell("Duration"))?;
-        let (stock, seats) = (
-            count(cell("Stock"), "Stock")?,
-            count(cell("Seats"), "Seats")?,
-        );
-        let ends = access.is_some_and(|a| a.is_period());
+        let map = Some(cell("Map")).filter(|m| !m.is_empty());
+        let prices: Vec<(String, Vec<Price>)> = if map.is_some() && cell("Price").is_empty() {
+            Vec::new()
+        } else {
+            named(cell("Price"), "Price")?
+                .into_iter()
+                .map(|(name, prices)| Ok((name, catalog::prices(&prices)?)))
+                .collect::<anyhow::Result<_>>()?
+        };
         anyhow::ensure!(
-            !(ends && stock.is_some()),
-            "with a Duration that ends, write how many may hold it at once in Seats and leave Stock empty"
+            prices.len() <= catalog::OPTIONS_MAX,
+            "Price has more than {} names",
+            catalog::OPTIONS_MAX
         );
+        let several = map.is_some() || prices.iter().any(|(name, _)| !name.is_empty());
         anyhow::ensure!(
-            ends || seats.is_none(),
-            "Seats is only for a Duration that ends, like 1 month. Write how many you sell in Stock"
+            !several || sku.len() <= catalog::PARENT_SKU_MAX,
+            "the SKU of a product with several prices or a Map has at most {} characters",
+            catalog::PARENT_SKU_MAX
         );
+        let access = each_of(cell("Duration"), "Duration", &prices, Access::parse)?;
+        let stock = each_of(cell("Stock"), "Stock", &prices, |n| count(n, "Stock"))?;
+        let seats = each_of(cell("Seats"), "Seats", &prices, |n| count(n, "Seats"))?;
+        anyhow::ensure!(
+            map.is_none() || (cell("Stock").is_empty() && cell("Seats").is_empty()),
+            "each place of a Map is sold to one buyer. Leave Stock and Seats empty"
+        );
+        let mut quantities = Vec::with_capacity(access.len());
+        for ((access, stock), seats) in access.iter().zip(&stock).zip(&seats) {
+            let ends = access.is_some_and(|a| a.is_period());
+            anyhow::ensure!(
+                !(ends && stock.is_some()),
+                "with a Duration that ends, write how many may hold it at once in Seats and leave Stock empty"
+            );
+            anyhow::ensure!(
+                ends || seats.is_none(),
+                "Seats is only for a Duration that ends, like 1 month. Write how many you sell in Stock"
+            );
+            quantities.push(if ends { *seats } else { *stock });
+        }
+        let kinds = access
+            .iter()
+            .map(|access| Kind::parse(cell("Type"), *access))
+            .collect::<anyhow::Result<Vec<_>>>()?;
         let (from, until) = (day(cell("From"), "From")?, day(cell("Until"), "Until")?);
         anyhow::ensure!(
             from.zip(until).is_none_or(|(from, until)| until > from),
@@ -222,12 +381,24 @@ pub fn products(tab: &Tab) -> Result<Reading<Row>, Problem> {
         Ok(Some(Row {
             at: r,
             shown,
-            kind: Kind::parse(cell("Type"), access)?,
+            kind: kinds[0],
             title: short(cell("Title"), "Title", catalog::TITLE_MAX)?,
             description: short(cell("Description"), "Description", catalog::DESCRIPTION_MAX)?,
-            prices: catalog::prices(cell("Price"))?,
-            quantity: if ends { seats } else { stock },
-            access,
+            access: access[0],
+            offers: prices
+                .into_iter()
+                .zip(access.iter().zip(quantities))
+                .map(|((name, prices), (access, quantity))| Offer {
+                    name,
+                    prices,
+                    quantity,
+                    access: *access,
+                })
+                .collect(),
+            map: map.map(str::to_string),
+            held_at: day(cell("Date"), "Date")?,
+            details: details(cell("Details"))?,
+            own_addresses: own_addresses(cell("Address"))?,
             from,
             until,
             questions: ask::parse(cell("Ask"))?,
@@ -395,6 +566,8 @@ pub fn store(tab: &Tab, mut metadata: Metadata) -> Result<Metadata, Problem> {
 /// The Payments tab: its URL and KEY when both are filled in, and where events go.
 pub struct Payments {
     pub server: Option<(String, Zeroizing<String>)>,
+    /// Products are paid to an address for each order, unless they say otherwise.
+    pub own_addresses: bool,
     pub events: Events,
 }
 /// The Payments tab's EVENTS and EVENTS SECRET: each one's cell (when the tab has it) and
@@ -410,11 +583,15 @@ pub fn payments(tab: &Tab) -> Result<Payments, Problem> {
     let mut url = String::new();
     let mut key = Zeroizing::new(String::new());
     let mut events = Events::default();
+    let mut own = None;
     let column = find(&tab.rows, "Value").unwrap_or_default();
     for (name, value, row) in settings(tab, &PAYMENTS)? {
         match name.as_str() {
             "url" => url = value.into(),
             "key" => key = Zeroizing::new(value.into()),
+            "address" => {
+                own = own_addresses(value).map_err(|e| PAYMENTS.wrong_at(row, e))?;
+            }
             "events" => (events.url, events.url_at) = (value.into(), Some((row, column))),
             "events secret" => {
                 (events.secret, events.secret_at) =
@@ -425,6 +602,7 @@ pub fn payments(tab: &Tab) -> Result<Payments, Problem> {
     }
     Ok(Payments {
         server: (!url.is_empty() && !key.is_empty()).then_some((url, key)),
+        own_addresses: own.unwrap_or(false),
         events,
     })
 }

@@ -48,15 +48,41 @@ import { article, plain } from "/markdown.js";
 import { placing, postNode, postPath } from "/posts.js";
 import {
   actionLabel,
+  byKind,
   countable,
+  dateParts,
   gathers,
+  hasMap,
+  hasOptions,
   kindOf,
   kindsOf,
+  openLabel,
   priceTerm,
+  productOf,
   stockLabel,
+  tagline,
 } from "/products.js";
+import {
+  dateLeaf,
+  opensLabel,
+  photo,
+  pictures,
+  priceLine,
+  productPath,
+  sectionOf,
+  soldOut,
+} from "/layouts.js";
+import { commonOptions, mapLegend, pickable, pickedList, placeMap, totalOf } from "/map.js";
+import {
+  mapSkeleton,
+  orderSkeleton,
+  pageSkeleton,
+  postsSkeleton,
+  rowsSkeleton,
+} from "/skeleton.js";
 
 initializeUI();
+el("boot").replaceChildren(pageSkeleton(location));
 
 const state = {
   catalog: null,
@@ -74,6 +100,13 @@ const state = {
   quantity: 1,
   // The payment entry picked on the product page.
   pick: null,
+  // The SKU of the option picked there, or asked for by a link to it.
+  option: "",
+  // The map of a product sold by places, and the SKUs of those picked.
+  map: null,
+  picked: new Set(),
+  // Goods as cards or a compact list.
+  list: false,
   // The question fields of the product page, with what the buyer typed.
   ask: null,
   // The type of product the shop shows, or all.
@@ -129,13 +162,7 @@ async function run(work, success = "") {
 // in. Opened again, it shows what it had until then.
 async function openView(dialog, target, render) {
   const box = el(target);
-  if (!box.childElementCount) {
-    const waiting = node("div", null, "loading");
-    waiting.setAttribute("role", "status");
-    waiting.setAttribute("aria-label", "Loading");
-    waiting.append(spinner());
-    box.append(waiting);
-  }
+  if (!box.childElementCount) box.append(rowsSkeleton());
   box.setAttribute("aria-busy", "true");
   openDialog(dialog);
   try {
@@ -193,46 +220,39 @@ async function load() {
   }
   el("store-intro").hidden = !description && !site;
   el("store-status").hidden = state.catalog.status.status === "active";
-  el("search-field").hidden = state.catalog.products.length <= 6;
+  el("shop-tools").hidden = state.catalog.products.length <= 6;
   renderCart();
   if (problem) notice(problem, true);
   else if (state.adopted) notice("Your access key is in this browser now");
 }
-// Merchant photos load from their host without a referrer. A missing or broken one
-// becomes the box icon. A photo is an image of the API's media list.
-function photo(media, alt = "") {
-  const src = media?.type === "image" ? safeURL(media.url) : null;
-  if (!src) return icon("box");
-  const image = node("img");
-  image.alt = alt;
-  image.loading = "lazy";
-  image.decoding = "async";
-  image.referrerPolicy = "no-referrer";
-  image.addEventListener("error", () => image.replaceWith(icon("box")));
-  image.src = src;
-  return image;
-}
-const productPath = (sku) => `/p/${encodeURIComponent(sku)}`;
-// What a product shows of its media: the images.
-const pictures = (product) => (product?.images || []).filter((media) => media.type === "image");
-// Cards or a compact list. The shopper's choice is remembered on this device.
-function catalogView(view) {
-  view = view === "list" ? "list" : "cards";
-  try {
-    localStorage.setItem("stor.catalog-view", view);
-  } catch {}
-  el("catalog").classList.toggle("product-list", view === "list");
-  for (const button of el("catalog-view").querySelectorAll("[data-view]"))
-    button.setAttribute("aria-pressed", String(button.dataset.view === view));
-}
-el("catalog-view").addEventListener("click", (event) => {
-  const button = event.target.closest("[data-view]");
-  if (button) catalogView(button.dataset.view);
-});
+// Goods as cards or a compact list. The shopper's choice is remembered on this device.
 try {
-  catalogView(localStorage.getItem("stor.catalog-view"));
-} catch {
-  catalogView("cards");
+  state.list = localStorage.getItem("stor.catalog-view") === "list";
+} catch {}
+function viewSwitch() {
+  const group = node("div", null, "segmented");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "View");
+  for (const [label, symbol, list] of [
+    ["Cards", "grid", false],
+    ["List", "list", true],
+  ]) {
+    const button = node("button");
+    button.type = "button";
+    button.append(icon(symbol), node("span", label));
+    button.setAttribute("aria-label", label);
+    button.setAttribute("aria-pressed", String(state.list === list));
+    button.addEventListener("click", () => {
+      state.list = list;
+      try {
+        localStorage.setItem("stor.catalog-view", list ? "list" : "cards");
+      } catch {}
+      renderCatalog();
+      el("catalog").querySelector('.segmented [aria-pressed="true"]')?.focus();
+    });
+    group.append(button);
+  }
+  return group;
 }
 // The tabs of a store that has both: its posts and its products. The front page is the one
 // its layout names; the other has its own address.
@@ -240,10 +260,10 @@ const feedFirst = () => state.catalog.store.layout === "feed";
 const shopPath = () => (feedFirst() ? "/shop" : "/");
 const postsPath = () => (feedFirst() ? "/" : "/posts");
 function renderTabs(view) {
-  const { posts, layout } = state.catalog.store;
+  const { posts } = state.catalog.store;
   const tabs = [
     [postsPath(), "Posts", "posts"],
-    [shopPath(), layout === "plans" ? "Plans" : "Shop", "shop"],
+    [shopPath(), "Shop", "shop"],
   ];
   if (!feedFirst()) tabs.reverse();
   el("tabs").hidden = !posts || !state.catalog.products.length;
@@ -257,81 +277,10 @@ function renderTabs(view) {
     }),
   );
 }
-// The price as the merchant wrote it ($25), or the first token's when there is none.
-function costOf(product) {
-  const [lead] = paymentOffers(product.payment_options, state.catalog.assets);
-  if (!lead) return "–";
-  return product.price || `${lead.amount} ${lead.unit}`;
-}
-function priceLine(product, className) {
-  const line = node("span", costOf(product), className);
-  const term = priceTerm(product.access);
-  if (term) line.append(node("small", term));
-  return line;
-}
-const soldOut = (product) => !accessLimit(product).buyable || product.on_sale === false;
-function productCard(product) {
-  const card = node("a", null, "product-card");
-  card.href = productPath(product.sku);
-  card.dataset.nav = "";
-  card.dataset.kind = product.kind;
-  const media = node("span", null, "product-media");
-  const [cover] = pictures(product);
-  media.append(cover ? photo(cover) : icon(kindOf(product).icon));
-  if (soldOut(product)) card.classList.add("sold-out");
-  const body = node("span", null, "product-body");
-  body.append(node("h3", product.title, "product-title"));
-  // Then what it costs and what is left, as two cells of a row. The tokens it can be paid
-  // in, with their exact amounts, are on its page.
-  const meta = node("span", null, "product-meta");
-  const [stock, tone] = stockLabel(product);
-  meta.append(priceLine(product, "cell product-price"));
-  if (stock) meta.append(node("span", stock, `cell stock ${tone}`));
-  body.append(meta);
-  const groups = paymentGroups(product.payment_options, state.catalog.assets);
-  if (groups.length) {
-    const tokens = node("span", null, "product-tokens");
-    tokens.setAttribute("aria-label", `Pay with ${groups.map((group) => group.symbol).join(", ")}`);
-    for (const group of groups.slice(0, 3)) {
-      const chip = node("span", group.symbol, "token-chip");
-      chip.dataset.tone = tokenTone(group.symbol);
-      tokens.append(chip);
-    }
-    if (groups.length > 3) tokens.append(node("span", `+${groups.length - 3}`, "token-more"));
-    body.append(tokens);
-  }
-  card.append(media, body);
-  return card;
-}
-// How many posts a product opens, in words.
-const opensLabel = ({ opens }) => (opens ? `Opens ${opens} ${opens === 1 ? "post" : "posts"}` : "");
-// A plan: all it says at once, to be compared with the ones beside it.
-function planCard(product) {
-  const card = node("article", null, "plan");
-  if (soldOut(product)) card.classList.add("sold-out");
-  const title = node("h3", product.title, "plan-title");
-  const text = product.description ? article(product.description, placing()) : null;
-  const [stock, tone] = stockLabel(product);
-  const link = node("a", null, soldOut(product) ? "button secondary full" : "button full");
-  link.href = productPath(product.sku);
-  link.dataset.nav = "";
-  link.append(node("span", soldOut(product) ? "See details" : actionLabel(product)));
-  link.setAttribute("aria-label", `${link.textContent}: ${product.title}`);
-  const opens = opensLabel(product);
-  card.append(
-    title,
-    priceLine(product, "plan-price"),
-    ...(text ? [text] : []),
-    ...(opens ? [node("p", opens, "caption muted")] : []),
-    ...(stock ? [node("p", stock, `plan-stock stock ${tone}`)] : []),
-    link,
-  );
-  return card;
-}
 function renderKinds() {
   const kinds = kindsOf(state.catalog.products);
   if (!kinds.includes(state.kind)) state.kind = "";
-  el("kinds").hidden = kinds.length < 2 || state.catalog.store.layout === "plans";
+  el("kinds").hidden = kinds.length < 2;
   el("kinds").replaceChildren(
     ...["", ...kinds].map((kind) => {
       const button = node("button", null, "kind");
@@ -348,47 +297,96 @@ function renderKinds() {
     }),
   );
 }
-// The products in the order of the sheet: the merchant decides what comes first.
+// What a search looks through: all a product says of itself.
+const wordsOf = (product) =>
+  [
+    product.title,
+    product.description,
+    ...(product.options || []).map((option) => option.name),
+    ...(product.details || []).map((detail) => detail.value),
+  ]
+    .join(" ")
+    .toLocaleLowerCase();
+// Each type of product in its own section, the types and the products in the order of the
+// sheet: the merchant decides what comes first.
 function renderCatalog() {
   if (!state.catalog) return;
   renderKinds();
-  const plans = state.catalog.store.layout === "plans";
   const search = el("search").value.trim().toLocaleLowerCase();
-  const products = state.catalog.products
-    .filter((p) => !state.kind || p.kind === state.kind)
-    .filter((p) => `${p.title} ${p.description}`.toLocaleLowerCase().includes(search));
-  const total = state.catalog.products.length;
-  el("catalog").classList.toggle("plans", plans);
-  el("catalog-view").hidden = plans || !total;
-  el("catalog-count").hidden = plans;
-  el("catalog-count").textContent = !total
-    ? ""
-    : products.length === total
-      ? `${total} ${total === 1 ? "product" : "products"}`
-      : `${products.length} of ${total} products`;
+  const all = state.catalog.products;
+  const products = all
+    .filter((product) => !state.kind || product.kind === state.kind)
+    .filter((product) => !search || wordsOf(product).includes(search));
+  el("catalog-count").textContent = products.length === all.length ? "" : `${products.length} of ${all.length}`;
   if (!products.length) {
     const empty = emptyState(search ? "search" : "box", search ? "No matches" : "No products");
     empty.classList.add("catalog-empty");
     el("catalog").replaceChildren(empty);
     return;
   }
-  el("catalog").replaceChildren(...products.map(plans ? planCard : productCard));
+  const sections = byKind(products);
+  el("catalog").replaceChildren(
+    ...sections.map(([kind, list]) =>
+      sectionOf(kind, list, state.catalog.assets, {
+        named: sections.length > 1,
+        tools: kind === "goods" ? viewSwitch() : null,
+        list: state.list,
+      }),
+    ),
+  );
+}
+// What is being bought on the product page: the option picked, the product itself, or for
+// one sold by places nothing until some are picked.
+function chosen(product = currentProduct()) {
+  if (!product) return null;
+  if (hasMap(product)) return null;
+  if (!hasOptions(product)) return product;
+  const option =
+    product.options.find((value) => value.sku === state.option) ||
+    product.options.find((value) => value.renewal) ||
+    product.options.find((value) => accessLimit(value).buyable) ||
+    product.options[0];
+  return option && { ...option, kind: product.kind, on_sale: product.on_sale, on_sale_from: product.on_sale_from };
+}
+// What the product asks is answered before it goes in the bag, and kept on its line.
+function answersTo(product) {
+  if (!product.questions?.length) return {};
+  const answers = state.ask?.read() || [];
+  if (unanswered(product.questions, answers)) {
+    const at = product.questions.findIndex((question, index) => question.required && !answers[index]);
+    state.ask?.inputs[at]?.focus();
+    throw new Error("Answer the required questions first");
+  }
+  return { answers };
 }
 async function addProduct(product, count) {
-  // What the product asks is answered before it goes in the bag, and kept on its line.
-  const asked = product.questions?.length > 0;
-  const answers = asked ? state.ask?.read() || [] : [];
-  if (asked && unanswered(product.questions, answers))
-    throw new Error("Answer the required questions first");
-  const latest = await request("/v1/cart");
-  const quantity = Math.min(
-    100,
-    (latest.items.find((item) => item.sku === product.sku)?.quantity || 0) + count,
-  );
-  state.cart = await request(`/v1/cart/${encodeURIComponent(product.sku)}`, {
-    method: "PUT",
-    body: asked ? { quantity, answers } : { quantity },
-  });
+  const given = answersTo(product);
+  if (hasMap(product)) {
+    const skus = [...state.picked];
+    try {
+      state.cart = await request("/v1/cart", { method: "POST", body: { skus, ...given } });
+    } catch (error) {
+      // Someone was quicker: the map shows what is still free.
+      if (error.code === "inventory_unavailable") {
+        await loadMap(product);
+        throw new Error("One of these was just taken. Pick another");
+      }
+      throw error;
+    }
+    state.picked = new Set();
+    renderPlaces(product);
+  } else {
+    const { sku } = chosen(product);
+    const latest = await request("/v1/cart");
+    const quantity = Math.min(
+      100,
+      (latest.items.find((item) => item.sku === sku)?.quantity || 0) + count,
+    );
+    state.cart = await request(`/v1/cart/${encodeURIComponent(sku)}`, {
+      method: "PUT",
+      body: { quantity, ...given },
+    });
+  }
   if (state.view) state.asset = state.view;
   state.quantity = 1;
 }
@@ -448,12 +446,14 @@ function chosenOption(group) {
   );
 }
 function cartRow(item, asset, assets) {
-  const product = state.catalog?.products.find((p) => p.sku === item.sku);
+  const product = productOf(state.catalog?.products, item.sku);
+  // One of the places on a map: there is no second of it.
+  const line = { ...item, place: hasMap(product) };
   const option = item.payment_options.find((p) => p.asset === asset) || item.payment_options[0];
   const periodic = isPeriodic(item.access);
   const row = node("div", null, "cart-row cart-item");
   const link = node("a", null, "cart-name");
-  link.href = item.kind === "post" ? postPath(item.sku) : productPath(item.sku);
+  link.href = item.kind === "post" ? postPath(item.sku) : productPath(item.parent || item.sku);
   link.dataset.nav = "";
   link.append(node("h3", item.title));
   if (option)
@@ -504,7 +504,7 @@ function cartRow(item, asset, assets) {
     ),
   );
   controls.append(
-    ...(countable(item) ? [quantity] : []),
+    ...(countable(line) ? [quantity] : []),
     stepper(`Remove ${item.title}`, "trash", () => setQuantity(item.sku, 0), state.busy),
   );
   row.append(controls);
@@ -665,19 +665,34 @@ el("product-image").addEventListener("pointerup", (event) => {
     stepGallery(event.clientX < swipeFrom ? 1 : -1);
   swipeFrom = null;
 });
+// The price of what is picked: in the token and on the network chosen, exact.
 function renderPayments(product) {
-  const groups = paymentGroups(product.payment_options, state.catalog.assets);
-  const options = groups.flatMap((group) => group.options);
+  const map = hasMap(product) ? state.map : null;
+  const offer = chosen(product) || product;
+  const options = map ? commonOptions(map, state.picked) : offer.payment_options;
+  const groups = paymentGroups(options, state.catalog.assets);
+  const entries = groups.flatMap((group) => group.options);
   const wanted = state.view || state.asset || defaultAsset(groups);
-  const pick = options.find((option) => option.asset === wanted) || options[0];
+  const pick = entries.find((option) => option.asset === wanted) || entries[0];
   state.pick = pick;
+  if (!pick) {
+    el("product-payments").replaceChildren(
+      node("p", map && state.picked.size ? "These places can't be paid for together. Buy them one by one." : "No way to pay yet", "muted"),
+    );
+    return;
+  }
   const main = node("p", null, "price-main");
-  // Exact amounts can carry up to 36 decimals: long ones get a smaller size.
-  main.classList.toggle("long", pick.amount.length > 10);
-  main.append(node("strong", pick.amount), node("span", pick.unit));
-  const term = priceTerm(product.access);
-  if (term) main.append(node("small", term, "price-network"));
-  if (pick.network) main.append(node("small", `on ${pick.network}`, "price-network"));
+  if (map && !state.picked.size) {
+    main.append(priceLine(product, state.catalog.assets, "price-start"));
+  } else {
+    const cost = map ? amount({ asset: pick.asset, amount: totalOf(map, state.picked, pick.asset) }, state.catalog.assets) : pick.amount;
+    // Exact amounts can carry up to 36 decimals: long ones get a smaller size.
+    main.classList.toggle("long", cost.length > 10);
+    main.append(node("strong", cost), node("span", pick.unit));
+    const term = priceTerm(offer.access);
+    if (term) main.append(node("small", term, "price-network"));
+    if (pick.network) main.append(node("small", `on ${pick.network}`, "price-network"));
+  }
   el("product-payments").replaceChildren(
     main,
     paymentPicker(
@@ -686,22 +701,117 @@ function renderPayments(product) {
       (asset) => {
         state.view = asset;
         renderPayments(product);
+        renderPicked(product);
         updateBuy();
       },
       { name: "product-pay" },
     ),
   );
 }
-// What it is, what it gives, what is left and what it can be paid in, as a small table.
+// The ways a product is sold, side by side: a size, an edition, how long.
+function renderOptions(product) {
+  const several = hasOptions(product);
+  el("product-options").hidden = !several;
+  if (!several) return el("product-options").replaceChildren();
+  const current = chosen(product);
+  state.option = current.sku;
+  const list = node("div", null, `options${product.kind === "goods" ? " chips" : ""}`);
+  list.setAttribute("role", "radiogroup");
+  list.setAttribute("aria-label", "Options");
+  for (const option of product.options) {
+    const row = node("label", null, "option");
+    const radio = node("input");
+    radio.type = "radio";
+    radio.name = "product-option";
+    radio.value = option.sku;
+    radio.checked = option.sku === current.sku;
+    radio.addEventListener("change", () => {
+      state.option = option.sku;
+      state.quantity = 1;
+      renderPayments(product);
+      updateBuy();
+    });
+    const [stock, tone] = stockLabel({ ...option, kind: product.kind });
+    const gone = !accessLimit(option).buyable;
+    if (gone) row.classList.add("gone");
+    const text = node("span", null, "option-text");
+    text.append(node("strong", option.name));
+    const until = gone && option.free_at ? `Free again ${whenLabel(option.free_at.slice(0, 10))}` : "";
+    if (option.available != null || option.renewal) text.append(node("small", until || stock, `stock ${tone}`));
+    const cost = node("span", option.price, "option-price");
+    const term = priceTerm(option.access);
+    if (term) cost.append(node("small", ` ${term}`));
+    row.append(radio, text, cost);
+    list.append(row);
+  }
+  el("product-options").replaceChildren(list);
+}
+// The map of a product sold by places. It is read each time the page is opened: what is
+// free changes with every sale.
+async function loadMap(product) {
+  // A place asked for by a link to it (to renew it) comes picked.
+  const asked = state.option;
+  const map = await request(`/v1/products/${encodeURIComponent(product.sku)}/map`);
+  if (state.sku !== product.sku) return;
+  state.map = map;
+  const free = new Set(map.places.filter(pickable).map((place) => place.sku));
+  state.picked = new Set([...state.picked].filter((sku) => free.has(sku)));
+  if (free.has(asked)) state.picked.add(asked);
+  renderPlaces(product);
+}
+// As many as are bought at once: a bag holds 50 lines.
+const PICKED_MOST = 20;
+function renderPlaces(product) {
+  const map = state.map;
+  if (!map) return;
+  const drawn = placeMap(map, {
+    picked: state.picked,
+    toggle: (sku) => {
+      togglePlace(product, sku);
+      drawn.update(state.picked);
+    },
+  });
+  state.drawn = drawn;
+  el("product-map").replaceChildren(mapLegend(map), drawn.element);
+  renderPicked(product);
+  renderPayments(product);
+  updateBuy();
+}
+function togglePlace(product, sku) {
+  if (state.picked.has(sku)) state.picked.delete(sku);
+  else if (state.picked.size >= PICKED_MOST) return notice(`At most ${PICKED_MOST} at once`, true);
+  else state.picked.add(sku);
+  state.drawn.update(state.picked);
+  renderPayments(product);
+  renderPicked(product);
+  updateBuy();
+}
+function renderPicked(product) {
+  const picked = hasMap(product) && state.map && state.picked.size > 0;
+  el("product-picked").hidden = !hasMap(product) || !state.map;
+  el("product-picked").replaceChildren(
+    picked
+      ? pickedList(state.map, state.picked, {
+          asset: state.pick?.asset,
+          assets: state.catalog.assets,
+          toggle: (sku) => togglePlace(product, sku),
+        })
+      : node("p", kindOf(product).choose, "muted"),
+  );
+}
+// What its seller says of it, what it gives, what is left and what it can be paid in, as a
+// small table.
 function renderFacts(product) {
   const groups = paymentGroups(product.payment_options, state.catalog.assets);
+  const when = dateParts(product.date);
   const rows = [
-    ["Type", kindOf(product).name, ""],
-    ...(accessLabel(product.access)
+    ...(when ? [["Date", when.time ? `${when.long}, ${when.time}` : when.long, ""]] : []),
+    ...(product.details || []).map(({ name, value }) => [name, value, ""]),
+    ...(!product.choice && accessLabel(product.access)
       ? [["Access", product.access === "lifetime" ? "Lifetime" : formatDuration(product.access, 1), ""]]
       : []),
     ...(product.opens ? [["Includes", opensLabel(product), ""]] : []),
-    ...(stockLabel(product)[0] ? [["Available", stockLabel(product)[0], ""]] : []),
+    ...(product.available != null ? [["Available", stockLabel(product)[0], ""]] : []),
     [
       "Accepts",
       groups
@@ -712,7 +822,6 @@ function renderFacts(product) {
         .join("\n"),
       "lines",
     ],
-    ["SKU", product.sku, "mono"],
   ];
   el("product-facts").replaceChildren(
     ...rows.map(([name, value, kind]) => {
@@ -738,12 +847,27 @@ function renderProduct() {
     return;
   }
   document.title = `${product.title} · ${store}`;
+  // Its type lays the page out (see layouts.css); a map takes the width it needs.
+  el("product-view").dataset.kind = product.kind;
+  el("product-view").dataset.choice = product.choice || "one";
   el("product-back").href = shopPath();
   el("product-title").textContent = product.title;
+  const leaf = dateLeaf(product.date);
+  el("product-date").hidden = !leaf;
+  el("product-date").replaceChildren(...(leaf ? [leaf] : []));
+  // Software is presented first: what it is in a line, and a way down to its price.
+  const presented = product.kind === "software";
+  const line = presented ? tagline(product.description, 220) : "";
+  el("product-tagline").hidden = !line;
+  el("product-tagline").textContent = line;
+  el("product-jump").hidden = !presented || soldOut(product);
+  el("product-jump-label").textContent = openLabel(product);
+  el("product-jump-price").replaceChildren(priceLine(product, state.catalog.assets, ""));
   el("product-description").replaceChildren(
     ...(product.description ? [article(product.description, placing())] : []),
   );
   el("product-description").hidden = !product.description;
+  el("product-gallery").hidden = !pictures(product).length && product.kind !== "goods";
   // The main photo and, with several, thumbnails that switch it. A photo that fails to
   // load leaves a compact placeholder, and its thumbnail disappears.
   const photos = pictures(product);
@@ -774,26 +898,43 @@ function renderProduct() {
     });
   gallery.show(0);
   // The questions, filled in with what the bag line has (answers to a changed set are void).
-  const line = state.cart.items.find((item) => item.sku === product.sku);
-  state.ask = questionFields(product.questions || [], line?.answers || []);
+  const kept = state.cart.items.find((item) => (item.parent || item.sku) === product.sku);
+  state.ask = questionFields(product.questions || [], kept?.answers || []);
   el("product-asks").replaceChildren(state.ask.element);
   state.view = "";
+  state.map = null;
+  state.picked = new Set();
+  renderOptions(product);
   renderPayments(product);
+  renderPicked(product);
   renderFacts(product);
   updateBuy();
+  el("product-map").hidden = !hasMap(product);
+  if (!hasMap(product)) return el("product-map").replaceChildren();
+  el("product-map").replaceChildren(mapSkeleton());
+  loadMap(product).catch((error) => {
+    if (state.sku !== product.sku) return;
+    const again = action("Try again", () => renderProduct());
+    el("product-map").replaceChildren(emptyState("alert", error.message || "Unavailable", again));
+  });
 }
 function updateBuy() {
   const product = currentProduct();
   if (!product || el("product-view").hidden) return;
-  const inBag = state.cart.items.find((item) => item.sku === product.sku)?.quantity || 0;
-  const limit = accessLimit(product, inBag);
-  const room = limit.max;
+  const map = hasMap(product);
+  const places = state.picked.size;
+  const offer = chosen(product) || product;
+  const lines = state.cart.items.filter((item) => (item.parent || item.sku) === product.sku);
+  const inBag = lines.reduce((sum, item) => sum + item.quantity, 0);
+  const ofOffer = map ? 0 : lines.find((item) => item.sku === offer.sku)?.quantity || 0;
+  const limit = accessLimit(offer, ofOffer);
+  const room = map ? places : limit.max;
   const sale = saleLabel(product);
   // Before its date a product is shown, with when it goes on sale, and can't be bought.
   const closed = soldOut(product);
   const buyable =
-    !state.busy && !closed && room > 0 && state.catalog.status.status === "active";
-  state.quantity = Math.max(1, Math.min(state.quantity, room));
+    !state.busy && !closed && room > 0 && !!state.pick && state.catalog.status.status === "active";
+  state.quantity = map ? 1 : Math.max(1, Math.min(state.quantity, room));
   const flags = [];
   const flag = (symbol, text, tone) => {
     const value = node("span", null, `pill ${tone}`);
@@ -802,39 +943,49 @@ function updateBuy() {
   };
   const [stock, tone] = stockLabel(product);
   if (sale) flag("clock", sale, "warning");
-  else if (closed) flag("alert", stock, "danger");
-  else {
-    if (limit.renewal) flag("refresh", stock, "success");
+  else if (closed) {
+    flag("alert", stock, "danger");
+    if (product.free_at) flag("clock", `Free again ${whenLabel(product.free_at.slice(0, 10))}`, "warning");
+  } else {
+    if (limit.renewal && !map) flag("refresh", "You have it", "success");
     else if (tone === "low") flag("alert", stock, "warning");
-    if (inBag) flag("bag", countable(product) ? `${inBag} in bag` : "In your bag", "success");
+    if (inBag) flag("bag", countable(offer) && !map ? `${inBag} in bag` : "In your bag", "success");
   }
   el("product-status").replaceChildren(...flags);
   el("product-buy").hidden = closed;
   el("product-questions").hidden = closed || !product.questions?.length;
   // A file, or access for good, is bought once: nothing to count, and in the bag once.
-  const counted = countable(product);
-  const again = !counted && inBag > 0;
+  const counted = !map && countable(offer);
+  const again = !map && !counted && ofOffer > 0;
   const periods = limit.periodic;
   el("product-quantity").hidden = !counted;
   el("qty-value").textContent = periods
-    ? formatDuration(product.access, state.quantity)
+    ? formatDuration(offer.access, state.quantity)
     : String(state.quantity);
   el("qty-value").closest(".quantity-control").setAttribute("aria-label", periods ? "Periods" : "Quantity");
   el("qty-minus").setAttribute("aria-label", periods ? "Decrease periods" : "Decrease quantity");
   el("qty-plus").setAttribute("aria-label", periods ? "Increase periods" : "Increase quantity");
   el("qty-minus").disabled = !buyable || state.quantity <= 1;
   el("qty-plus").disabled = !buyable || state.quantity >= room;
-  // The line total in the token picked above, exact.
+  // The total in the token picked above, exact.
   let total = "";
   try {
     const { asset, option } = state.pick;
-    const cost = (BigInt(option.amount) * BigInt(state.quantity)).toString();
-    total = `Total ${price({ asset, amount: cost }, state.catalog.assets)}`;
+    const cost = map
+      ? totalOf(state.map, state.picked, asset)
+      : (BigInt(option.amount) * BigInt(state.quantity)).toString();
+    if (!map || places) total = `Total ${price({ asset, amount: cost }, state.catalog.assets)}`;
   } catch {
     /* No exact total without an exact amount. */
   }
   el("product-total").textContent = closed ? "" : total;
-  const label = again ? "Open the bag" : actionLabel(product);
+  const label = again
+    ? "Open the bag"
+    : map
+      ? places
+        ? `${kindOf(product).action}${places > 1 ? ` · ${places}` : ""}`
+        : kindOf(product).choose
+      : actionLabel({ ...offer, kind: product.kind });
   const symbol = again || gathers(product) ? "bag" : limit.renewal ? "refresh" : kindOf(product).icon;
   el("product-add").replaceChildren(icon(symbol), node("span", label));
   el("product-add").disabled = again ? state.busy : !buyable;
@@ -934,7 +1085,8 @@ function renewButton(item, key, named = false) {
     run(async () => {
       if (state.cart.access !== key) await useKey(key);
       el("access-dialog").close();
-      await navigate(productPath(item.sku));
+      state.option = item.sku;
+      await navigate(productPath(productOf(state.catalog.products, item.sku)?.sku || item.sku));
     }),
   );
   return button;
@@ -948,8 +1100,8 @@ function holding(item, key) {
   const chip = node("span", item.active ? "Active" : "Ended", "status-chip");
   chip.dataset.tone = item.active ? "success" : "warning";
   row.append(text, chip);
-  const product = state.catalog.products.find((value) => value.sku === item.sku);
-  if (product && isPeriodic(product.access)) row.append(renewButton(product, key));
+  const product = productOf(state.catalog.products, item.sku);
+  if (product && isPeriodic(product.access)) row.append(renewButton(item, key));
   return row;
 }
 async function renderAccess() {
@@ -1029,6 +1181,8 @@ function renderOrder(order) {
   // What has arrived of what is due: a partial payment counts, the rest is still to send.
   const partial = order.paid !== "0";
   el("payment-caption").textContent = partial ? "Send the remaining" : "Send exactly";
+  // Where many orders are paid to one address, the amount is what names this one.
+  el("payment-exact").hidden = !order.exact || partial;
   el("payment-progress-box").hidden = !partial;
   if (partial) {
     el("payment-received").textContent = `${price({ asset: order.asset, amount: order.paid }, assets)} of ${price({ asset: order.asset, amount: order.amount }, assets)}`;
@@ -1089,12 +1243,29 @@ function renderOrder(order) {
   );
   el("order-total-label").textContent = order.transaction ? "Paid" : "Total";
   el("order-total").textContent = price({ asset: order.asset, amount: order.amount }, assets);
+  const mark = markOf(order);
+  el("order-mark").hidden = !mark;
+  if (mark) el("order-mark").textContent = `${price({ asset: order.asset, amount: mark }, assets)} of it tells your payment from others'`;
   // Delivery: one card per purchased item, holding each unit it delivered, then the key.
   el("delivery").hidden = !delivered;
   el("delivery").replaceChildren(
     ...(delivered ? deliveryGroups(order).map(deliveryCard) : []),
     ...(delivered && order.access ? [accessCard(order)] : []),
   );
+}
+// What an exact amount has over the price of what was bought, or "".
+function markOf(order) {
+  if (!order.exact) return "";
+  try {
+    const cost = order.items.reduce(
+      (sum, item) => sum + BigInt(item.unit_amount) * BigInt(item.quantity),
+      0n,
+    );
+    const mark = BigInt(order.amount) - cost;
+    return mark > 0n ? mark.toString() : "";
+  } catch {
+    return "";
+  }
 }
 function deliveryCard({ item, units }) {
   const card = node("section", null, "delivery-card");
@@ -1113,7 +1284,7 @@ function deliveryCard({ item, units }) {
   if (asked) card.append(asked);
   for (const value of units.filter((unit) => unit.trim())) card.append(deliveryUnit(value, item));
   // A post is read where it is, and access may have opened some too.
-  const product = state.catalog?.products.find((p) => p.sku === item?.sku);
+  const product = productOf(state.catalog?.products, item?.sku);
   if (item?.kind === "post") card.append(pageLink(postPath(item.sku), "Read the post"));
   else if (product?.opens) card.append(pageLink(postsPath(), "Read the posts"));
   return card;
@@ -1180,6 +1351,7 @@ const FEED_KEPT = 10 * 60_000;
 // `back` is the history entry returned to, when it is one: the page goes where it was left.
 async function route(back = null) {
   if (!state.catalog) return;
+  el("boot").hidden = true;
   const id = orderInURL();
   state.sku = skuInURL();
   state.post = postInURL();
@@ -1209,6 +1381,7 @@ async function route(back = null) {
     if (state.sku) {
       state.quantity = 1;
       renderProduct();
+      state.option = chosen()?.sku || "";
       el("product-title").focus({ preventScroll: true });
     }
     return;
@@ -1219,6 +1392,9 @@ async function route(back = null) {
     schedulePoll(orderGeneration);
     return;
   }
+  el("order-panel").hidden = true;
+  el("boot").replaceChildren(orderSkeleton());
+  el("boot").hidden = false;
   await run(async () => {
     try {
       await selectOrder(id);
@@ -1261,6 +1437,8 @@ async function selectOrder(id, focus = true) {
   clearTimeout(pollTimer);
   const order = await request(`/v1/orders/${encodeURIComponent(id)}`);
   if (generation !== orderGeneration) return;
+  el("boot").hidden = true;
+  el("order-panel").hidden = false;
   renderOrder(order);
   if (focus) el("order-heading").focus();
   schedulePoll(generation);
@@ -1291,11 +1469,8 @@ function renderPosts() {
     button.setAttribute("aria-pressed", String((button.dataset.feed === "unlocked") === unlocked));
   if (posts.length) return;
   if (failed) el("posts").replaceChildren(emptyState("alert", "Unavailable"));
-  else if (loading) {
-    const waiting = node("p", null, "loading-text");
-    waiting.append(spinner());
-    el("posts").replaceChildren(waiting);
-  } else el("posts").replaceChildren(emptyState("post", unlocked ? "Nothing unlocked yet" : "No posts yet"));
+  else if (loading) el("posts").replaceChildren(...postsSkeleton().children);
+  else el("posts").replaceChildren(emptyState("post", unlocked ? "Nothing unlocked yet" : "No posts yet"));
 }
 // What supports the store, beside its feed: its subscriptions and donations first.
 function renderOffers() {
@@ -1308,9 +1483,9 @@ function renderOffers() {
       card.href = productPath(product.sku);
       card.dataset.nav = "";
       const text = node("span", null, "offer-text");
-      text.append(node("strong", product.title), priceLine(product, "offer-price"));
+      text.append(node("strong", product.title), priceLine(product, state.catalog.assets, "offer-price"));
       const held = accessLimit(product).renewal;
-      card.append(icon(kindOf(product).icon), text, node("span", held ? "Renew" : actionLabel(product), "offer-action"));
+      card.append(icon(kindOf(product).icon), text, node("span", held ? "Renew" : openLabel(product), "offer-action"));
       return card;
     }),
   );
@@ -1353,9 +1528,7 @@ async function loadPost() {
   const generation = ++postsGeneration;
   const store = state.catalog.store.title;
   el("post-back").href = postsPath();
-  const waiting = node("p", null, "loading-text");
-  waiting.append(spinner());
-  el("post").replaceChildren(waiting);
+  el("post").replaceChildren(postsSkeleton(1));
   try {
     const post = await request(`/v1/posts/${encodeURIComponent(state.post)}`);
     if (generation !== postsGeneration) return;
@@ -1368,12 +1541,6 @@ async function loadPost() {
     el("post").replaceChildren(emptyState(missing ? "search" : "alert", missing ? "Not found" : "Unavailable"));
     if (!missing) notice(error.message, true);
   }
-}
-function spinner() {
-  const value = node("span", null, "spinner");
-  value.setAttribute("role", "img");
-  value.setAttribute("aria-label", "Loading");
-  return value;
 }
 el("posts-more").addEventListener("click", () => loadPosts(true));
 el("feed-filter").addEventListener("click", (event) => {
@@ -1393,6 +1560,10 @@ el("clear").addEventListener("click", async () => {
     state.cart = await request("/v1/cart", { method: "DELETE" });
   });
 });
+el("product-jump").addEventListener("click", () => {
+  el("product-buybox").scrollIntoView({ block: "center" });
+  el("product-buybox").querySelector("input, button")?.focus({ preventScroll: true });
+});
 el("qty-minus").addEventListener("click", () => {
   state.quantity--;
   updateBuy();
@@ -1404,7 +1575,8 @@ el("qty-plus").addEventListener("click", () => {
 el("product-add").addEventListener("click", () => {
   const product = currentProduct();
   if (!product) return;
-  if (!countable(product) && state.cart.items.some((item) => item.sku === product.sku)) openBag();
+  const offer = chosen(product);
+  if (offer && !countable(offer) && state.cart.items.some((item) => item.sku === offer.sku)) openBag();
   else run(() => buyProduct(product, state.quantity));
 });
 el("order-refresh").addEventListener("click", () => {
@@ -1495,7 +1667,7 @@ async function offerOrder() {
 // operation ends: an order's route() starts its own, and run() allows one at a time.
 const ready = run(load);
 ready.then(() => {
-  if (!state.catalog) return el("catalog").replaceChildren(emptyState("alert", "Unavailable"));
+  if (!state.catalog) return el("boot").replaceChildren(emptyState("alert", "Unavailable"));
   route();
   offerOrder();
 });

@@ -306,7 +306,7 @@ test("a product is spoken of as what it is", () => {
   assert.equal(priceTerm("lifetime"), "one-time");
   assert.equal(priceTerm(null), "");
   assert.equal(countable({ kind: "download" }), false);
-  assert.equal(countable({ kind: "license", access: "lifetime" }), false);
+  assert.equal(countable({ kind: "software", access: "lifetime" }), false);
   assert.equal(countable({ kind: "download", access: "1 month" }), true);
   assert.equal(countable({ kind: "goods" }), true);
   assert.deepEqual(kindsOf([{ kind: "goods" }, { kind: "ticket" }, { kind: "goods" }]), ["goods", "ticket"]);

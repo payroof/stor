@@ -5,7 +5,7 @@
 use crate::commerce::{
     access::{self, Access},
     ask::{self, Question},
-    catalog::{self, Kind, Metadata, Price},
+    catalog::{self, Detail, Kind, Metadata, Price},
     posts::{Display, MEMBERS},
 };
 use zeroize::Zeroizing;
@@ -105,35 +105,49 @@ pub static PRODUCTS: Role = Role {
             By::You,
             Input::List(&Kind::NAMES),
             110,
-            "What you sell. It decides how the store shows it. Empty: subscription when Duration is a period, license when it is lifetime, else goods.",
+            "What you sell. It decides how the store lays it out. Empty: subscription when Duration is a period, software when it is lifetime, else goods.",
         ),
         column(
             "Price",
             By::You,
-            Input::Text,
-            110,
-            "An amount and a unit: 25 USD, 25 USDC or 0.01 ETH. Several prices go on lines of their own.",
+            Input::Long,
+            150,
+            "An amount and a unit: 25 USD, 25 USDC or 0.01 ETH. To sell it in several ways, a line for each: VIP: 50 USD. With a Map, these are the names its cells use.",
         ),
         column(
             "Duration",
             By::You,
             Input::Suggest(&["1 day", "1 week", "1 month", "1 year", "lifetime"]),
-            90,
-            "How long the buyer's access lasts: 1 month, 30 days, 1 year or lifetime. Empty: it gives no access, only the Delivery.",
+            110,
+            "How long the buyer's access lasts: 1 month, 30 days, 1 year or lifetime. It may differ by price: a line for each, Yearly: 1 year. Empty: it gives no access, only the Delivery.",
         ),
         column(
             "Stock",
             By::You,
-            Input::Number,
-            70,
-            "How many you sell in all. Add to it to restock. Empty: no limit. For a Duration that ends, use Seats.",
+            Input::Long,
+            80,
+            "How many you sell in all. Add to it to restock. Empty: no limit. With several prices, how many of each, or a line for each: VIP: 20. For a Duration that ends, use Seats.",
         ),
         column(
             "Seats",
             By::You,
-            Input::Number,
-            70,
-            "Only for a Duration that ends: how many buyers may hold it at the same time (1 for an ad slot). Empty: no limit.",
+            Input::Long,
+            80,
+            "Only for a Duration that ends: how many buyers may hold it at the same time (1 for an ad slot). Empty: no limit. With several prices, like Stock.",
+        ),
+        column(
+            "Map",
+            By::You,
+            Input::Text,
+            110,
+            "The name of a tab that draws the places to choose from: seats in a hall, ads on a page, hours of a week. Each cell there that says a price, or a name from Price, is one place. Several products may use one map.",
+        ),
+        column(
+            "Date",
+            By::You,
+            Input::Date,
+            130,
+            "When it takes place, by the clock there. Tickets are listed by it. It doesn't end the sale: Until does.",
         ),
         column(
             "Sold",
@@ -157,11 +171,18 @@ pub static PRODUCTS: Role = Role {
             "Written by Stor: whether the product is on sale, or what to fix in this row.",
         ),
         column(
+            "Details",
+            By::You,
+            Input::Long,
+            220,
+            "Facts in short, one per line: Where: Main hall, or Platforms: macOS, Windows. The first ones show in the list too.",
+        ),
+        column(
             "Description",
             By::You,
             Input::Long,
             280,
-            "Text for the product's page. Markdown works: **bold**, lists, headings, links.",
+            "Text for the product's page, its first lines in the list too. Markdown works: **bold**, lists, headings, links, images.",
         ),
         column(
             "Images",
@@ -197,6 +218,13 @@ pub static PRODUCTS: Role = Role {
             Input::Date,
             130,
             "On sale until this date (UTC). Empty: no end.",
+        ),
+        column(
+            "Address",
+            By::You,
+            Input::List(&["product", "order"]),
+            90,
+            "Where it is paid to. product: one address of its own, so many small payments are collected at once. order: a new address for each order. Empty: as ADDRESS in Payments says.",
         ),
     ],
 };
@@ -387,7 +415,7 @@ pub static ORDERS: Role = Role {
             By::Stor,
             Input::Text,
             120,
-            "delivered: done. late payment, manual review, stray payment: it needs you.",
+            "delivered: done. late payment, manual review, stray payment, unclaimed payment: it needs you.",
         ),
         column("Transaction", By::Stor, Input::Text, 200, "On the network."),
         column(
@@ -423,21 +451,21 @@ pub static TOKENS: Role = Role {
             By::Both,
             Input::Text,
             160,
-            "The token's CoinGecko ID, which its rate is read by.",
+            "The token's CoinGecko ID: Stor keeps its USD rate up to date by it. Empty it to set the rate yourself.",
         ),
         column(
             "USD rate",
             By::Both,
             Input::Number,
             90,
-            "Dollars per token. Type a number over it to fix the rate.",
+            "Dollars per token. Written by Stor when CoinGecko is filled in, else yours.",
         ),
         column(
             "Rate time",
-            By::Both,
-            Input::Number,
-            110,
-            "When CoinGecko priced it (Unix seconds).",
+            By::Stor,
+            Input::Date,
+            130,
+            "Written by Stor: when CoinGecko priced it (UTC).",
         ),
     ],
 };
@@ -465,7 +493,7 @@ const STORE_KEYS: [&str; 6] = [
     "layout",
     "style",
 ];
-const PAYMENTS_KEYS: [&str; 4] = ["url", "key", "events", "events secret"];
+const PAYMENTS_KEYS: [&str; 5] = ["url", "key", "address", "events", "events secret"];
 
 /// Most SKUs and orders one post's Access may list.
 pub const REQUIRES_MAX: usize = 20;
@@ -482,12 +510,11 @@ pub const PAGE: usize = 5_000;
 pub const CODES_ROWS: usize = 50_001;
 /// Longest Order cell Stor keeps, in characters.
 const ORDER_MAX: usize = 200;
-/// Where the Tokens tab fetches its rates as Stor makes it, right of its columns (N).
-const RATES_COLUMN: usize = 13;
 /// Most rows Stor reads from one tab: a header and 1000 products or posts.
 pub const ROWS: usize = 1001;
-/// Most columns Stor reads from one tab: a merchant's own may stand between Stor's.
-pub const COLUMNS: usize = 40;
+/// Most columns Stor reads from one tab: a merchant's own may stand between Stor's, and a
+/// map is as wide as its hall.
+pub const COLUMNS: usize = 104;
 
 /// One tab of a source: its stable ID, its title and its first rows as text.
 #[derive(Clone, Debug)]
@@ -495,8 +522,27 @@ pub struct Tab {
     pub id: i64,
     pub title: String,
     pub rows: Vec<Vec<String>>,
+    /// The cells that were merged into one.
+    pub merges: Vec<Area>,
+}
+/// A rectangle of a tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Area {
+    pub row: usize,
+    pub column: usize,
+    pub height: usize,
+    pub width: usize,
 }
 impl Tab {
+    /// Rows as a tab, to be read by their names.
+    pub fn of(id: i64, rows: Vec<Vec<String>>) -> Self {
+        Self {
+            id,
+            title: String::new(),
+            rows,
+            merges: Vec::new(),
+        }
+    }
     fn cell(&self, row: usize, column: usize) -> &str {
         self.rows
             .get(row)
@@ -731,9 +777,11 @@ pub fn wants_content(tabs: &[Tab], role: Option<usize>) -> bool {
     role.is_none_or(|i| tabs[i].is_bare())
 }
 
+mod map;
 mod read;
 mod template;
 #[cfg(test)]
 mod tests;
+pub use map::*;
 pub use read::*;
 pub use template::*;

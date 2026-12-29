@@ -1,4 +1,4 @@
-//! Reading responses from the servers Stor calls (Payroof servers, Google).
+//! Reading responses from the servers Stor calls (Payroof servers, Google, CoinGecko).
 use serde_json::Value;
 
 /// Most bytes of a response body that are read.

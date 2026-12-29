@@ -25,12 +25,10 @@ lacks, with sample products to edit.
 ## 3. Connect payments
 
 1. In Payroof Wallet, connect an account to your Payroof server with **Regular addresses**, the default
-   for stores: every order pays an address derived from the account's root key, and you spend it with an
+   for stores: buyers pay addresses derived from the account's root key, and you spend it with an
    ordinary transfer.
 2. Open **Project → Stores → Connect store**.
 3. Copy its `URL` and `KEY` into the sheet's **Payments** tab.
-4. When Google asks whether the sheet may fetch external data, click **Allow access**: the Tokens
-   tab reads its dollar rates that way.
 
 The key can create payment addresses and nothing more. It cannot move money.
 

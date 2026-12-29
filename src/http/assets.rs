@@ -50,11 +50,19 @@ macro_rules! web {
 static SHARED: LazyLock<Vec<Asset>> = LazyLock::new(|| {
     vec![
         Asset::new("/style.css", "text/css; charset=utf-8", web!("style.css")),
+        Asset::new(
+            "/layouts.css",
+            "text/css; charset=utf-8",
+            web!("layouts.css"),
+        ),
         Asset::new("/theme.js", JS, web!("theme.js")),
         Asset::new("/ui.js", JS, web!("ui.js")),
         Asset::new("/markdown.js", JS, web!("markdown.js")),
         Asset::new("/posts.js", JS, web!("posts.js")),
         Asset::new("/products.js", JS, web!("products.js")),
+        Asset::new("/layouts.js", JS, web!("layouts.js")),
+        Asset::new("/map.js", JS, web!("map.js")),
+        Asset::new("/skeleton.js", JS, web!("skeleton.js")),
         Asset::new("/proof.js", JS, web!("proof.js")),
         Asset::new("/qr.js", JS, web!("qr.js")),
         Asset::new("/favicon.svg", "image/svg+xml", web!("favicon.svg")),

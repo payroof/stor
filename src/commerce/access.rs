@@ -220,6 +220,34 @@ pub async fn held(
     Ok(skus.into_iter().collect())
 }
 
+/// When the first of those who hold each of these products now loses it: when a place that
+/// is taken is free again. One held for good is not told.
+pub async fn free_at(
+    app: &App,
+    store: &StoreId,
+    skus: &[&str],
+    now: i64,
+) -> anyhow::Result<std::collections::BTreeMap<String, i64>> {
+    if skus.is_empty() {
+        return Ok(Default::default());
+    }
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT sku,MIN(ends) FROM (
+           SELECT sku,key_hash,MAX(ends_at) AS ends,MAX(ends_at IS NULL) AS good
+           FROM access_effective
+           WHERE store_id=?1 AND sku IN (SELECT value FROM json_each(?2))
+             AND (ends_at IS NULL OR ends_at>?3)
+           GROUP BY sku,key_hash)
+         WHERE good=0 GROUP BY sku",
+    )
+    .bind(&store.0)
+    .bind(serde_json::to_string(skus)?)
+    .bind(now)
+    .fetch_all(&app.db)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 /// What an order's lines grant once it is paid: (sku, start, end).
 pub struct Plan(Vec<(String, i64, Option<i64>)>);
 

@@ -187,11 +187,7 @@ async fn write(
     waiting: &[(Vec<u8>, String)],
 ) -> anyhow::Result<()> {
     let rows = super::whole(source, id, tab, sheet::CODES_ROWS).await?;
-    let table = Tab {
-        id: tab,
-        title: String::new(),
-        rows,
-    };
+    let table = Tab::of(tab, rows);
     let columns = table.table(&sheet::CODES)?;
     let order_column = columns
         .column("Order")

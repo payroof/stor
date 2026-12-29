@@ -2,6 +2,7 @@
 //! then given its payment address by the payment server, and shown to its customer.
 use super::{
     access,
+    address::{self, Payto},
     rules::{Status, Times},
 };
 use crate::{
@@ -117,7 +118,17 @@ pub async fn checkout(
         }
     }
     let id = crate::crypto::id("ord_")?;
-    let reference = id.clone();
+    let decimals = client::decimals(&connection.view)
+        .get(asset)
+        .copied()
+        .ok_or_else(|| Error::bad("unsupported_asset"))?;
+    // Where it is paid, and exactly how much: at an address other orders are paid to as
+    // well, the amount says which of them a payment is for.
+    let Payto {
+        reference,
+        shared,
+        amount,
+    } = address::choose(&mut tx, app, store, &lines, asset, (&amount, decimals), &id).await?;
     let mut deliveries = Zeroizing::new(Vec::<String>::new());
     let mut items = Vec::new();
     let mut answers = super::ask::Answers::new();
@@ -127,7 +138,7 @@ pub async fn checkout(
              WHERE store_id=? AND sku=? AND active=1",
         )
         .bind(&store.0)
-        .bind(&line.sku)
+        .bind(line.parent.as_ref().unwrap_or(&line.sku))
         .fetch_one(&mut *tx)
         .await?;
         let secret = crate::source::delivery(app, store, &p)?;
@@ -164,7 +175,7 @@ pub async fn checkout(
         for _ in 0..copies {
             deliveries.push(secret.to_string());
         }
-        items.push(json!({"sku":line.sku,"title":line.title,"kind":line.kind,"quantity":line.quantity,"access":line.access,"unit_amount":line.payments.iter().find(|p|p.asset==asset).map(|p|&p.amount)}));
+        items.push(json!({"sku":line.sku,"parent":line.parent,"title":line.title,"kind":line.kind,"quantity":line.quantity,"access":line.access,"unit_amount":line.payments.iter().find(|p|p.asset==asset).map(|p|&p.amount)}));
     }
     let plaintext = Zeroizing::new(serde_json::to_string(&*deliveries)?);
     let sealed = crate::crypto::seal(
@@ -181,16 +192,17 @@ pub async fn checkout(
         .transpose()?;
     sqlx::query(
         "INSERT INTO orders
-         (store_id,id,customer_hash,connection_id,reference,status,chain,asset,expected_amount,
+         (store_id,id,customer_hash,connection_id,reference,shared,status,chain,asset,expected_amount,
           items_json,delivery_ciphertext,created_at,expires_at,access_hash,access_ciphertext,
           answers_ciphertext,due_at)
-         VALUES(?,?,?,?,?,'creating',?,?,?,?,?,?,?,?,?,?,?)",
+         VALUES(?,?,?,?,?,?,'creating',?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(&store.0)
     .bind(&id)
     .bind(customer)
     .bind(&connection.id)
     .bind(&reference)
+    .bind(shared)
     .bind(&chain)
     .bind(asset)
     .bind(&amount)
@@ -506,6 +518,8 @@ pub async fn view(
         "asset": r.get::<String,_>("asset"),
         "amount": r.get::<String,_>("expected_amount"),
         "address": r.get::<Option<String>,_>("address"),
+        // Told from other payments to that address by its exact amount alone.
+        "exact": r.get::<bool,_>("shared"),
         "items": serde_json::from_str::<Value>(r.get("items_json"))?,
         "expires_at": crate::time::rfc(r.get("expires_at")),
         "transaction": r.get::<Option<String>,_>("transaction_id")
@@ -548,10 +562,15 @@ pub async fn view(
     }
     value["stray"] = Value::Array(stray);
     // Each line shows its product's current first photo, when the product has one.
-    let photos = sqlx::query("SELECT sku,images_json FROM products WHERE store_id=?")
-        .bind(&store.0)
-        .fetch_all(&app.db)
-        .await?;
+    let photos = sqlx::query(
+        "SELECT p.sku,o.images_json FROM json_each(?2) i
+         JOIN products p ON p.store_id=?1 AND p.sku=json_extract(i.value,'$.sku')
+         JOIN products o ON o.store_id=?1 AND o.sku=COALESCE(p.parent,p.sku)",
+    )
+    .bind(&store.0)
+    .bind(r.get::<String, _>("items_json"))
+    .fetch_all(&app.db)
+    .await?;
     if let Some(items) = value["items"].as_array_mut() {
         let links = crate::media::Links::new(app, store, origin.into()).await?;
         for item in items {

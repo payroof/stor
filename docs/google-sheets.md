@@ -45,7 +45,8 @@ API. Give it these rules:
 - Write only to the columns marked **You** below. Never to `Sold`, `Left`, `Status`, `STATUS`.
 - One product or post is one row. Add rows at the end or anywhere; order matters only in Products.
 - Dates are `2026-12-31` or `2026-12-31 18:00`, in UTC. Checkboxes are `TRUE` and `FALSE`.
-- Several values in a cell go on lines of their own.
+- Several values in a cell go on lines of their own. `Name: value` lines say something for each name.
+- A map is a plain tab: write a price, or a name from the product's Price, into every cell that is a place.
 - After the next sync (two minutes by default), read the row's `Status`. If it starts with
   `Fix:`, change what it says.
 
@@ -65,13 +66,11 @@ API. Give it these rules:
 | Value | Front page | Fits |
 |---|---|---|
 | `auto` | Picks one of the below from what you have | Most stores |
-| `shop` | A grid of products, with a filter by type | Goods, downloads, tickets, a mix |
-| `plans` | A few products side by side with all they include | Software, one service with plans |
+| `shop` | Your products, a section for each type, laid out its own way | Anything sold, one kind or a mix |
 | `feed` | Your posts, with subscriptions and donations beside them | A blog, a studio, a newsletter |
 
 `auto` is `feed` when there are posts and everything you sell is a subscription or a donation,
-`plans` when you sell one to four subscriptions or licenses and nothing else, and `shop`
-otherwise. A store that has both posts and products always has a tab for each.
+else `shop`. A store that has both posts and products always has a tab for each.
 
 **Style** starts with a theme:
 
@@ -94,36 +93,40 @@ Products are listed in the order of the rows.
 | **Show** | You | Ticked: in the store. Unticked: hidden, and not checked for mistakes |
 | **Title** | You | What buyers read |
 | **Type** | You | What you sell, see below |
-| **Price** | You | An amount and a unit, one price per line |
-| **Duration** | You | How long the buyer's access lasts: `1 month`, `30 days`, `1 year` or `lifetime`. Empty: it gives no access, only the Delivery. See [Access](access.md) |
-| **Stock** | You | How many you sell in all. Add to it to restock. Empty: no limit |
-| **Seats** | You | Only with a Duration that ends: how many buyers may hold it at the same time. Empty: no limit |
+| **Price** | You | An amount and a unit. Sold in several ways, a line for each: `VIP: 50 USD`. See [Options](#options) |
+| **Duration** | You | How long the buyer's access lasts: `1 month`, `30 days`, `1 year` or `lifetime`. May differ by option. Empty: it gives no access, only the Delivery. See [Access](access.md) |
+| **Stock** | You | How many you sell in all. Add to it to restock. Empty: no limit. With options, how many of each, or a line for each |
+| **Seats** | You | Only with a Duration that ends: how many buyers may hold it at the same time. Empty: no limit. With options, like Stock |
+| **Map** | You | The name of a tab that draws the places to choose from. See [Maps](#maps) |
+| **Date** | You | When it takes place, by the clock there: no time zone is applied. Tickets are listed by it. It ends no sale, Until does |
 | **Sold** | Stor | Units sold, or with a Duration that ends, the buyers who hold it now |
 | **Left** | Stor | How many can be bought now: less what is in checkout, and no more than the free [codes](#codes). Empty: no limit |
 | **Status** | Stor | Whether it is on sale, or what to fix |
-| **Description** | You | [Markdown](#writing), for the product's page |
+| **Details** | You | Facts in short, `Where: Main hall`, one per line, at most 20. The first ones show in the list too |
+| **Description** | You | [Markdown](#writing), for the product's page. Its first sentence shows in the list |
 | **Images** | You | Up to 5 [files or links](#media-references), the first is the cover |
 | **Delivery** | You | What the buyer gets once the payment confirms: a link, instructions. Kept encrypted. Shown as plain text with clickable links |
 | **Ask** | You | Questions for the buyer |
 | **From**, **Until** | You | The sale window |
+| **Address** | You | `product`: paid to one address of its own. `order`: a new address for each order. Empty: as the store says. See [Addresses](#addresses) |
 
-At most 1000 rows.
+At most 1000 rows, and 5000 options and places in all of them.
 
-**Type** decides how the store speaks of the product (its button, what "left" means, its icon)
-and nothing about how it is paid:
+**Type** decides how the store lays the product out, in the list and on its page, and the words it
+uses. It changes nothing about how it is paid or delivered, so use whichever fits:
 
-| Type | For | The button |
-|---|---|---|
-| `goods` | Anything counted in units | Add to bag |
-| `download` | A file to keep | Get the download |
-| `license` | Software: a code, or access an app checks | Get the license |
-| `subscription` | A membership or a plan. Needs a Duration that ends | Subscribe, then Renew |
-| `service` | Work done for the buyer | Book |
-| `ticket` | Entry to an event | Get tickets |
-| `slot` | A place one or a few hold at a time, such as an ad. Needs a Duration that ends, and Seats | Book the slot |
-| `donation` | A gift with nothing owed | Donate |
+| Type | For | In the list | Its page |
+|---|---|---|---|
+| `goods` | Anything counted in units | Cards, or a compact list | Photos beside the price |
+| `software` | An app, a plugin, a game | A wide card that presents it | A landing page: name, one line, a large picture, your text beside the price |
+| `download` | A file to keep: a book, music, a template | Upright covers on a shelf | The cover beside the price |
+| `subscription` | A membership or a plan. Needs a Duration that ends | Plans side by side with all they include | What it gives beside its periods |
+| `service` | Work done for the buyer, or time with someone | Rows with what is done and for how much | Your text, or a timetable to pick from |
+| `ticket` | Entry to an event, with a seat or without | Rows by date, the nearest first | The date, then the seats or the kinds of ticket |
+| `slot` | A place held for a while: an ad, a sponsor's spot, a desk. Needs a Duration that ends | Cards with how many are free, and when the next one is | The places drawn where they are |
+| `donation` | A gift with nothing owed | A line with the amounts | One column with the amounts |
 
-Left empty, it is `subscription` when Duration ends, `license` when it is `lifetime`, else `goods`.
+Left empty, it is `subscription` when Duration ends, `software` when it is `lifetime`, else `goods`.
 
 **Price**
 - `25 USD`: worth $25 in every token of the Tokens tab that has a USD rate, rounded up to six
@@ -131,8 +134,76 @@ Left empty, it is `subscription` when Duration ends, `license` when it is `lifet
 - `25 USDC`: exactly 25 of every Tokens row named `USDC`, one per network. A token priced
   this way keeps this price even when the product also has a dollar price.
 
-The storefront shows the first price as written (`$25`). The product page lists each token and
-the network to send it on.
+The storefront shows the first price as written (`$25`), or the lowest of several (`from $20`). The
+product page lists each token and the network to send it on.
+
+### Options
+
+A product may be sold in several ways: sizes, editions, kinds of ticket, periods. Give each a line
+in Price, a name and what it costs:
+
+| Price | Duration | Stock |
+|---|---|---|
+| `S: 25 USD` ⏎ `M: 25 USD` ⏎ `XL: 28 USD` | | `S: 10` ⏎ `M: 20` ⏎ `XL: 0` |
+| `Monthly: 10 USD` ⏎ `Yearly: 100 USD` | `Monthly: 1 month` ⏎ `Yearly: 1 year` | |
+| `Personal: 45 USD` ⏎ `Team: 149 USD, 0.05 ETH` | `lifetime` | |
+
+Duration, Stock and Seats say one thing for all options, or have a line for each. An option that has
+no line there has no limit, or gives no access. At most 30 options.
+
+Each option has a SKU of its own, the product's, `~` and its name: `t-shirt~XL`. It is what Orders
+and Access show. An app that asks about `desktop-app` is told of whoever holds any of its options.
+Don't rename an option once sold. The product's [codes](#codes) are shared by its options.
+
+### Maps
+
+When buyers choose a place, draw the places in a tab of their own and write the tab's name in the
+product's **Map**. It can be a cinema or a stadium, the ads on a page, a README or a video's timeline,
+the hours of a week, tables in a café: whatever stands in a grid.
+
+- **A cell that says a price is a place**: `25 USD`, or a name from the product's Price (`VIP`), or `*`
+  for a Price without names. Anything else written there is a label (`STAGE`, `Menu`, `Monday`), and
+  an empty cell is a gap.
+- **Merged cells are one**: a banner across a page, a box for four.
+- **Say more of a place** beside its price, with `|` or on lines of its own: `VIP | Table 4 | By the
+  window` is the place *Table 4* with a note.
+- A place without a name is called by where it stands: the label its row begins with and its number
+  (`A` and the 5th place: `A5`), or both labels when a row of them heads the columns (`10:00 Mon`).
+- Each place is sold to one buyer. With a Duration that ends it is held for that long, the map says
+  when it is free again, and its holder renews it.
+
+**One map, many products.** What a name costs is said by the product, so the same hall serves every
+evening: a row for each, the same Map, its own Date and Price. What is sold is counted for each apart.
+
+| SKU | Map | Date | Price |
+|---|---|---|---|
+| `hamlet-friday` | `Hall` | `2027-01-15 19:00` | `Standard: 20 USD` ⏎ `Front: 35 USD` |
+| `hamlet-sunday` | `Hall` | `2027-01-17 15:00` | `Standard: 15 USD` ⏎ `Front: 25 USD` |
+
+A new sheet has three maps to copy: **Hall** (rows of seats and boxes), **Website** (ads on a page) and
+**Timetable** (the hours of a week). To hold a place back, empty its price. A place that was sold stays
+sold wherever its cell is moved, since it is known by its name: the SKU of seat A5 is
+`hamlet-friday~A5`. A map has at most 2000 places, 300 rows and 104 columns: split a stadium into its
+stands, a product for each.
+
+### Addresses
+
+**By default every product has one address**, made with its first order and used for all that follow.
+A hundred payments of ten cents are then collected at once, for one network fee. With an address
+for each they would cost more to collect than they bring.
+
+Orders waiting at one address are told apart by their **exact amount**. The first asks for the price
+itself, and one made while others wait asks for a hair more, a hundredth of the price at most:
+`0.1 USDC`, then `0.100001`. The buyer is told to send it to the last digit, and that it is what
+names their order. Several products paid together go to the store's common address.
+
+A payment that fits no order (another amount, or sent without ordering) credits nobody. It is a row
+in [Orders](#orders-and-stats) with the Status `unclaimed payment`: refund it, or give access in the
+Access tab.
+
+Write `order` in a product's **Address**, or in **ADDRESS** of the Payments tab for the whole store,
+to give each order an address of its own. Then buyers can't see each other's payments, a payment in
+parts adds up, and each address costs a fee to collect.
 
 **Ask**: one question per line, at most 5, each at most 100 characters. A line ending in
 ` (optional)` may be left unanswered. Answers are plain text, at most 1000 characters each,
@@ -287,22 +358,15 @@ tokens. Delete a row to stop accepting that token.
 - **Asset**: what identifies the token exactly, contract included:
   `eip155:<chain>/erc20:<contract>` or `eip155:<chain>/slip44:<coin>` for a network's
   coin. It must be one the payment server offers.
-- **CoinGecko**: the token's CoinGecko ID, used by the rate formula.
-- **USD rate**: dollars per token. Dollar stablecoins start at `1`. Others have a formula
-  that reads CoinGecko's price through the cell in column N (Google refreshes it about
-  hourly). Type a number over it to set a rate by hand. A token without a rate takes
-  only prices in itself. Stor never calls CoinGecko. It reads the number in the cell.
-  Google fetches again only while the sheet is open, or when the fetching cell is
-  written, so Stor rewrites that cell once a rate is 45 minutes old (at most every 45
-  minutes per store) and converts dollar prices only with rates under two hours old.
-  Older ones are named on the Store tab's STATUS line. Google asks once per sheet to **Allow access**
-  to external data before the formula can fetch (the warning reads "Some formulas are
-  trying to send and receive data from external parties". The creation page says so
-  too). Until an editor clicks it, those rates stay empty and STATUS names the tokens
-  waiting. Google offers no way to grant it from outside (the Sheets API can't).
-  A Google Workspace admin can change the default for an organization.
-- **Rate time**: when CoinGecko priced the token (Unix seconds), filled by formula. Empty
-  for a rate typed in.
+- **CoinGecko**: the token's CoinGecko ID. Filled in, Stor keeps the rate up to date by it. Empty, the
+  rate is yours to write.
+- **USD rate**: dollars per token. Stor reads it from CoinGecko, about every five minutes and for all
+  stores at once, and writes here what it converts dollar prices with. Nothing in the sheet fetches
+  anything, so Google asks for no permission. Dollar stablecoins start at `1` with no CoinGecko ID.
+  To set a rate by hand, empty the token's CoinGecko cell and type the number. A token without a
+  rate takes only prices in itself. While CoinGecko doesn't answer, the last rate is used for two
+  hours; after that `STATUS` names the token, and the store goes on with the others.
+- **Rate time**: when CoinGecko priced it (UTC).
 
 ## Payments
 
@@ -317,6 +381,9 @@ takes effect at the next sync.
 When the payment server takes no new orders, the Store tab's `STATUS` ends with why (`Live · 12
 products · not taking new orders: the payment server is low on disk space`), until it takes one
 again or an hour has passed since it last refused.
+
+`ADDRESS` is `product` (every product is paid to one address of its own) or `order` (each order to a
+new one). See [Addresses](#addresses).
 
 `EVENTS` and `EVENTS SECRET` are optional. Put an HTTPS address of yours in `EVENTS` and
 Stor writes a new secret into `EVENTS SECRET` (`whsec_…`, from 32 random bytes); from then
@@ -340,6 +407,7 @@ Amount · Token · Network · Status · Transaction · Answers`.
 | `delivered` | Done |
 | `late payment` | Paid, with nothing left to deliver: refund or replace it |
 | `manual review` | Money confirmed but not the whole amount in time, or a timely payment is still unconfirmed `seen_hold_hours` after the deadline |
+| `unclaimed payment` | A payment to a product's [address](#addresses) that no order asked for: another amount, or no order at all. Refund it, or give access. SKU is the product whose address it reached |
 | `stray payment` | A transfer in another token or network than the order asked for. Its Amount, Token, Network and Transaction are what arrived, to refund. It doesn't stop the order from being paid |
 
 An order that is reviewed and later paid has a row for each. Stor never edits or removes rows. A

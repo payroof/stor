@@ -17,6 +17,8 @@ use std::collections::BTreeMap;
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Line {
     pub sku: String,
+    /// The product it is an option or a place of, if it is one.
+    pub parent: Option<String>,
     pub title: String,
     pub kind: Kind,
     /// Units, or periods of a product with a period.
@@ -145,9 +147,12 @@ pub async fn lines(
     customer: &[u8],
 ) -> Result<Vec<Line>> {
     let rows = sqlx::query(
-        "SELECT c.sku,c.quantity,c.answers_ciphertext,c.questions_hash,p.title,p.kind,p.payments_json,
-                p.active,p.access,p.sale_from,p.sale_until,p.questions_json,s.available,s.pooled
+        "SELECT c.sku,c.quantity,c.answers_ciphertext,c.questions_hash,p.parent,p.title,p.kind,
+                t.payments_json,p.active,p.access,o.sale_from,o.sale_until,o.questions_json,
+                s.available,s.pooled
          FROM carts c JOIN products p ON p.store_id=c.store_id AND p.sku=c.sku
+         JOIN products o ON o.store_id=p.store_id AND o.sku=COALESCE(p.parent,p.sku)
+         JOIN prices t ON t.store_id=o.store_id AND t.sku=o.sku AND t.tier=p.tier
          JOIN stock s ON s.store_id=p.store_id AND s.sku=p.sku
          WHERE c.store_id=? AND c.customer_hash=? ORDER BY c.sku",
     )
@@ -220,6 +225,7 @@ pub async fn lines(
         lines.push(Line {
             renewal: access.is_some() && held.contains(&sku),
             sku,
+            parent: r.get("parent"),
             title: r.get("title"),
             kind: Kind::stored(r.get("kind")),
             quantity: q as u32,
@@ -345,7 +351,7 @@ pub async fn view(app: &App, store: &StoreId, customer: &[u8]) -> Result<Value> 
             }));
         }
         items.push(json!({
-            "id": line.sku, "sku": line.sku, "title": line.title,
+            "id": line.sku, "sku": line.sku, "parent": line.parent, "title": line.title,
             "kind": line.kind,
             "quantity": line.quantity, "available": line.available,
             "access": line.access, "renewal": line.renewal,
@@ -376,124 +382,164 @@ pub async fn view(app: &App, store: &StoreId, customer: &[u8]) -> Result<Value> 
         .collect();
     Ok(json!({"items": items, "groups": groups, "access": key.as_deref().map(String::as_str)}))
 }
-/// Puts `quantity` of a product in the bag (None: takes it out, or with no SKU empties the
-/// bag), and with `answers` keeps the buyer's answers to its questions on the line. A
-/// line must end up on sale, answered and in stock.
-pub async fn set(
+/// Most lines a bag has.
+pub const LINES_MAX: usize = 50;
+/// What a request does to the bag.
+pub enum Change<'a> {
+    /// Each of these holds `quantity` from now on, and with `answers` keeps the buyer's
+    /// answers to its questions: all of them, or none when one can't be had.
+    Put {
+        skus: &'a [String],
+        quantity: u32,
+        answers: Option<&'a [String]>,
+    },
+    Remove(&'a str),
+    Clear,
+}
+/// Changes the bag, then shows it. A line put in must end up on sale, answered and in
+/// stock.
+pub async fn change(
     app: &App,
     store: &StoreId,
     customer: &[u8],
-    sku: &str,
-    quantity: Option<u32>,
-    answers: Option<&[String]>,
+    change: Change<'_>,
 ) -> Result<Value> {
     let mut tx = crate::db::write(&app.db).await?;
     let creating:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM orders WHERE store_id=? AND customer_hash=? AND status='creating')").bind(&store.0).bind(customer).fetch_one(&mut *tx).await?;
     if creating {
         return Err(Error::conflict("checkout_in_progress"));
     }
-    if let Some(q) = quantity {
-        if !(1..=100).contains(&q) {
-            return Err(Error::bad("invalid_quantity"));
+    match change {
+        Change::Put {
+            skus,
+            quantity,
+            answers,
+        } => {
+            if !(1..=100).contains(&quantity) {
+                return Err(Error::bad("invalid_quantity"));
+            }
+            if !(1..=LINES_MAX).contains(&skus.len()) {
+                return Err(Error::bad("invalid_items"));
+            }
+            for sku in skus {
+                put(app, &mut tx, store, customer, sku, quantity, answers).await?;
+            }
+            let lines = lines(app, &mut tx, store, customer).await?;
+            if lines.len() > LINES_MAX {
+                return Err(Error::conflict("cart_limit"));
+            }
+            // What a line needs (answers, more than is left) can't be put in the bag.
+            // Other lines don't matter here.
+            for line in lines.iter().filter(|l| skus.contains(&l.sku)) {
+                if !line.answered() {
+                    return Err(Error::conflict("answers_required"));
+                }
+                if !line.in_stock() {
+                    return Err(Error::conflict("inventory_unavailable"));
+                }
+            }
         }
-        let product = sqlx::query(
-            "SELECT kind,questions_json,sale_from,sale_until FROM products
-             WHERE store_id=? AND sku=? AND active=1",
-        )
-        .bind(&store.0)
-        .bind(sku)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(Error::not_found)?;
-        // A post is bought once.
-        if q > 1 && Kind::stored(product.get("kind")) == Kind::Post {
-            return Err(Error::bad("invalid_quantity"));
+        Change::Remove(sku) => {
+            sqlx::query("DELETE FROM carts WHERE store_id=? AND customer_hash=? AND sku=?")
+                .bind(&store.0)
+                .bind(customer)
+                .bind(sku)
+                .execute(&mut *tx)
+                .await?;
         }
-        if !on_sale(
-            product.get("sale_from"),
-            product.get("sale_until"),
-            crate::time::now(),
-        ) {
-            return Err(Error::conflict("not_on_sale"));
-        }
-        let questions: Vec<Question> =
-            serde_json::from_str(product.get("questions_json")).map_err(|_| Error::internal())?;
-        let answers = answers
-            .map(|given| {
-                ask::check(&questions, given).map_err(|fault| match fault {
-                    ask::Fault::Malformed => Error::bad("invalid_answers"),
-                    ask::Fault::Missing => Error::conflict("answers_required"),
-                })
-            })
-            .transpose()?;
-        sqlx::query(
-            "INSERT INTO carts(store_id,customer_hash,sku,quantity) VALUES(?,?,?,?)
-             ON CONFLICT(store_id,customer_hash,sku) DO UPDATE SET quantity=excluded.quantity",
-        )
-        .bind(&store.0)
-        .bind(customer)
-        .bind(sku)
-        .bind(q)
-        .execute(&mut *tx)
-        .await?;
-        if let Some(answers) = answers {
-            // A product that asks nothing keeps nothing.
-            let (sealed, bound) = if questions.is_empty() {
-                (None, None)
-            } else {
-                (
-                    Some(crate::crypto::seal(
-                        &app.master,
-                        ask::line_purpose(store, customer, sku).as_bytes(),
-                        &serde_json::to_vec(&answers)?,
-                    )?),
-                    Some(ask::fingerprint(&questions)),
-                )
-            };
-            sqlx::query(
-                "UPDATE carts SET answers_ciphertext=?,questions_hash=?
-                 WHERE store_id=? AND customer_hash=? AND sku=?",
-            )
-            .bind(sealed)
-            .bind(bound)
-            .bind(&store.0)
-            .bind(customer)
-            .bind(sku)
-            .execute(&mut *tx)
-            .await?;
-        }
-    } else if sku.is_empty() {
-        sqlx::query("DELETE FROM carts WHERE store_id=? AND customer_hash=?")
-            .bind(&store.0)
-            .bind(customer)
-            .execute(&mut *tx)
-            .await?;
-    } else {
-        sqlx::query("DELETE FROM carts WHERE store_id=? AND customer_hash=? AND sku=?")
-            .bind(&store.0)
-            .bind(customer)
-            .bind(sku)
-            .execute(&mut *tx)
-            .await?;
-    }
-    let lines = lines(app, &mut tx, store, customer).await?;
-    if lines.len() > 50 {
-        return Err(Error::conflict("cart_limit"));
-    }
-    // What the line needs (answers, more than is left) can't be put in the bag. Other
-    // lines don't matter here.
-    if quantity.is_some()
-        && let Some(line) = lines.iter().find(|l| l.sku == sku)
-    {
-        if !line.answered() {
-            return Err(Error::conflict("answers_required"));
-        }
-        if !line.in_stock() {
-            return Err(Error::conflict("inventory_unavailable"));
+        Change::Clear => {
+            sqlx::query("DELETE FROM carts WHERE store_id=? AND customer_hash=?")
+                .bind(&store.0)
+                .bind(customer)
+                .execute(&mut *tx)
+                .await?;
         }
     }
     tx.commit().await?;
     view(app, store, customer).await
+}
+/// Writes one line.
+async fn put(
+    app: &App,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    store: &StoreId,
+    customer: &[u8],
+    sku: &str,
+    quantity: u32,
+    answers: Option<&[String]>,
+) -> Result<()> {
+    let product = sqlx::query(
+        "SELECT p.kind,p.choice,o.questions_json,o.sale_from,o.sale_until FROM products p
+         JOIN products o ON o.store_id=p.store_id AND o.sku=COALESCE(p.parent,p.sku)
+         WHERE p.store_id=? AND p.sku=? AND p.active=1 AND o.active=1",
+    )
+    .bind(&store.0)
+    .bind(sku)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(Error::not_found)?;
+    // A product with choices is bought by one of them.
+    if !product.get::<&str, _>("choice").is_empty() {
+        return Err(Error::bad("choice_required"));
+    }
+    // A post is bought once.
+    if quantity > 1 && Kind::stored(product.get("kind")) == Kind::Post {
+        return Err(Error::bad("invalid_quantity"));
+    }
+    if !on_sale(
+        product.get("sale_from"),
+        product.get("sale_until"),
+        crate::time::now(),
+    ) {
+        return Err(Error::conflict("not_on_sale"));
+    }
+    let questions: Vec<Question> =
+        serde_json::from_str(product.get("questions_json")).map_err(|_| Error::internal())?;
+    let answers = answers
+        .map(|given| {
+            ask::check(&questions, given).map_err(|fault| match fault {
+                ask::Fault::Malformed => Error::bad("invalid_answers"),
+                ask::Fault::Missing => Error::conflict("answers_required"),
+            })
+        })
+        .transpose()?;
+    sqlx::query(
+        "INSERT INTO carts(store_id,customer_hash,sku,quantity) VALUES(?,?,?,?)
+         ON CONFLICT(store_id,customer_hash,sku) DO UPDATE SET quantity=excluded.quantity",
+    )
+    .bind(&store.0)
+    .bind(customer)
+    .bind(sku)
+    .bind(quantity)
+    .execute(&mut **tx)
+    .await?;
+    if let Some(answers) = answers {
+        // A product that asks nothing keeps nothing.
+        let (sealed, bound) = if questions.is_empty() {
+            (None, None)
+        } else {
+            (
+                Some(crate::crypto::seal(
+                    &app.master,
+                    ask::line_purpose(store, customer, sku).as_bytes(),
+                    &serde_json::to_vec(&answers)?,
+                )?),
+                Some(ask::fingerprint(&questions)),
+            )
+        };
+        sqlx::query(
+            "UPDATE carts SET answers_ciphertext=?,questions_hash=?
+             WHERE store_id=? AND customer_hash=? AND sku=?",
+        )
+        .bind(sealed)
+        .bind(bound)
+        .bind(&store.0)
+        .bind(customer)
+        .bind(sku)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
 }
 #[cfg(test)]
 mod tests {
@@ -501,6 +547,7 @@ mod tests {
     fn line(sku: &str, quantity: u32, assets: &[(&str, &str)]) -> Line {
         Line {
             sku: sku.into(),
+            parent: None,
             title: sku.into(),
             kind: Kind::Goods,
             quantity,

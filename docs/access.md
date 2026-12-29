@@ -97,6 +97,7 @@ curl -s https://shop.example.com/v1/access?sku=pro \
 {
   "sku": "pro",
   "title": "Pro",
+  "options": [],
   "active": true,
   "since": "2026-11-29T10:00:00Z",
   "until": "2026-12-29T10:00:00Z",
@@ -107,6 +108,8 @@ curl -s https://shop.example.com/v1/access?sku=pro \
 - `active`: the key holds the product now. `until` is when that access ends (`null`:
   never, or not active) and `since` when it began. Back-to-back renewals are one
   stretch. The answer is always `200`, `active: false` for a key Stor never saw.
+- An option or a place of a product (`app~Team`, `ads~Banner`) is held as the product too: ask for
+  `app` and `options` lists which of them the key holds now, or ask for one of them alone.
 - Without `sku`, the answer lists every product the key has a grant for:
   `{"checked_at":"…","access":[{…},{…}]}`.
 - No cookie, no Origin: apps, servers, scripts and other sites' pages may ask (CORS is

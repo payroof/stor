@@ -32,7 +32,7 @@ development=true
         .execute(&app.db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,payments_json,capacity,delivery_ciphertext,source_revision) VALUES('a','sku','goods','T','','[]',100,'x',1)")
+    sqlx::query("INSERT INTO products(store_id,sku,kind,title,description,capacity,delivery_ciphertext,source_revision) VALUES('a','sku','goods','T','',100,'x',1)")
         .execute(&app.db)
         .await
         .unwrap();

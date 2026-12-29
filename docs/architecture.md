@@ -38,7 +38,21 @@ the webhook arrived. See [the statuses](http-api.md) in the HTTP reference.
   smallest unit on every network the [Payroof](https://github.com/payroof/payroof)
   server offers it on, a QR code and a payment window. Partial payments add up across
   transfers.
-- **Strays**: a transfer to an order's address in another token or network is recorded
+- **One address, many orders** (`commerce::address`): a product's orders are paid to one address, so
+  that small payments are collected for one fee. Under a write lock each order takes the first
+  amount no open order waits for there: the price, or up to a hundredth more. A unique index makes
+  two open orders of one amount impossible, an amount is used again only once no payment for its
+  last order can be under way, and when a thousand are waited for a further address is used. A
+  transfer goes to the order that asked for exactly its amount, one transfer an order, and stays
+  with it. What fits none is an unclaimed payment (`unclaimed_payments`): an Orders row and a
+  `payment.unclaimed` event, and nobody is credited.
+- **Options and places** (`products.parent`): each is a product row of its own, with its stock, bag
+  line, access and orders. What they share (text, questions, delivery, codes, address) stays on the
+  product's row, and prices in a table of their own, so a new rate rewrites a few rows and not a
+  hall of seats. Rows that didn't change are not written.
+- **Dollar rates** (`rates`): Stor asks CoinGecko once for all stores and tokens and keeps the answer
+  for five minutes. A rate older than two hours prices nothing.
+- **Strays**: a transfer to an order's own address in another token or network is recorded
   apart, counts toward nothing and never blocks the order (a correct payment still delivers
   it). Once confirmed it is flagged to the seller for a refund (an Orders row and an
   `order.stray_payment` event); an order that ends undelivered with one goes to

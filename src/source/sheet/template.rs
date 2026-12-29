@@ -54,124 +54,313 @@ struct Sample {
     price: &'static str,
     duration: &'static str,
     /// Stock, or Seats with a Duration that ends.
-    quantity: Option<f64>,
+    quantity: &'static str,
+    /// The title of one of [`SAMPLE_MAPS`].
+    map: &'static str,
+    /// Days from now it takes place in, at seven in the evening.
+    in_days: Option<i64>,
+    details: &'static str,
     description: &'static str,
     /// Picsum seeds.
     photos: &'static [&'static str],
     delivery: &'static str,
     ask: &'static str,
 }
-/// One product of each Type, to show what a store looks like and how each is filled in.
-const SAMPLES: [Sample; 9] = [
+const SAMPLE: Sample = Sample {
+    sku: "",
+    title: "",
+    kind: "",
+    price: "",
+    duration: "",
+    quantity: "",
+    map: "",
+    in_days: None,
+    details: "",
+    description: "",
+    photos: &[],
+    delivery: "",
+    ask: "",
+};
+/// Products of each Type, to show what a store looks like and how each is filled in.
+const SAMPLES: [Sample; 11] = [
     Sample {
         sku: "membership",
         title: "Membership",
         kind: "subscription",
-        price: "10 USD",
-        duration: "1 month",
-        quantity: None,
+        price: "Monthly: 10 USD\nYearly: 100 USD",
+        duration: "Monthly: 1 month\nYearly: 1 year",
         description: "Every members-only post, the archive, and a monthly live session.\n\n- New posts every week\n- The whole archive\n- Renew when you like, nothing is charged by itself",
         photos: &["community-1"],
         delivery: "Welcome! The members' posts are open now.",
-        ask: "",
+        ..SAMPLE
     },
     Sample {
-        sku: "app-license",
+        sku: "desktop-app",
         title: "Desktop app",
-        kind: "license",
-        price: "45 USD",
+        kind: "software",
+        price: "Personal: 45 USD\nTeam: 149 USD",
         duration: "lifetime",
-        quantity: None,
-        description: "A lifetime license for two computers. Works offline.",
-        photos: &["app-1", "app-2"],
+        details: "Platforms: macOS, Windows, Linux\nVersion: 2.4\nUpdates: Free for life",
+        description: "Notes that stay on your computer, and are found in a blink.\n\n## Fast\nOpens at once and works offline. A library of a hundred thousand notes is searched as you type.\n\n## Yours\nPlain files in a folder of your own. No account, no cloud, nothing to cancel.\n\n## What you get\n- **Personal**: two computers\n- **Team**: ten computers and priority support",
+        photos: &["app-1", "app-2", "app-3"],
         delivery: "Download: https://example.com/app (sample)\nYour access key is the license: paste it into the app.",
-        ask: "",
+        ..SAMPLE
     },
     Sample {
         sku: "starter-guide",
         title: "Crypto payments starter guide",
         kind: "download",
         price: "12 USD",
-        duration: "",
-        quantity: None,
-        description: "A 60-page guide to wallets, networks, fees and confirmations. PDF and EPUB.",
-        photos: &["guide-1", "guide-2", "guide-3"],
+        details: "Format: PDF, EPUB\nPages: 60\nLanguage: English",
+        description: "Wallets, networks, fees and confirmations, explained without jargon.\n\n1. Your first wallet\n2. Choosing a network\n3. Getting paid",
+        photos: &["guide-1", "guide-2"],
         delivery: "Download: https://example.com/guide (sample)",
-        ask: "",
+        ..SAMPLE
     },
     Sample {
         sku: "sticker-pack",
         title: "Sticker pack",
         kind: "goods",
         price: "3 TOKEN",
-        duration: "",
-        quantity: Some(200.0),
+        quantity: "200",
         description: "Twelve vinyl stickers, posted anywhere.",
         photos: &["stickers-1", "stickers-2"],
         delivery: "Thank you! Your stickers are posted within two days.",
         ask: "Name and postal address\nNote for us (optional)",
+        ..SAMPLE
     },
     Sample {
-        sku: "consulting-hour",
+        sku: "t-shirt",
+        title: "T-shirt",
+        kind: "goods",
+        price: "S: 25 USD\nM: 25 USD\nL: 25 USD\nXL: 28 USD",
+        quantity: "S: 10\nM: 20\nL: 20\nXL: 0",
+        details: "Material: Organic cotton\nFit: Regular",
+        description: "Heavy cotton, printed by hand. Each size has its own Stock: XL is sold out.",
+        photos: &["shirt-1", "shirt-2"],
+        delivery: "Thank you! Your T-shirt is on its way (sample).",
+        ask: "Name and postal address",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "consulting",
         title: "One-hour call",
         kind: "service",
         price: "150 USD",
-        duration: "",
-        quantity: Some(10.0),
-        description: "A video call about payments, wallets or your product.",
+        map: "Timetable",
+        details: "Length: 60 minutes\nWhere: Video call",
+        description: "A call about payments, wallets or your product. Pick an hour that suits you.\n\n- Send your questions ahead\n- Notes and a recording the same day",
         photos: &["call-1"],
-        delivery: "Pick a time: https://example.com/book (sample)",
+        delivery: "Join at the hour you picked: https://example.com/call (sample)",
         ask: "What would you like to talk about?",
+        ..SAMPLE
     },
     Sample {
-        sku: "meetup-ticket",
-        title: "Meetup ticket",
+        sku: "evening-show",
+        title: "An evening show",
         kind: "ticket",
-        price: "20 USD",
-        duration: "",
-        quantity: Some(80.0),
-        description: "Entry to the monthly meetup, drinks included.",
-        photos: &["meetup-1", "meetup-2"],
+        price: "Standard: 20 USD\nFront: 35 USD\nBox: 90 USD",
+        map: "Hall",
+        in_days: Some(30),
+        details: "Where: Main hall\nDoors: 18:00\nLength: 2 hours",
+        description: "Seats are drawn in the Hall tab. Another evening is another row with the same Map and its own prices.",
+        photos: &["show-1"],
         delivery: "Show this order at the door (sample).",
+        ask: "Name on the tickets",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "meetup",
+        title: "Community meetup",
+        kind: "ticket",
+        price: "Entry: 10 USD\nEntry and dinner: 30 USD\nOnline: 5 USD",
+        quantity: "Entry: 80\nEntry and dinner: 20",
+        in_days: Some(45),
+        details: "Where: The old library, and online",
+        description: "Talks, questions and time to meet. No seats to choose: a ticket lets you in.",
+        photos: &["meetup-1", "meetup-2"],
+        delivery: "Show this order at the door. The stream: https://example.com/live (sample)",
         ask: "Name on the ticket",
+        ..SAMPLE
     },
     Sample {
-        sku: "sponsor-slot",
-        title: "Sponsor slot",
+        sku: "website-ads",
+        title: "Ads on our website",
         kind: "slot",
-        price: "50 USD",
+        price: "Banner: 200 USD\nSidebar: 80 USD\nSponsor: 50 USD",
         duration: "1 month",
-        quantity: Some(1.0),
-        description: "Your logo and link at the top of our website for a month. One sponsor at a time: renew before it ends to keep the place.",
+        map: "Website",
+        details: "Audience: 20,000 readers a month\nFormat: PNG or SVG, no animation",
+        description: "The page is drawn in the Website tab, with each place where it is seen. One advertiser holds a place at a time, and renews it before it ends to keep it.",
         photos: &["sponsor-1"],
-        delivery: "Send your logo to sponsors@example.com (sample)",
-        ask: "Link to your site",
+        delivery: "Send your picture to ads@example.com (sample)",
+        ask: "Where should it link to?",
+        ..SAMPLE
     },
     Sample {
-        sku: "early-poster",
-        title: "Poster, first edition",
-        kind: "goods",
-        price: "25 USD",
-        duration: "",
-        quantity: Some(0.0),
-        description: "Sold out: its Stock is 0. Add to it to sell more.",
-        photos: &["poster-1"],
-        delivery: "Thank you! Your poster is on its way (sample).",
-        ask: "Name and postal address",
+        sku: "video-mention",
+        title: "A mention in a video",
+        kind: "slot",
+        price: "300 USD",
+        duration: "1 week",
+        quantity: "1",
+        details: "Length: 30 seconds\nAudience: 50,000 views",
+        description: "One sponsor a week, in the first minute of the video.",
+        photos: &["video-1"],
+        delivery: "Send your text to ads@example.com (sample)",
+        ask: "What do you advertise?",
+        ..SAMPLE
     },
     Sample {
         sku: "support",
         title: "Support the project",
         kind: "donation",
-        price: "5 USD\n5 TOKEN",
-        duration: "",
-        quantity: None,
+        price: "Coffee: 5 USD\nLunch: 15 USD\nA month of hosting: 50 USD",
         description: "A thank-you that keeps the work going.",
-        photos: &[],
         delivery: "Thank you for your support!",
-        ask: "",
+        ..SAMPLE
     },
 ];
+
+/// A cell of an example of a map: where it stands (row, column), how many rows and columns
+/// it takes, and what it says.
+type Drawn = ((usize, usize), (usize, usize), &'static str);
+/// An example of a map: rows of seats, a page, a week.
+pub struct SampleMap {
+    pub title: &'static str,
+    drawn: fn() -> Vec<Drawn>,
+    /// What the names in its cells are, to tint them.
+    names: &'static [&'static str],
+}
+pub static SAMPLE_MAPS: [SampleMap; 3] = [
+    SampleMap {
+        title: "Hall",
+        drawn: hall,
+        names: &["Standard", "Front", "Box"],
+    },
+    SampleMap {
+        title: "Website",
+        drawn: website,
+        names: &["Banner", "Sidebar", "Sponsor"],
+    },
+    SampleMap {
+        title: "Timetable",
+        drawn: timetable,
+        names: &["*"],
+    },
+];
+/// Eight rows of ten seats with an aisle, boxes at the sides.
+fn hall() -> Vec<Drawn> {
+    let mut cells: Vec<Drawn> = vec![((0, 3), (1, 11), "STAGE")];
+    for (at, name) in ["A", "B", "C", "D", "E", "F", "G", "H"]
+        .into_iter()
+        .enumerate()
+    {
+        let row = at + 2;
+        cells.push(((row, 2), (1, 1), name));
+        for seat in 0..10 {
+            // The aisle is a gap after the fifth seat.
+            let column = 3 + seat + usize::from(seat >= 5);
+            let tier = if at < 2 { "Front" } else { "Standard" };
+            cells.push(((row, column), (1, 1), tier));
+        }
+    }
+    for (row, left, right) in [
+        (2, "Box | Box 1 | For four", "Box | Box 2 | For four"),
+        (6, "Box | Box 3 | For four", "Box | Box 4 | For four"),
+    ] {
+        cells.push(((row, 0), (3, 2), left));
+        cells.push(((row, 14), (3, 2), right));
+    }
+    cells
+}
+/// A page as its readers see it.
+fn website() -> Vec<Drawn> {
+    vec![
+        ((0, 0), (1, 8), "Menu"),
+        (
+            (1, 0),
+            (2, 8),
+            "Banner | Top banner | 970 × 250, on every page",
+        ),
+        ((3, 0), (4, 6), "Article"),
+        ((3, 6), (2, 2), "Sidebar | Sidebar, top | 300 × 250"),
+        ((5, 6), (2, 2), "Sidebar | Sidebar, bottom | 300 × 250"),
+        ((7, 0), (1, 2), "Sponsor | Footer 1 | Logo and link"),
+        ((7, 2), (1, 2), "Sponsor | Footer 2 | Logo and link"),
+        ((7, 4), (1, 2), "Sponsor | Footer 3 | Logo and link"),
+        ((7, 6), (1, 2), "Sponsor | Footer 4 | Logo and link"),
+        ((8, 0), (1, 8), "Contacts"),
+    ]
+}
+/// The free hours of a week.
+fn timetable() -> Vec<Drawn> {
+    let mut cells: Vec<Drawn> = Vec::new();
+    for (at, day) in ["Mon", "Tue", "Wed", "Thu", "Fri"].into_iter().enumerate() {
+        cells.push(((0, at + 1), (1, 1), day));
+    }
+    for (at, (hour, free)) in [
+        ("10:00", "*** *"),
+        ("11:00", "* ***"),
+        ("14:00", "**** "),
+        ("16:00", " ****"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cells.push(((at + 1, 0), (1, 1), hour));
+        for (day, _) in free.char_indices().filter(|(_, c)| *c == '*') {
+            cells.push(((at + 1, day + 1), (1, 1), "*"));
+        }
+    }
+    cells
+}
+impl SampleMap {
+    pub fn cells(&self) -> Vec<Vec<Cell>> {
+        let drawn = (self.drawn)();
+        let height = drawn
+            .iter()
+            .map(|((row, _), ..)| row + 1)
+            .max()
+            .unwrap_or(0);
+        let mut rows = vec![Vec::new(); height];
+        for ((row, column), _, text) in drawn {
+            let line: &mut Vec<Cell> = &mut rows[row];
+            if line.len() <= column {
+                line.resize(column + 1, Cell::Empty);
+            }
+            line[column] = super::text(text);
+        }
+        rows
+    }
+    fn areas(&self, keep: impl Fn(&Area, &str) -> bool) -> Vec<Area> {
+        (self.drawn)()
+            .into_iter()
+            .map(|((row, column), (height, width), text)| {
+                (
+                    Area {
+                        row,
+                        column,
+                        height,
+                        width,
+                    },
+                    text,
+                )
+            })
+            .filter(|(area, text)| keep(area, text))
+            .map(|(area, _)| area)
+            .collect()
+    }
+    pub fn merges(&self) -> Vec<Area> {
+        self.areas(|area, _| area.height * area.width > 1)
+    }
+    pub fn places(&self) -> Vec<Area> {
+        self.areas(|_, text| {
+            self.names
+                .contains(&text.split('|').next().unwrap_or_default().trim())
+        })
+    }
+}
 fn photo(seed: &str, size: &str) -> String {
     format!("https://picsum.photos/seed/payroof-{seed}/{size}.jpg")
 }
@@ -181,12 +370,9 @@ fn photo(seed: &str, size: &str) -> String {
 pub fn products_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
     let mut rows = vec![header(&PRODUCTS)];
     for s in &SAMPLES {
-        let ends = Access::parse(s.duration)
-            .ok()
-            .flatten()
-            .is_some_and(|a| a.is_period());
-        let images: Vec<String> = s.photos.iter().map(|p| photo(p, "800/600")).collect();
-        let quantity = s.quantity.map_or(Cell::Empty, Cell::Number);
+        let ends = !matches!(s.duration, "" | "lifetime");
+        let images: Vec<String> = s.photos.iter().map(|p| photo(p, "1200/800")).collect();
+        let day = crate::time::now() / 86_400;
         rows.push(row_of(
             &PRODUCTS,
             &[
@@ -196,7 +382,20 @@ pub fn products_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
                 ("Type", text(s.kind)),
                 ("Price", text(sample_price(s.price, symbol))),
                 ("Duration", text(s.duration)),
-                (if ends { "Seats" } else { "Stock" }, quantity),
+                (
+                    if ends { "Seats" } else { "Stock" },
+                    s.quantity
+                        .parse()
+                        .map_or_else(|_| text(s.quantity), Cell::Number),
+                ),
+                ("Map", text(s.map)),
+                (
+                    "Date",
+                    s.in_days.map_or(Cell::Empty, |days| {
+                        Cell::Date((day + days) * 86_400 + 19 * 3600)
+                    }),
+                ),
+                ("Details", text(s.details)),
                 ("Description", text(s.description)),
                 ("Images", text(images.join("\n"))),
                 ("Delivery", text(s.delivery)),
@@ -326,76 +525,42 @@ pub fn posts_template(now: i64, members: bool) -> Vec<Vec<Cell>> {
     ));
     rows
 }
-/// A new Tokens tab: every token the payment server offers, one row per network. Dollar
-/// stablecoins start at a rate of 1. Other tokens with a known CoinGecko ID get formulas
-/// for their rate and for when CoinGecko priced it, both read from the cell in column N
-/// (Stor rewrites that cell before rates age, which makes Google fetch them again).
-/// Any rate can be typed over. A typed rate has no time.
+/// A new Tokens tab: every token the payment server offers, one row per network. A dollar
+/// stablecoin is worth a dollar, which its merchant may change; Stor fills in the rate of
+/// any other whose CoinGecko ID is known, and keeps it up to date.
 pub fn tokens_template(assets: &[serde_json::Value]) -> Vec<Vec<Cell>> {
     let mut rows = vec![header(&TOKENS)];
     for asset in assets {
         let symbol = asset["symbol"].as_str().unwrap_or_default();
-        let gecko = coingecko(symbol);
-        let row = rows.len() + 1;
-        let fixed = ["USDC", "USDT", "DAI"].contains(&symbol.to_ascii_uppercase().as_str());
-        // CoinGecko's answer, `{"ethereum":{"usd":4012.5,"last_updated_at":1760000000}}`,
-        // lands in row 1 from column N split at its commas. Joined again, a pattern finds
-        // this row's ID and reads its price or its time.
-        let read = |value: &str| {
-            Cell::Formula(format!(
-                "=IFERROR(VALUE(SUBSTITUTE(REGEXEXTRACT(\",\"&TEXTJOIN(\",\",TRUE,$N$1:$AZ$3),\"\\W\"&D{row}&\"\\W+{value}\"),\".\",MID(1/2,2,1))),\"\")"
-            ))
-        };
-        let (rate, time) = if fixed {
-            (Cell::Number(1.0), text(""))
-        } else if gecko.is_empty() {
-            (text(""), text(""))
-        } else {
-            (
-                read("usd\\W+([0-9.eE+-]+)"),
-                read("usd\\W+[0-9.eE+-]+\\W+last_updated_at\\W+([0-9]+)"),
-            )
-        };
-        rows.push(vec![
-            text(symbol),
-            text(asset["network"].as_str().unwrap_or_default()),
-            text(asset["id"].as_str().unwrap_or_default()),
-            text(gecko),
-            rate,
-            time,
-        ]);
+        let dollar = ["USDC", "USDT", "DAI"].contains(&symbol.to_ascii_uppercase().as_str());
+        rows.push(row_of(
+            &TOKENS,
+            &[
+                ("Token", text(symbol)),
+                (
+                    "Network",
+                    text(asset["network"].as_str().unwrap_or_default()),
+                ),
+                ("Asset", text(asset["id"].as_str().unwrap_or_default())),
+                ("CoinGecko", text(coingecko(symbol))),
+                (
+                    "USD rate",
+                    if dollar {
+                        Cell::Number(1.0)
+                    } else {
+                        Cell::Empty
+                    },
+                ),
+            ],
+        ));
     }
     rows
 }
-/// The cell the Tokens tab's rate formulas read, with its column: CoinGecko's prices for
-/// every ID in the CoinGecko column. `first` is the tab's first row as read: the cell is
-/// where its answer (or its error) shows, since columns move, and in a new tab right of
-/// Stor's own.
-pub fn rates_source(first: &[String]) -> (usize, Vec<Vec<Cell>>) {
-    let column = first
-        .iter()
-        .position(|cell| cell.starts_with('{') || cell.starts_with('#'))
-        .unwrap_or(RATES_COLUMN);
-    let ids = first
-        .iter()
-        .position(|name| name.trim().eq_ignore_ascii_case("CoinGecko"))
-        .unwrap_or_else(|| TOKENS.place("CoinGecko"));
-    let ids = letter(ids);
-    (
-        column,
-        vec![vec![Cell::Formula(format!(
-            "=IMPORTDATA(\"https://api.coingecko.com/api/v3/simple/price?vs_currencies=usd&include_last_updated_at=true&ids=\"&TEXTJOIN(\",\",TRUE,UNIQUE({ids}2:{ids})))"
-        ))]],
-    )
-}
-/// CoinGecko's ID of common tokens. Others are left for the merchant.
+/// CoinGecko's ID of common tokens that aren't dollars. Others are left for the merchant.
 fn coingecko(symbol: &str) -> &'static str {
     match symbol.to_ascii_uppercase().as_str() {
         "ETH" => "ethereum",
         "WETH" => "weth",
-        "USDC" => "usd-coin",
-        "USDT" => "tether",
-        "DAI" => "dai",
         "POL" | "MATIC" => "polygon-ecosystem-token",
         "BNB" => "binancecoin",
         "WBTC" => "wrapped-bitcoin",
@@ -406,7 +571,7 @@ fn coingecko(symbol: &str) -> &'static str {
     }
 }
 /// What each tab is for, as the Store tab explains it.
-const GUIDE: [(&str, &str, &str); 9] = [
+const GUIDE: [(&str, &str, &str); 10] = [
     (
         "Store",
         "You",
@@ -416,6 +581,11 @@ const GUIDE: [(&str, &str, &str); 9] = [
         "Products",
         "You",
         "What you sell, one row each. Grey columns are Stor's: what is sold, what is left, and what to fix.",
+    ),
+    (
+        "Hall, Website, Timetable",
+        "You",
+        "Examples of maps: what stands in a grid and is chosen by its place. Copy one and draw your own, name it in a product's Map, and delete those you don't need.",
     ),
     (
         "Posts",
@@ -481,7 +651,7 @@ pub fn store_template(metadata: &Metadata) -> Vec<Vec<Cell>> {
         (
             "Layout",
             front.as_str(),
-            "The front page. shop: a grid of products. plans: a few side by side. feed: your posts. auto picks by what you have.",
+            "The front page. shop: your products, each type its own way. feed: your posts. auto picks by what you have.",
         ),
         (
             "Style",
@@ -531,6 +701,11 @@ pub fn payments_template(url: &str, key: &str) -> Vec<Vec<Cell>> {
                 "Lets Stor create a payment address for each order. It can't move funds. From the same place as URL.",
             ),
             (
+                "ADDRESS",
+                "product",
+                "Where buyers pay. product: every product has one address of its own, so many small payments are collected at once and cost one network fee. order: a new address for each order, which keeps buyers apart but costs a fee for each. A product may say otherwise in its Address.",
+            ),
+            (
                 "EVENTS",
                 "",
                 "Optional. An HTTPS address of your own that Stor tells when an order is paid, paid late, needs your review or got a payment to refund (signed JSON).",
@@ -546,8 +721,18 @@ pub const EVENTS_SECRET_NOTE: &str = "Signs the events (HMAC-SHA256). Stor fills
 /// The tabs a merchant may make by hand instead, as Stor would fill them: named by
 /// file, since an imported CSV becomes a tab of that name. Tokens has its header only.
 /// Stor lists the payment server's tokens in it. Payments' URL and KEY are left empty.
-pub const SAMPLE_TABLES: [&str; 8] = [
-    "Store", "Products", "Posts", "Payments", "Orders", "Access", "Tokens", "Codes",
+pub const SAMPLE_TABLES: [&str; 11] = [
+    "Store",
+    "Products",
+    "Posts",
+    "Payments",
+    "Orders",
+    "Access",
+    "Tokens",
+    "Codes",
+    "Hall",
+    "Website",
+    "Timetable",
 ];
 pub fn sample_table(name: &str) -> Option<Vec<Vec<Cell>>> {
     Some(match name {
@@ -559,7 +744,7 @@ pub fn sample_table(name: &str) -> Option<Vec<Vec<Cell>>> {
         "Access" => empty_template(&ACCESS),
         "Tokens" => empty_template(&TOKENS),
         "Codes" => empty_template(&CODES),
-        _ => return None,
+        name => SAMPLE_MAPS.iter().find(|m| m.title == name)?.cells(),
     })
 }
 /// Cells as the text a source reads back.
@@ -584,7 +769,10 @@ pub fn render(rows: &[Vec<Cell>]) -> Vec<Vec<String>> {
 /// Rows as CSV, which Google Sheets imports with formulas as formulas.
 pub fn csv(rows: &[Vec<Cell>]) -> anyhow::Result<String> {
     let mut out = csv::Writer::from_writer(Vec::new());
-    for row in render(rows) {
+    // A record has as many fields as the others: the rows of a map differ in length.
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    for mut row in render(rows) {
+        row.resize(width, String::new());
         out.write_record(&row)?;
     }
     Ok(String::from_utf8(out.into_inner()?)?)

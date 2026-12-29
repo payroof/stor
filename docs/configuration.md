@@ -28,6 +28,7 @@ every key and its default.
 | `seen_hold_hours` | How long after that deadline a payment made in time but not yet confirmed keeps the order's stock reserved, before the order is left to the merchant (1-720, default 24) |
 | `received_events_days` | How long a received webhook is remembered, to answer a repeat (30-365, default 30) |
 | `development` | Allows HTTP origins. Events may also go to HTTP, other ports and private addresses. **Never in production** |
+| `rates_url` | Where dollar rates are read: CoinGecko's `simple/price` by default, or one that answers the same way |
 | `relay` | Sends [events](events.md#delivery) through this relay, an HTTPS URL, so that sellers' endpoints do not see the server's address. Omitted: directly. It is a [Payroof relay](https://payroof.github.io/payroof/operations#hide-the-server-address); one can serve both programs |
 | `trusted_proxies` | CIDRs whose forwarding headers set the client IP |
 | `reserved_names`, `blocked_words` | Store names refused whole (brands, phishing bait) and words refused in any name (sexual content, abuse, hate, illegal trade, fraud). The example file lists the defaults. Stor's technical names (`www`, `api`, `mail`, `login`, ...) are always reserved |
