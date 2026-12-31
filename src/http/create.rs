@@ -44,7 +44,7 @@ pub async fn info(State(app): State<App>) -> Json<Value> {
 }
 
 /// One tab of a new store as a CSV file, for a merchant who makes the tabs by hand:
-/// `GET /v1/templates/Catalog.csv`.
+/// `GET /v1/templates/Products.csv`.
 pub async fn sample_table(
     State(app): State<App>,
     Path(file): Path<String>,

@@ -18,20 +18,12 @@ pub fn valid_slug(s: &str) -> bool {
         && s.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
 }
 pub fn url(app: &App, slug: &str) -> String {
-    let scheme = if app.config.development {
-        "http"
-    } else {
-        "https"
-    };
+    let scheme = app.scheme();
     format!("{scheme}://{slug}.{}", app.config.store_suffix)
 }
 /// The store's other addresses, under `store_suffix_aliases` (e.g. on this machine).
 pub fn alias_urls(app: &App, slug: &str) -> Vec<String> {
-    let scheme = if app.config.development {
-        "http"
-    } else {
-        "https"
-    };
+    let scheme = app.scheme();
     app.config
         .store_suffix_aliases
         .iter()
@@ -115,7 +107,11 @@ pub async fn create(
         Ok(_) => Ok(url(app, slug)),
         // Another request took the subdomain or the source meanwhile.
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
-            Err(Error::conflict("subdomain_taken"))
+            Err(Error::conflict(if e.message().contains("stores.slug") {
+                "subdomain_taken"
+            } else {
+                "source_in_use"
+            }))
         }
         Err(e) => Err(e.into()),
     }

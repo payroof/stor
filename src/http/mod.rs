@@ -12,7 +12,7 @@ use axum::{
     Json, Router,
     body::{Body, to_bytes},
     extract::{ConnectInfo, FromRequest, Path, Query, Request, State},
-    http::{HeaderValue, Method, StatusCode},
+    http::{HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post, put},
@@ -48,7 +48,7 @@ struct Purpose {
 async fn challenge(
     State(app): State<App>,
     Query(q): Query<Purpose>,
-    h: axum::http::HeaderMap,
+    h: HeaderMap,
 ) -> error::Result<Json<altcha::Challenge>> {
     let purpose = if q.purpose == "store" {
         crate::stores::management_host(&app, &h)?;
@@ -64,7 +64,7 @@ async fn challenge(
 /// Any page of a store: one document, which shows the view its address names.
 async fn storefront_page(
     State(app): State<App>,
-    h: axum::http::HeaderMap,
+    h: HeaderMap,
 ) -> error::Result<Html<&'static str>> {
     crate::stores::from_host(&app, &h).await?;
     Ok(Html(include_str!("../../web/storefront/index.html")))
@@ -73,7 +73,7 @@ async fn storefront_page(
 async fn section_page(
     state: State<App>,
     Path(slug): Path<String>,
-    h: axum::http::HeaderMap,
+    h: HeaderMap,
 ) -> error::Result<Html<&'static str>> {
     if !crate::commerce::sections::valid_slug(&slug) {
         return Err(error::Error::not_found());
@@ -85,7 +85,7 @@ async fn section_page(
 async fn item_page(
     state: State<App>,
     Path((section, slug)): Path<(String, String)>,
-    h: axum::http::HeaderMap,
+    h: HeaderMap,
 ) -> error::Result<Response> {
     use crate::commerce::pages;
     if !pages::valid(&section, &slug) {
@@ -100,7 +100,7 @@ async fn item_page(
         _ => Ok(storefront_page(state, h).await?.into_response()),
     }
 }
-async fn index(State(app): State<App>, h: axum::http::HeaderMap) -> error::Result<Html<String>> {
+async fn index(State(app): State<App>, h: HeaderMap) -> error::Result<Html<String>> {
     if crate::stores::management_host(&app, &h).is_ok() {
         Ok(Html(include_str!("../../web/create/index.html").to_owned()))
     } else {
@@ -114,18 +114,194 @@ async fn ready(State(app): State<App>) -> error::Result<Json<serde_json::Value>>
     let _: i64 = sqlx::query_scalar("SELECT 1").fetch_one(&app.db).await?;
     Ok(Json(json!({"ready":true})))
 }
+/// What a request is, as far as its limits and its origin go.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Traffic {
+    Webhook,
+    /// Access checks come from apps, servers and other sites' pages: no cookie, no Origin,
+    /// and nothing they could change. So do requests for posts that name a key (and the
+    /// preflights that ask whether they may). Without one, the feed is the storefront's.
+    Access,
+    Media,
+    /// The creation page's own requests.
+    Management,
+    Proof,
+    Checkout,
+    Storefront,
+}
+impl Traffic {
+    fn of(req: &Request) -> Self {
+        let path = req.uri().path();
+        let names_key =
+            req.headers().contains_key("authorization") || req.method() == Method::OPTIONS;
+        match path {
+            "/v1/access" => Self::Access,
+            "/v1/stores" | "/v1/info" => Self::Management,
+            "/v1/checkout" => Self::Checkout,
+            "/v1/altcha" => Self::Proof,
+            _ if path.starts_with("/v1/webhooks/") => Self::Webhook,
+            _ if path.starts_with("/media/") => Self::Media,
+            _ if names_key && (path == "/v1/posts" || path.starts_with("/v1/posts/")) => {
+                Self::Access
+            }
+            _ => Self::Storefront,
+        }
+    }
+    /// The bucket its requests are counted in.
+    fn bucket(self) -> &'static str {
+        match self {
+            Self::Webhook => "webhook",
+            Self::Access => "access",
+            Self::Media => "media",
+            Self::Management => "management",
+            Self::Proof => "proof",
+            Self::Checkout => "checkout",
+            Self::Storefront => "storefront",
+        }
+    }
+    /// How many a client may make in a minute.
+    fn limit(self, path: &str, limits: &crate::config::Limits) -> i64 {
+        match self {
+            Self::Webhook => limits.webhook_per_minute,
+            Self::Proof => limits.proof_per_minute,
+            Self::Media => limits.media_per_minute,
+            Self::Checkout => limits.create_per_minute,
+            Self::Management if path == "/v1/stores" => limits.create_per_minute,
+            Self::Management | Self::Access | Self::Storefront => limits.ordinary_per_minute,
+        }
+    }
+}
+/// A request that changes something comes from the page of its own host: browsers say so in
+/// Origin. Store creation is also called by programs, which send neither Origin nor cookies.
+fn same_origin(app: &App, headers: &HeaderMap, traffic: Traffic) -> error::Result<()> {
+    let header = |name| {
+        headers
+            .get(name)
+            .and_then(|v: &HeaderValue| v.to_str().ok())
+    };
+    match header("origin") {
+        Some(origin) => {
+            let own = format!("{}://{}", app.scheme(), header("host").unwrap_or(""));
+            if origin != own {
+                return Err(error::Error(StatusCode::FORBIDDEN, "origin_mismatch"));
+            }
+        }
+        None if traffic != Traffic::Management || headers.contains_key("cookie") => {
+            return Err(error::Error(StatusCode::FORBIDDEN, "origin_required"));
+        }
+        None => {}
+    }
+    Ok(())
+}
+/// Makes a visitor who isn't known yet a customer of the store: the request goes on with the
+/// new cookie as if it had come with it. Returns the cookie to set.
+async fn welcome(
+    app: &App,
+    store: &crate::stores::StoreId,
+    headers: &mut HeaderMap,
+) -> error::Result<Option<String>> {
+    if crate::auth::customer(app, store, headers).await.is_ok() {
+        return Ok(None);
+    }
+    let id = crate::crypto::id("cus_")?;
+    // Counted and added in one statement, so that visitors at once don't pass the quota.
+    let added = sqlx::query(
+        "INSERT INTO customers(store_id,id_hash,created_at)
+         SELECT ?1,?2,?3 WHERE (SELECT COUNT(*) FROM customers WHERE store_id=?1)<?4",
+    )
+    .bind(&store.0)
+    .bind(crate::crypto::hash(&id))
+    .bind(crate::time::now())
+    .bind(app.config.limits.customers_per_store)
+    .execute(&app.db)
+    .await?;
+    if added.rows_affected() == 0 {
+        return Err(error::Error::conflict("customer_quota"));
+    }
+    let name = crate::auth::customer_cookie(app);
+    let cookie = format!("{name}={id}");
+    let others = headers
+        .get("cookie")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .filter(|s| s.trim().split_once('=').is_some_and(|(k, _)| k != name));
+    let combined = others
+        .chain([cookie.as_str()])
+        .collect::<Vec<_>>()
+        .join(";");
+    headers.insert(
+        "cookie",
+        combined
+            .parse()
+            .map_err(|_| error::Error::bad("invalid_cookie"))?,
+    );
+    let secure = if app.config.development {
+        ""
+    } else {
+        "; Secure"
+    };
+    Ok(Some(format!(
+        "{cookie}; HttpOnly; SameSite=Lax; Path=/; Max-Age={COOKIE_SECONDS}{secure}"
+    )))
+}
+/// Every problem is told the same way: a code, a message and the ID the log has it under.
+async fn told(response: Response, request_id: &str) -> Response {
+    let status = response.status();
+    if !status.is_client_error() && !status.is_server_error() {
+        return response;
+    }
+    let bytes = to_bytes(response.into_body(), 32768)
+        .await
+        .unwrap_or_default();
+    let mut v: serde_json::Value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| json!({"error":"invalid_request","message":"request rejected"}));
+    v["request_id"] = json!(request_id);
+    let code = v["error"]
+        .as_str()
+        .filter(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        .unwrap_or("internal");
+    if status.is_server_error() {
+        tracing::error!(%request_id,status=status.as_u16(),code,"HTTP request rejected");
+    } else {
+        tracing::warn!(%request_id,status=status.as_u16(),code,"HTTP request rejected");
+    }
+    let mut response = (status, Json(v)).into_response();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        response
+            .headers_mut()
+            .insert("retry-after", HeaderValue::from_static("5"));
+    }
+    response
+}
+/// Every response gets these, unless it set its own: a media file is sent to be cached for
+/// as long as its link lasts, under a policy that lets it do nothing.
+const HEADERS: [(&str, &str); 4] = [
+    ("cache-control", "no-store"),
+    ("x-content-type-options", "nosniff"),
+    ("referrer-policy", "no-referrer"),
+    (
+        "content-security-policy",
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' https:; media-src 'self' https:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    ),
+];
+/// Anyone may read an answer to a key, with credentials never involved (the key is a header).
+const OPEN_HEADERS: [(&str, &str); 5] = [
+    ("access-control-allow-origin", "*"),
+    ("access-control-allow-methods", "GET"),
+    ("access-control-allow-headers", "authorization"),
+    ("access-control-expose-headers", "x-request-id"),
+    ("access-control-max-age", "86400"),
+];
+/// Stands before every route: limits, origin and customer on the way in, the shape of
+/// problems and the headers on the way out.
 async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response {
     let request_id = crate::crypto::id("req_").unwrap_or_else(|_| "req_unavailable".into());
-    let path = req.uri().path().to_string();
-    let method = req.method().clone();
-    // Access checks come from apps, servers and other sites' pages: no cookie, no Origin,
-    // and nothing they could change. So do requests for posts that name a key (and the
-    // preflights that ask whether they may). Without one, the feed is the storefront's.
-    let is_access = path == "/v1/access"
-        || (path == "/v1/posts" || path.starts_with("/v1/posts/"))
-            && (req.headers().contains_key("authorization") || method == Method::OPTIONS);
+    let traffic = Traffic::of(&req);
     let mut new_cookie = None;
-    let mut response = async {
+    let response = async {
+        let path = req.uri().path().to_string();
+        let limits = &app.config.limits;
         let peer = req
             .extensions()
             .get::<ConnectInfo<std::net::SocketAddr>>()
@@ -138,131 +314,38 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
                 .to_string()
             })
             .unwrap_or_else(|| "unknown_peer".into());
-        let is_hook = path.starts_with("/v1/webhooks/");
-        let is_management = path == "/v1/stores" || path == "/v1/info";
-        if is_hook || is_management {
+        if matches!(traffic, Traffic::Webhook | Traffic::Management) {
             crate::stores::management_host(&app, req.headers())?;
         }
-        let is_media = path.starts_with("/media/");
-        let limit = if is_hook {
-            app.config.limits.webhook_per_minute
-        } else if path.ends_with("altcha") {
-            app.config.limits.proof_per_minute
-        } else if is_media {
-            app.config.limits.media_per_minute
-        } else if path == "/v1/stores" || path == "/v1/checkout" {
-            app.config.limits.create_per_minute
-        } else {
-            app.config.limits.ordinary_per_minute
-        };
         if !assets::is_asset(&path) {
-            crate::limits::allow(
-                &app,
-                &peer,
-                if is_hook {
-                    "webhook"
-                } else if is_access {
-                    "access"
-                } else if is_media {
-                    "media"
-                } else if is_management {
-                    "management"
-                } else if path.ends_with("altcha") {
-                    "proof"
-                } else if path == "/v1/checkout" {
-                    "checkout"
-                } else {
-                    "storefront"
-                },
-                60,
-                limit,
-            )
-            .await?;
+            let limit = traffic.limit(&path, limits);
+            crate::limits::allow(&app, &peer, traffic.bucket(), 60, limit).await?;
         }
-        if method != Method::GET && method != Method::HEAD && !is_hook && !is_access {
-            // Cookies require same-origin requests. CLI bearer clients may omit Origin.
-            // Browsers send Origin. The Wallet, an API client, sends none and no cookies.
-            if let Some(origin) = req.headers().get("origin").and_then(|v| v.to_str().ok()) {
-                let host = req
-                    .headers()
-                    .get("host")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("");
-                let scheme = if app.config.development {
-                    "http"
-                } else {
-                    "https"
-                };
-                if origin != format!("{scheme}://{host}") {
-                    return Err(error::Error(StatusCode::FORBIDDEN, "origin_mismatch"));
-                }
-            } else if !is_management || req.headers().contains_key("cookie") {
-                return Err(error::Error(StatusCode::FORBIDDEN, "origin_required"));
-            }
+        let reads = req.method() == Method::GET || req.method() == Method::HEAD;
+        if !reads && !matches!(traffic, Traffic::Webhook | Traffic::Access) {
+            same_origin(&app, req.headers(), traffic)?;
         }
-        if (path == "/" || path.starts_with("/v1/") && !is_management && !is_hook && !is_access)
-            && let Ok(store) = crate::stores::from_host(&app, req.headers()).await
-        {
-            let name = crate::auth::customer_cookie(&app);
-            if crate::auth::customer(&app, &store, req.headers())
-                .await
-                .is_err()
-            {
-                let count: i64 =
-                    sqlx::query_scalar("SELECT COUNT(*) FROM customers WHERE store_id=?")
-                        .bind(&store.0)
-                        .fetch_one(&app.db)
-                        .await?;
-                if count >= app.config.limits.customers_per_store {
-                    return Err(error::Error::conflict("customer_quota"));
-                }
-                let id = crate::crypto::id("cus_")?;
-                sqlx::query("INSERT INTO customers(store_id,id_hash,created_at) VALUES(?,?,?)")
-                    .bind(&store.0)
-                    .bind(crate::crypto::hash(&id))
-                    .bind(crate::time::now())
-                    .execute(&app.db)
-                    .await?;
-                let cookie = format!("{name}={id}");
-                let existing = req
-                    .headers()
-                    .get("cookie")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("");
-                let existing = existing
-                    .split(';')
-                    .filter(|s| s.trim().split_once('=').is_some_and(|(k, _)| k != name))
-                    .collect::<Vec<_>>()
-                    .join(";");
-                let combined = format!("{existing}; {cookie}");
-                req.headers_mut().insert(
-                    "cookie",
-                    combined
-                        .parse()
-                        .map_err(|_| error::Error::bad("invalid_cookie"))?,
+        let visits = path == "/"
+            || path.starts_with("/v1/")
+                && !matches!(
+                    traffic,
+                    Traffic::Webhook | Traffic::Access | Traffic::Management
                 );
-                new_cookie = Some(format!(
-                    "{cookie}; HttpOnly; SameSite=Lax; Path=/; Max-Age={COOKIE_SECONDS}{}",
-                    if app.config.development {
-                        ""
-                    } else {
-                        "; Secure"
-                    }
-                ));
-            }
+        if visits && let Ok(store) = crate::stores::from_host(&app, req.headers()).await {
+            new_cookie = welcome(&app, &store, req.headers_mut()).await?;
         }
-        req.extensions_mut().insert(Client(peer.clone()));
-        let max = if is_hook {
-            app.config.limits.webhook_body
+        req.extensions_mut().insert(Client(peer));
+        let max = if traffic == Traffic::Webhook {
+            limits.webhook_body
         } else {
-            app.config.limits.json_body
+            limits.json_body
         };
         let (parts, body) = req.into_parts();
         // The deadline covers reading the request, and the handler's work until it has the
         // response's headers. A response body (a video, streamed from Drive) is not under
         // it: it is sent as it arrives, for as long as the viewer keeps reading.
         tokio::time::timeout(
-            std::time::Duration::from_secs(app.config.limits.request_timeout_seconds),
+            std::time::Duration::from_secs(limits.request_timeout_seconds),
             async {
                 let bytes = to_bytes(body, max)
                     .await
@@ -278,69 +361,21 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
     }
     .await
     .unwrap_or_else(IntoResponse::into_response);
-    if response.status().is_client_error() || response.status().is_server_error() {
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), 32768)
-            .await
-            .unwrap_or_default();
-        let mut v: serde_json::Value = serde_json::from_slice(&bytes)
-            .unwrap_or_else(|_| json!({"error":"invalid_request","message":"request rejected"}));
-        v["request_id"] = json!(request_id);
-        let code = v["error"]
-            .as_str()
-            .filter(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
-            .unwrap_or("internal");
-        if status.is_server_error() {
-            tracing::error!(request_id=%request_id,status=status.as_u16(),code,"HTTP request rejected");
-        } else {
-            tracing::warn!(request_id=%request_id,status=status.as_u16(),code,"HTTP request rejected");
-        }
-        response = (status, Json(v)).into_response();
+    let mut response = told(response, &request_id).await;
+    let headers = response.headers_mut();
+    headers.insert("x-request-id", request_id.parse().expect("safe header"));
+    for (name, value) in HEADERS {
+        headers
+            .entry(name)
+            .or_insert(HeaderValue::from_static(value));
     }
-    response.headers_mut().insert(
-        axum::http::HeaderName::from_static("x-request-id"),
-        request_id.parse().expect("safe header"),
-    );
-    // Every response gets these, unless it set its own: a media file is sent to be
-    // cached for as long as its link lasts, under a policy that lets it do nothing.
-    for (k, v) in [
-        ("cache-control", "no-store"),
-        ("x-content-type-options", "nosniff"),
-        ("referrer-policy", "no-referrer"),
-        (
-            "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' https:; media-src 'self' https:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
-        ),
-    ] {
-        response
-            .headers_mut()
-            .entry(axum::http::HeaderName::from_static(k))
-            .or_insert(HeaderValue::from_static(v));
-    }
-    if is_access {
-        // Anyone may read an answer, with credentials never involved (the key is a header).
-        for (k, v) in [
-            ("access-control-allow-origin", "*"),
-            ("access-control-allow-methods", "GET"),
-            ("access-control-allow-headers", "authorization"),
-            ("access-control-expose-headers", "x-request-id"),
-            ("access-control-max-age", "86400"),
-        ] {
-            response.headers_mut().insert(
-                axum::http::HeaderName::from_static(k),
-                HeaderValue::from_static(v),
-            );
+    if traffic == Traffic::Access {
+        for (name, value) in OPEN_HEADERS {
+            headers.insert(name, HeaderValue::from_static(value));
         }
     }
     if let Some(cookie) = new_cookie {
-        response
-            .headers_mut()
-            .append("set-cookie", cookie.parse().expect("generated cookie"));
-    }
-    if response.status() == StatusCode::TOO_MANY_REQUESTS {
-        response
-            .headers_mut()
-            .insert("retry-after", HeaderValue::from_static("5"));
+        headers.append("set-cookie", cookie.parse().expect("generated cookie"));
     }
     response
 }

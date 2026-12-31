@@ -381,7 +381,7 @@ async fn serve(app: &App, target: &Target) -> anyhow::Result<()> {
                 break;
             }
             Err(error) => {
-                tracing::error!(worker = "events", event = %due.id, %error, "event unreadable, marked failed")
+                tracing::error!(worker = "events", event = %due.id, %error, "event not made")
             }
         }
     }
@@ -408,7 +408,7 @@ async fn fail(app: &App, seq: i64) -> sqlx::Result<()> {
 /// Seconds to wait after the `attempts`th failure: 20 seconds doubling to four hours, with
 /// up to a quarter more so stores that failed together don't come back together.
 fn backoff(attempts: i64) -> anyhow::Result<i64> {
-    let base = (10i64 << attempts.clamp(1, 10)).min(14_400);
+    let base = (10i64 << attempts.clamp(1, 11)).min(14_400);
     let jitter = i64::from(u16::from_be_bytes(crypto::random::<2>()?)) % (base / 4 + 1);
     Ok(base + jitter)
 }
@@ -437,9 +437,24 @@ async fn send(
     Ok(Some(request.send().await?.status().as_u16()))
 }
 
+/// Whether an error is the database's trouble of the moment (busy, out of connections), which
+/// says nothing about what was read.
+fn passing(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<sqlx::Error>(),
+        Some(
+            sqlx::Error::Database(_)
+                | sqlx::Error::Io(_)
+                | sqlx::Error::PoolTimedOut
+                | sqlx::Error::PoolClosed
+                | sqlx::Error::WorkerCrashed
+        )
+    )
+}
+
 /// One attempt. `None` when the endpoint took the event, else how long to leave the store
-/// alone. An error means the event itself can't be read, which is not an outage: it is
-/// marked failed at once.
+/// alone. An error means the event can't be made: marked failed at once when it is the event
+/// itself that can't be read, else tried again.
 async fn deliver(app: &App, target: &Target, due: &Due) -> anyhow::Result<Option<i64>> {
     let made = async {
         let secret = crypto::open(&app.master, aad(&target.store).as_bytes(), &target.secret)?;
@@ -461,7 +476,9 @@ async fn deliver(app: &App, target: &Target, due: &Due) -> anyhow::Result<Option
     let (secret, body) = match made {
         Ok(made) => made,
         Err(error) => {
-            fail(app, due.seq).await?;
+            if !passing(&error) {
+                fail(app, due.seq).await?;
+            }
             return Err(error);
         }
     };
@@ -494,4 +511,27 @@ async fn deliver(app: &App, target: &Target, due: &Due) -> anyhow::Result<Option
         .await?;
     tracing::warn!(worker = "events", event = %due.id, attempts, "event not delivered, will retry");
     Ok(Some(backoff(attempts)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retries_double_up_to_four_hours() {
+        for (attempts, base) in [(1, 20), (2, 40), (10, 10_240), (11, 14_400), (500, 14_400)] {
+            let wait = backoff(attempts).unwrap();
+            assert!(
+                (base..=base + base / 4).contains(&wait),
+                "{attempts}: {wait}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_databases_own_trouble_passes() {
+        assert!(passing(&sqlx::Error::PoolTimedOut.into()));
+        assert!(!passing(&sqlx::Error::RowNotFound.into()));
+        assert!(!passing(&anyhow::anyhow!("not a sealed secret")));
+    }
 }

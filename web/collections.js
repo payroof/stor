@@ -1,7 +1,9 @@
 // Posts laid out as something else than a feed: files to take, things to play, pictures on
 // a wall, lessons in order. Each says what is free, and what opens the rest.
 import { icon, node, safeURL } from "./ui.js";
-import { contentsLabel, fileName, fileNode, formatOf, offerButtons, picture, previewOf } from "./posts.js";
+import { contentsLabel, offers, veiled } from "./paywall.js";
+import { framed, picture } from "./picture.js";
+import { coverOf, fileName, formatOf, playable, previewOf, samplePlayer } from "./posts.js";
 
 const reads = (post) => {
   const link = node("a", post.title || "Untitled");
@@ -9,24 +11,12 @@ const reads = (post) => {
   link.dataset.nav = "";
   return link;
 };
-function frameOf(media, symbol, className) {
-  const frame = node("span", null, className);
-  frame.append(media ? picture(media) : icon(symbol));
-  return frame;
-}
-const coverOf = (post) =>
-  previewOf(post).find((media) => media.type === "image") ||
-  (post.media || []).find((media) => media?.type === "image" && safeURL(media.url));
-function locked(post, unlock) {
-  const offers = node("div", null, "lock-offers");
-  offers.append(...offerButtons(post, unlock, "Buy"));
-  return offers;
-}
+const coverFrame = (post, className, symbol) =>
+  post.locked ? veiled(coverOf(post), className, symbol) : framed(coverOf(post), className, { symbol });
 
 /** A file or a link to take, in a row: what it is, and the button that gives it. */
 export function libraryRow(post, { unlock }) {
   const row = node("article", null, `library-row${post.locked ? " locked" : ""}`);
-  const cover = coverOf(post);
   const body = node("div", null, "library-body");
   const title = node("h2", null, "library-title");
   title.append(reads(post));
@@ -35,7 +25,7 @@ export function libraryRow(post, { unlock }) {
   const side = node("div", null, "library-side");
   if (post.locked) {
     body.append(node("p", contentsLabel(post), "library-meta"));
-    side.append(locked(post, unlock));
+    side.append(offers(post, unlock));
   } else {
     const files = (post.media || []).filter((media) => media && safeURL(media.url));
     for (const media of files.slice(0, 4)) side.append(takeLink(media));
@@ -46,7 +36,7 @@ export function libraryRow(post, { unlock }) {
       side.append(more);
     }
   }
-  row.append(frameOf(cover, "file", "library-cover"), body, side);
+  row.append(coverFrame(post, "library-cover", "file"), body, side);
   return row;
 }
 /** The button that saves a file, or opens a page elsewhere. */
@@ -69,35 +59,25 @@ export function takeLink(media) {
 /** Something to play. Whoever may open it plays it here; everyone else hears or sees the
  *  sample, when it has one. */
 export function mediaCard(post, { unlock }) {
-  const playable = (media) => media && ["audio", "video"].includes(media.type) && safeURL(media.url);
   const sample = previewOf(post).find(playable);
   const media = post.locked ? sample : (post.media || []).find(playable) || sample;
   const video = (media?.type || (post.contains?.video ? "video" : "audio")) === "video";
-  const cover = coverOf(post);
   const card = node("article", null, `media-card ${video ? "video" : "audio"}${post.locked ? " locked" : ""}`);
-  const stage = node("div", null, "media-stage");
-  if (video && media) {
-    const player = fileNode(media);
-    if (cover) player.poster = safeURL(cover.url);
-    player.setAttribute("preload", cover ? "none" : "metadata");
-    stage.append(player);
-  } else stage.append(frameOf(cover, video ? "play" : "music", "media-cover"));
   const body = node("div", null, "media-body");
   const title = node("h2", null, "media-title");
   title.append(reads(post));
   body.append(title);
   if (post.teaser) body.append(node("p", post.teaser, "tagline"));
-  if (post.locked && media) body.append(node("p", video ? "Trailer" : "Sample", "media-sample"));
-  if (!video && media) {
-    const player = node("audio");
-    player.setAttribute("controls", "");
-    player.setAttribute("preload", "none");
-    player.setAttribute("aria-label", post.title || "Audio");
-    player.src = safeURL(media.url);
-    body.append(player);
-  }
-  if (post.locked) body.append(locked(post, unlock));
-  card.append(stage, body);
+  // With a cover there is something to see before a file is asked for its length.
+  const play = () => samplePlayer(media, post, { preload: coverOf(post) ? "none" : "metadata" });
+  if (video && media) card.append(play());
+  else if (media) {
+    // What can be heard is not locked: its cover is seen.
+    card.append(framed(coverOf(post), "media-cover", { symbol: "music" }));
+    body.append(play());
+  } else card.append(coverFrame(post, "media-cover", video ? "play" : "music"));
+  if (post.locked) body.append(offers(post, unlock));
+  card.append(body);
   return card;
 }
 
@@ -109,8 +89,8 @@ export function postTile(post) {
   const cover = coverOf(post);
   const text = node("span", null, "wall-text");
   text.append(node("strong", post.title || "Untitled"));
-  if (post.locked) text.append(icon("lock"));
-  tile.append(cover ? picture(cover) : frameOf(null, "image", "wall-empty"), text);
+  // A wall takes the shape of each picture; a locked one is veiled in a frame.
+  tile.append(cover && !post.locked ? picture(cover) : coverFrame(post, "wall-frame", "image"), text);
   return tile;
 }
 
@@ -154,7 +134,7 @@ export function outlineNode(posts) {
       const mark = node("span", null, "lesson-mark");
       mark.append(icon(post.locked ? "lock" : post.free ? "arrow" : "check"));
       mark.append(node("span", post.locked ? "Locked" : post.free ? "Free" : "Open"));
-      link.append(node("span", String(number), "lesson-number"), frameOf(coverOf(post), "course", "lesson-cover"), text, mark);
+      link.append(node("span", String(number), "lesson-number"), coverFrame(post, "lesson-cover", "course"), text, mark);
       row.append(link);
       list.append(row);
     }

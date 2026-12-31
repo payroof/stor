@@ -6,6 +6,7 @@ use axum::http::{HeaderMap, Uri, header};
 use std::sync::LazyLock;
 
 const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
 
 struct Asset {
     path: &'static str,
@@ -46,30 +47,49 @@ macro_rules! web {
         include_bytes!(concat!("../../web/", $file)).as_slice()
     };
 }
+/// A file of `web/`, served at the root under its own name.
+macro_rules! asset {
+    ($kind:expr, $directory:literal, $name:literal) => {
+        Asset::new(
+            concat!("/", $name),
+            $kind,
+            include_bytes!(concat!("../../web/", $directory, $name)).as_slice(),
+        )
+    };
+}
 /// The files every host serves.
 static SHARED: LazyLock<Vec<Asset>> = LazyLock::new(|| {
     vec![
-        Asset::new("/style.css", "text/css; charset=utf-8", web!("style.css")),
-        Asset::new(
-            "/layouts.css",
-            "text/css; charset=utf-8",
-            web!("layouts.css"),
-        ),
-        Asset::new("/theme.js", JS, web!("theme.js")),
-        Asset::new("/ui.js", JS, web!("ui.js")),
-        Asset::new("/markdown.js", JS, web!("markdown.js")),
-        Asset::new("/posts.js", JS, web!("posts.js")),
-        Asset::new("/collections.js", JS, web!("collections.js")),
-        Asset::new("/sections.js", JS, web!("sections.js")),
-        Asset::new("/booking.js", JS, web!("booking.js")),
-        Asset::new("/products.js", JS, web!("products.js")),
-        Asset::new("/layouts.js", JS, web!("layouts.js")),
-        Asset::new("/map.js", JS, web!("map.js")),
-        Asset::new("/skeleton.js", JS, web!("skeleton.js")),
-        Asset::new("/proof.js", JS, web!("proof.js")),
-        Asset::new("/qr.js", JS, web!("qr.js")),
-        Asset::new("/favicon.svg", "image/svg+xml", web!("favicon.svg")),
-        Asset::new("/favicon.ico", "image/x-icon", web!("favicon.ico")),
+        asset!(CSS, "", "style.css"),
+        asset!(JS, "", "theme.js"),
+        asset!(JS, "", "ui.js"),
+        asset!(JS, "", "proof.js"),
+        asset!("image/svg+xml", "", "favicon.svg"),
+        asset!("image/x-icon", "", "favicon.ico"),
+        asset!(CSS, "", "storefront.css"),
+        asset!(CSS, "", "layouts.css"),
+        asset!(CSS, "", "product.css"),
+        asset!(CSS, "", "media.css"),
+        asset!(JS, "", "booking.js"),
+        asset!(JS, "", "collections.js"),
+        asset!(JS, "", "layouts.js"),
+        asset!(JS, "", "map.js"),
+        asset!(JS, "", "markdown.js"),
+        asset!(JS, "", "paywall.js"),
+        asset!(JS, "", "picture.js"),
+        asset!(JS, "", "player.js"),
+        asset!(JS, "", "posts.js"),
+        asset!(JS, "", "products.js"),
+        asset!(JS, "", "qr.js"),
+        asset!(JS, "", "sections.js"),
+        asset!(JS, "", "skeleton.js"),
+        asset!(JS, "storefront/", "access.js"),
+        asset!(JS, "storefront/", "bag.js"),
+        asset!(JS, "storefront/", "feed.js"),
+        asset!(JS, "storefront/", "orders.js"),
+        asset!(JS, "storefront/", "pay-with.js"),
+        asset!(JS, "storefront/", "product-page.js"),
+        asset!(JS, "storefront/", "state.js"),
     ]
 });
 static CREATION: LazyLock<Asset> =

@@ -15,7 +15,7 @@ const rows = reactive<Row[]>([
 
 /** Stor's own checks of a price and a stock, with its messages. */
 function read(row: Row, i: number): Product | string {
-  const at = `Error: Catalog row ${i + 2}: `
+  const at = `Error: Products row ${i + 2}: `
   const title = row.title.trim()
   const price = row.price.trim().match(/^(\d+(?:\.\d+)?) ([A-Z]{2,10})$/)
   if (!price) return `${at}write a price as amount and unit, like 25 USD`

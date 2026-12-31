@@ -9,7 +9,7 @@ Customers pay the merchant's own address directly. Stor never holds a blockchain
 only a Payroof key that creates payment addresses.
 
 ```text
-POST /v1/stores {subdomain, source} --> sheet prepared (Store, Products, Posts, Orders, Access, Stats, Payments, Tokens; Codes is optional and never added)
+POST /v1/stores {subdomain, source} --> sheet prepared (Store, Sections, Products, sample maps, Posts, Orders, Access, Stats, Payments, Tokens; Codes is optional and never added)
                                                         |
 Google Sheet --> validated products --> cart --> reserved order --> Payroof payment address
                                                         |

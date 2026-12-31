@@ -340,7 +340,7 @@ pub static POSTS: Role = Role {
             By::You,
             Input::Long,
             180,
-            "Shown to everyone, whether the post is locked or not: a cover image, and if you like an audio sample or a trailer. Up to 3 links or Google Drive files.",
+            "Shown to everyone, whether the post is locked or not: a cover image, and if you like an audio sample or a trailer. A locked post shows the cover blurred. Up to 3 links or Google Drive files.",
         ),
         column(
             "Body",

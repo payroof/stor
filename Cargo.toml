@@ -7,9 +7,9 @@ documentation = "https://github.com/payroof/stor/tree/main/docs"
 keywords = ["crypto", "ecommerce", "storefront", "payments", "google-sheets"]
 categories = ["web-programming::http-server", "command-line-utilities"]
 readme = "README.md"
-# The published crate holds only what it builds from, plus docs (no apps, CI, tests or Docker).
+# The published crate holds only what it builds from, plus README and changelog (no docs site, CI, tests or Docker).
 include = ["/src/**", "/migrations/**", "/web/**", "/config/stor.example.toml", "/README.md", "/CHANGELOG.md", "/LICENSE-*", "!**/.DS_Store"]
-version = "0.12.0"
+version = "0.13.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"

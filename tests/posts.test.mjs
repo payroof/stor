@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { linkify } from "../web/ui.js";
 import { linkTarget, markdown } from "../web/markdown.js";
-import { contentsLabel, layoutOf, lockLabel, mediaNodes, postNode } from "../web/posts.js";
+import { contentsLabel, lockLabel } from "../web/paywall.js";
+import { fitOf } from "../web/picture.js";
+import { clockLabel, nextRate, stepTo } from "../web/player.js";
+import { layoutOf, mediaNodes, postNode } from "../web/posts.js";
 import {
   actionLabel,
   countable,
@@ -19,7 +22,15 @@ class Element {
     this.attributes = new Map();
     this.listeners = new Map();
     this.dataset = {};
-    this.classList = { add: (name) => (this.className = `${this.className} ${name}`.trim()) };
+    this.classList = {
+      add: (name) => (this.className = `${this.className} ${name}`.trim()),
+      remove: () => {},
+      toggle: () => {},
+    };
+    this.style = { setProperty: () => {} };
+    this.currentTime = 0;
+    this.playbackRate = 1;
+    this.paused = true;
     this.textContent = "";
     this.className = "";
   }
@@ -40,6 +51,9 @@ class Element {
   }
   append(...values) {
     this.children.push(...values);
+  }
+  replaceChildren(...values) {
+    this.children = values;
   }
   replaceWith(value) {
     this.replacement = value;
@@ -215,8 +229,9 @@ test("a post is its text with the files it places, then the files it doesn't", (
     for (const tag of ["video", "audio"]) {
       const player = all.filter((value) => value.tag === tag);
       assert.equal(player.length, 1);
-      assert.equal(player[0].getAttribute("preload"), "metadata");
-      assert.equal(player[0].getAttribute("controls"), "");
+      assert.equal(player[0].preload, "metadata");
+      // The controls are the store's own.
+      assert.equal(player[0].getAttribute("controls"), null);
     }
     const cards = all.filter((value) => value.tag === "a" && value.className === "file-card");
     assert.deepEqual(
@@ -247,7 +262,7 @@ test("images in a row are one gallery, laid out as the post says", () =>
     const mixed = [list[0], { type: "audio", url: "https://x.example/a.mp3" }, list[1], list[2]];
     assert.deepEqual(
       mediaNodes(mixed, "stack").map((value) => value.className),
-      ["images single", "file-card audio", "images stack"],
+      ["images single", "player audio", "images stack"],
     );
   }));
 
@@ -273,16 +288,64 @@ test("a locked post says what is inside and what opens it", () =>
     const buttons = elements(card).filter((value) => value.tag === "button");
     assert.deepEqual(
       buttons.map((value) => value.children.slice(1).map((part) => part.textContent)),
-      [["Buy this post", "$3"], ["Club", "$10 / month"]],
+      [["Unlock", "$3"], ["Club", "$10 / month"]],
     );
     buttons[1].listeners.get("click")();
     assert.deepEqual(picked, ["club"]);
-    assert.ok(elements(card).some((value) => value.textContent === "3 images · 1 video · 4 min read"));
-    assert.equal(lockLabel(post), "For subscribers");
+    // The way for this one post comes first, however the offers are listed.
+    const turned = postNode({ ...post, unlock: [...unlock].reverse() });
+    assert.equal(elements(turned).find((value) => value.className === "button").children[1].textContent, "Unlock");
+    assert.equal(contentsLabel(post), "3 images · 1 video · 4 min read");
+    assert.equal(lockLabel(post), "Paid post");
+    assert.equal(lockLabel({ unlock: [unlock[1]] }), "For members");
     assert.equal(lockLabel({ unlock: [unlock[0]] }), "Paid post");
-    assert.equal(contentsLabel({ contains: { audio: 1 }, words: 1 }), "1 audio · 1 word");
+    assert.equal(contentsLabel({ contains: { audio: 1 }, words: 1 }), "1 recording · 1 word");
     assert.equal(contentsLabel({}), "");
   }));
+
+test("a locked post plays its sample and shows its cover only blurred", () =>
+  withDOM(() => {
+    const card = postNode({
+      id: "song",
+      title: "Song",
+      published_at: "2026-03-01T09:30:00Z",
+      free: false,
+      locked: true,
+      contains: { audio: 1 },
+      preview: [image("cover.jpg"), { type: "audio", url: "https://shop.example/media/s", name: "Part" }],
+      unlock: [{ sku: "song", kind: "post", title: "Song", price: "$2", access: "lifetime" }],
+    });
+    const all = elements(card);
+    assert.equal(all.filter((value) => value.tag === "audio").length, 1);
+    assert.ok(all.some((value) => value.className === "player-tag" && value.textContent === "Sample"));
+    const covers = all.filter((value) => value.tag === "img");
+    assert.equal(covers.length, 1);
+    const behind = all.find((value) => value.className === "paywall-behind");
+    assert.ok(elements(behind).includes(covers[0]));
+    assert.equal(behind.getAttribute("aria-hidden"), "true");
+  }));
+
+test("a picture of another shape is shown whole, one of the same fills its frame", () => {
+  const frame = { width: 400, height: 300 };
+  assert.equal(fitOf({ width: 1600, height: 1200 }, frame), "fits");
+  assert.equal(fitOf({ width: 1610, height: 1200 }, frame), "fits");
+  assert.equal(fitOf({ width: 1200, height: 1600 }, frame), "whole");
+  assert.equal(fitOf({ width: 1920, height: 1080 }, frame), "whole");
+  // A frame that isn't drawn has no shape to match.
+  assert.equal(fitOf({ width: 4, height: 3 }, { width: 0, height: 0 }), "whole");
+});
+
+test("a player tells time and steps within the recording", () => {
+  assert.equal(clockLabel(0), "0:00");
+  assert.equal(clockLabel(187.9), "3:07");
+  assert.equal(clockLabel(3727), "1:02:07");
+  assert.equal(clockLabel(NaN), "–:––");
+  assert.equal(clockLabel(Infinity), "–:––");
+  assert.equal(stepTo(2, -5, 60), 0);
+  assert.equal(stepTo(58, 5, 60), 60);
+  assert.equal(stepTo(0, 5, NaN), 0);
+  assert.deepEqual([1, 1.25, 1.5, 2].map(nextRate), [1.25, 1.5, 2, 1]);
+});
 
 test("a product is spoken of as what it is", () => {
   assert.deepEqual(stockLabel({ kind: "goods", available: null }), ["In stock", "in"]);

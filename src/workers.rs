@@ -1,5 +1,6 @@
-//! The background workers `main` starts: payment windows and retention (`start`), source
-//! syncs and outboxes (`start_sync`) and events (`start_events`). Each is a loop of bounded ticks that logs a failure and goes on.
+//! The background workers `main` starts: payment windows, orders still without an address and
+//! retention (`start`), source syncs and outboxes (`start_sync`) and events
+//! (`start_events`). Each is a loop of bounded ticks that logs a failure and goes on.
 use crate::{App, commerce::order::MapError, stores::StoreId};
 use sqlx::Row;
 
@@ -27,12 +28,8 @@ async fn commerce_tick(app: &App, last_retention: &mut i64) -> anyhow::Result<()
             }
         }
         .await;
-        if result.is_err() {
-            tracing::warn!(
-                worker = "commerce",
-                operation = "map",
-                "order mapping pending"
-            );
+        if let Err(error) = result {
+            tracing::warn!(worker = "commerce", operation = "map", %error, "order mapping pending");
         }
     }
     let now = crate::time::now();
@@ -75,8 +72,8 @@ async fn sync_tick(app: &App) -> anyhow::Result<()> {
             .await?;
         let app = app.clone();
         tasks.spawn(async move {
-            if crate::source::sync(&app, &StoreId(id)).await.is_err() {
-                tracing::warn!(worker = "sync", "source unavailable, last catalog kept");
+            if let Err(error) = crate::source::sync(&app, &StoreId(id)).await {
+                tracing::warn!(worker = "sync", %error, "source unavailable, last catalog kept");
             }
         });
         while tasks.len() >= 8 {

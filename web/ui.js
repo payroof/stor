@@ -30,9 +30,6 @@ const symbols = {
   refresh:
     "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5",
   copy: "M9 9h12v12H9ZM5 15H3V3h12v2",
-  eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
-  "eye-off":
-    "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0M3 3l18 18",
   trash: "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7",
   check: "m5 12 4 4L19 6",
   info: "M12 11v6M12 7h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0",
@@ -41,10 +38,7 @@ const symbols = {
   sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1",
   moon: "M20 14A9 9 0 0 1 10 4a9 9 0 1 0 10 10",
   store: "M3 9 4.5 4h15L21 9M3 9v11h18V9M3 9h18M9 20v-6h6v6",
-  upload: "M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4",
   download: "M12 4v12m-5-5 5 5 5-5M4 16v4h16v-4",
-  palette:
-    "M12 3a9 9 0 0 0 0 18c1 0 1.5-.8 1.5-1.5 0-1.1-1-1.5-1-2.5s.9-2 2-2H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8ZM7.5 11h.01M10 7h.01M15 7h.01",
   lock: "M6 11h12v10H6ZM8 11V7a4 4 0 0 1 8 0v4",
   chevron: "m9 6 6 6-6 6",
   alert:
@@ -53,8 +47,6 @@ const symbols = {
   wallet: "M3 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 0V6a2 2 0 0 1 2-2h11M16 13h.01",
   search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Zm5-2 5 5",
   tray: "M3 13h5l1 3h6l1-3h5M5 5h14l2 8v6H3v-6Z",
-  undo: "M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3",
-  edit: "M4 20h4L19 9l-4-4L4 16v4Zm9-13 4 4",
   grid: "M4 4h6v6H4ZM14 4h6v6h-6ZM4 14h6v6H4ZM14 14h6v6h-6Z",
   calendar: "M4 6h16v15H4ZM4 11h16M8 3v5M16 3v5",
   ticket: "M3 7h18v4a2 2 0 0 0 0 4v4H3v-4a2 2 0 0 0 0-4V7Zm11 0v3m0 3v3m0 3v1",
@@ -71,6 +63,12 @@ const symbols = {
   book: "M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3V4Zm0 13a3 3 0 0 1 3-3h11M9 8h6",
   course: "m2 9 10-5 10 5-10 5L2 9Zm4 2v5c3 3 9 3 12 0v-5M22 9v6",
   play: "M4 5h16v14H4ZM10 9l5 3-5 3Z",
+  start: "M8 5v14l11-7Z",
+  pause: "M8 5v14M16 5v14",
+  volume: "M4 9v6h4l5 4V5L8 9H4Zm12.5-.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12",
+  muted: "M4 9v6h4l5 4V5L8 9H4Zm13 1 4 4m0-4-4 4",
+  expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+  collapse: "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
   target: "M21 12a9 9 0 1 1-9-9M17 12a5 5 0 1 1-5-5M12 12l7-7m0-3v3h3",
   map: "M4 4h4v4H4ZM10 4h4v4h-4ZM16 4h4v4h-4ZM4 10h4v4H4ZM10 10h4v4h-4ZM16 10h4v4h-4ZM8 18h8",
 };
@@ -128,23 +126,9 @@ export function emptyState(symbol, title, button = null) {
   return value;
 }
 
-export function help(text, title = "More information") {
-  const wrapper = node("span", null, "help-control");
-  const button = node("button", null, "icon-button help-trigger");
-  button.type = "button";
-  button.append(icon("info"));
-  button.setAttribute("aria-label", title);
-  button.setAttribute("aria-expanded", "false");
-  const content = node("span", text, "help-content");
-  content.hidden = true;
-  content.setAttribute("role", "tooltip");
-  content.id = `help-${++helpID}`;
-  button.setAttribute("aria-controls", content.id);
-  bindHelp(wrapper, button, content);
-  wrapper.append(button, content);
-  return wrapper;
-}
-function bindHelp(wrapper, button, content) {
+// A (i) beside a heading: its details open over the page and close with Escape or a click
+// elsewhere.
+export function bindHelp(wrapper, button, content) {
   content.setAttribute("popover", "manual");
   button.setAttribute("aria-describedby", content.id);
   const show = (visible) => {
@@ -152,7 +136,7 @@ function bindHelp(wrapper, button, content) {
     content.hidden = !visible;
     button.setAttribute("aria-expanded", String(visible));
     if (visible && button.getBoundingClientRect) {
-      content.showPopover?.();
+      if (!content.matches(":popover-open")) content.showPopover?.();
       const anchor = button.getBoundingClientRect(),
         bounds = content.getBoundingClientRect();
       content.style.left = `${Math.max(8, Math.min(anchor.right - bounds.width, window.innerWidth - bounds.width - 8))}px`;
@@ -179,45 +163,8 @@ function bindHelp(wrapper, button, content) {
     }
   });
 }
-let helpID = 0;
-
-// Only explicitly marked explanatory copy is collapsed. Errors, amounts,
-// permissions, credentials and payment warnings always remain visible.
+// Draws the icons, the theme's toggle and what every dialog does.
 export function initializeUI() {
-  document.querySelectorAll("[data-help]").forEach((value) => {
-    const control = help(
-      value.textContent,
-      value.dataset.help || "More information",
-    );
-    const previous = value.previousElementSibling;
-    if (previous && /^(H[1-6]|DIV)$/.test(previous.tagName)) {
-      previous.append(control);
-      value.remove();
-    } else if (
-      previous &&
-      previous.tagName === "LABEL" &&
-      previous.firstElementChild?.tagName === "SPAN"
-    ) {
-      // Help for a labelled input belongs beside the label text, where the
-      // icon is vertically centered with the label, not the taller input. The
-      // label is tied to its own field so the help button, now its first
-      // labelable child, doesn't take the field's hover and clicks.
-      const field = previous.querySelector("input, select, textarea");
-      if (field?.id) previous.htmlFor = field.id;
-      previous.firstElementChild.append(control);
-      value.remove();
-    } else if (previous && /^(LABEL|BUTTON|SUMMARY)$/.test(previous.tagName)) {
-      const row = node("div", null, "row help-associated");
-      previous.before(row);
-      row.append(previous, control);
-      value.remove();
-    } else {
-      control.prepend(
-        node("span", value.dataset.help || "Details", "caption muted"),
-      );
-      value.replaceWith(control);
-    }
-  });
   document.querySelectorAll("[data-icon]").forEach((value) => {
     const title = value.getAttribute("aria-label") || value.textContent.trim();
     value.setAttribute("aria-label", title);
@@ -230,10 +177,6 @@ export function initializeUI() {
       value.prepend(icon(value.dataset.icon));
     }
   });
-  // Rows that open something end in a chevron, as in the apps' lists.
-  document
-    .querySelectorAll("button.row-button")
-    .forEach((row) => row.append(icon("chevron")));
   document.querySelectorAll("[data-overlay]").forEach((button) => {
     bindHelp(button.parentElement, button, el(button.dataset.overlay));
   });
@@ -250,7 +193,6 @@ export function initializeUI() {
       }
     });
   });
-  document.querySelectorAll(".roof-panel").forEach(roof);
   keyboardAwareDialogs();
   document.querySelectorAll("dialog").forEach((dialog) => {
     dialog.addEventListener("close", () => {
@@ -354,53 +296,6 @@ function initializeTheme() {
   });
   apply();
   if (!lock) document.querySelector("[data-theme-slot]")?.prepend(theme);
-}
-// The Payroof roofline (PitchedPanelShape in the apps): a shallow gable with rounded
-// eaves and ridge, drawn to the panel's size so the outline stays crisp at any width.
-export function roofPath(width, height, pitch = 16, radius = 18) {
-  const w = width - 1,
-    h = height - 1,
-    eave = Math.min(pitch, h / 3),
-    c = Math.max(0, Math.min(radius, w / 4, (h - eave) / 2)),
-    half = w / 2,
-    slope = Math.hypot(half, eave) || 1,
-    // A point `d` along the left roof slope from its eave or ridge end.
-    up = (d) => [(d * half) / slope, eave - (d * eave) / slope],
-    ridge = half ? (2 * c * eave) / half : 0,
-    [ex, ey] = up(c),
-    [rx, ry] = up(slope - ridge),
-    n = (value) => Math.round(value * 100) / 100,
-    k = 0.5523,
-    // From the current point `a`, round the vertex `v` to end at `b`.
-    corner = (a, v, b) =>
-      `C${n(a[0] + (v[0] - a[0]) * k)},${n(a[1] + (v[1] - a[1]) * k)} ${n(b[0] + (v[0] - b[0]) * k)},${n(b[1] + (v[1] - b[1]) * k)} ${n(b[0])},${n(b[1])}`,
-    segments = [
-      [[0, eave + c], [0, eave], [ex, ey]],
-      [[rx, ry], [half, 0], [w - rx, ry]],
-      [[w - ex, ey], [w, eave], [w, eave + c]],
-      [[w, h - c], [w, h], [w - c, h]],
-      [[c, h], [0, h], [0, h - c]],
-    ];
-  return `M${segments
-    .map(([a, v, b]) => `${n(a[0])},${n(a[1])} ${corner(a, v, b)}`)
-    .join(" L")} Z`;
-}
-// Draws the roofline behind a .roof-panel and redraws it when the panel resizes.
-function roof(panel) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("aria-hidden", "true");
-  svg.classList.add("roof-shape");
-  const path = document.createElementNS(svg.namespaceURI, "path");
-  svg.append(path);
-  panel.prepend(svg);
-  const draw = () => {
-    const { width, height } = panel.getBoundingClientRect();
-    if (!width || !height) return;
-    svg.setAttribute("viewBox", `-0.5 -0.5 ${width} ${height}`);
-    path.setAttribute("d", roofPath(width, height));
-  };
-  if (globalThis.ResizeObserver) new ResizeObserver(draw).observe(panel);
-  draw();
 }
 export function formatAtomic(amount, decimals) {
   if (
@@ -916,7 +811,8 @@ export async function request(
     cache: "no-store",
     signal: signal || AbortSignal.timeout(45000),
   });
-  const value = response.status === 204 ? {} : await response.json();
+  // A proxy in front answers in its own words: then the status says enough.
+  const value = response.status === 204 ? {} : await response.json().catch(() => ({}));
   if (!response.ok) {
     const known = {
       incompatible_payment_options: "Asset not accepted for these items",
@@ -946,30 +842,11 @@ export async function request(
   }
   return value;
 }
-// One toast per surface: at the bottom of the page, centred on its main column, or
+// One toast per surface: at the bottom of the page, or
 // at the top of an open dialog (whose actions sit at its bottom). Results fade on
 // their own (problems stay longer). A pointer resting on the toast holds it, and
 // clicking it closes it. Nothing reserves layout space.
 let toastTimer;
-// A page toast is centred on #workspace (beside the sidebar, where there is one)
-// and sits above a bottom tab bar while one shows.
-function placeToasts(region) {
-  const area = document.getElementById("workspace")?.getBoundingClientRect();
-  const bar = [...document.querySelectorAll(".nav")]
-    .filter((nav) => !nav.hidden && getComputedStyle(nav).position === "fixed")
-    .map((nav) => nav.getBoundingClientRect())
-    .find((rect) => rect.top < innerHeight && rect.bottom >= innerHeight - 1);
-  region.style.setProperty("--toast-center", area ? `${area.left + area.width / 2}px` : "50%");
-  region.style.setProperty("--toast-lift", bar ? `${innerHeight - bar.top}px` : "0px");
-}
-let followingResize = false;
-function followResize() {
-  if (followingResize) return;
-  followingResize = true;
-  addEventListener("resize", () =>
-    document.querySelectorAll(".toast-region.page").forEach(placeToasts),
-  );
-}
 export function notice(message, error = false) {
   clearTimeout(toastTimer);
   document.querySelectorAll(".toast").forEach((value) => value.remove());
@@ -979,16 +856,11 @@ export function notice(message, error = false) {
     child.classList?.contains("toast-region"),
   );
   if (!region) {
-    region = node("div", null, host === document.body ? "toast-region page" : "toast-region");
-    region.setAttribute("aria-live", "polite");
+    region = node("div", null, host === document.body ? "toast-region page-toasts" : "toast-region");
     host.append(region);
   }
-  if (host === document.body) {
-    placeToasts(region);
-    followResize();
-  }
+  region.setAttribute("aria-live", error ? "assertive" : "polite");
   const value = node("div", null, `toast ${error ? "error" : "success"}`);
-  value.setAttribute("role", error ? "alert" : "status");
   const dismiss = node("button", null, "icon-button");
   dismiss.type = "button";
   setIconLabel(dismiss, "Dismiss", "close");
@@ -1059,10 +931,9 @@ export function openDialog(id) {
   showDialog(el(id));
   keyboardAwareDialogs.update?.();
 }
-// Optional: `symbol` (heading tile), `confirm`/`cancel` labels, `confirmIcon`, and a short
-// highlighted `note`. Actions stack full-width on phones (primary on top), side by side
-// from tablets up.
-export function confirmAction(title, detail, destructive = false, options = {}) {
+// Asks before something is done, with `confirm` as the label that does it. The actions stack
+// full-width on phones (the primary on top), side by side from tablets up.
+export function confirmAction(title, detail, destructive = false, { confirm = "" } = {}) {
   const dialog = node("dialog");
   dialog.className = "confirmation";
   dialog.setAttribute("aria-labelledby", "confirmation-title");
@@ -1070,12 +941,6 @@ export function confirmAction(title, detail, destructive = false, options = {}) 
   const heading = node("div", null, "dialog-heading");
   const label = node("h2", title);
   label.id = "confirmation-title";
-  if (options.symbol) {
-    const tile = node("span", null, destructive ? "tile danger" : "tile");
-    tile.setAttribute("aria-hidden", "true");
-    tile.append(icon(options.symbol));
-    heading.append(tile);
-  }
   heading.append(label);
   const content = [heading];
   if (detail) {
@@ -1084,18 +949,12 @@ export function confirmAction(title, detail, destructive = false, options = {}) 
     dialog.setAttribute("aria-describedby", text.id);
     content.push(text);
   }
-  if (options.note) {
-    const note = node("p", null, destructive ? "note error" : "note");
-    note.append(icon(destructive ? "alert" : "info"), node("span", options.note));
-    content.push(note);
-  }
-  const cancel = action(options.cancel || "Cancel", () => dialog.close("cancel"));
+  const cancel = action("Cancel", () => dialog.close("cancel"));
   const approve = action(
-    options.confirm || (destructive ? "Confirm change" : "Continue"),
+    confirm || (destructive ? "Confirm change" : "Continue"),
     () => dialog.close("confirm"),
     destructive ? "button danger" : "button",
   );
-  if (options.confirmIcon) approve.prepend(icon(options.confirmIcon));
   const actions = node("div", null, "dialog-actions");
   actions.append(cancel, approve);
   body.append(...content, actions);
@@ -1131,11 +990,12 @@ export async function copy(value, button) {
     field.remove();
     if (!copied) throw new Error("Clipboard unavailable");
   }
-  if (button) {
-    const previous = button.querySelector("svg");
+  const symbol = button?.querySelector("svg:not(.copied)");
+  if (symbol) {
     const check = icon("check");
-    previous?.replaceWith(check);
-    setTimeout(() => check.replaceWith(previous), 1200);
+    check.classList.add("copied");
+    symbol.replaceWith(check);
+    setTimeout(() => check.replaceWith(symbol), 1200);
   }
 }
 export function drawQR(canvas, matrix) {

@@ -14,31 +14,16 @@ import {
   stockLabel,
   tagline,
 } from "./products.js";
-import { accessLimit, icon, node, paymentGroups, paymentOffers, safeURL, tokenTone, whenLabel } from "./ui.js";
+import { framed, isImage, picture } from "./picture.js";
+import { accessLimit, icon, node, paymentGroups, paymentOffers, tokenTone, whenLabel } from "./ui.js";
 
 // What a product shows of its media: the images.
-export const pictures = (product) => (product?.images || []).filter((media) => media.type === "image");
+export const pictures = (product) => (product?.images || []).filter(isImage);
 export const soldOut = (product) =>
   product.choice && product.open_choices > 0
     ? product.on_sale === false
     : !accessLimit(product).buyable || product.on_sale === false;
 
-// Merchant photos load from their host without a referrer. While one is on its way its
-// place is a skeleton; a missing or broken one becomes the box icon.
-export function photo(media, alt = "") {
-  const src = media?.type === "image" ? safeURL(media.url) : null;
-  if (!src) return icon("box");
-  const image = node("img");
-  image.alt = alt;
-  image.loading = "lazy";
-  image.decoding = "async";
-  image.referrerPolicy = "no-referrer";
-  image.className = "coming";
-  image.addEventListener("load", () => image.classList.remove("coming"));
-  image.addEventListener("error", () => image.replaceWith(icon("box")));
-  image.src = src;
-  return image;
-}
 /** The price as the merchant wrote it ($25), or the first token's when there is none. */
 export function costOf(product, assets) {
   const [lead] = paymentOffers(product.payment_options, assets);
@@ -76,8 +61,8 @@ export function factLine(product, most = 3) {
   line.append(...values);
   return line;
 }
-const opensLabel = ({ opens }) => (opens ? `Opens ${opens} ${opens === 1 ? "post" : "posts"}` : "");
-export { opensLabel };
+/** "Opens 4 posts". */
+export const opensLabel = ({ opens }) => (opens ? `Opens ${opens} ${opens === 1 ? "post" : "posts"}` : "");
 
 // A whole card or row leads to the product's page.
 function card(product, className) {
@@ -88,12 +73,8 @@ function card(product, className) {
   if (soldOut(product)) value.classList.add("sold-out");
   return value;
 }
-function cover(product, className = "product-media") {
-  const media = node("span", null, className);
-  const [first] = pictures(product);
-  media.append(first ? photo(first) : icon(kindOf(product).icon));
-  return media;
-}
+const cover = (product, className = "product-media") =>
+  framed(pictures(product)[0], className, { symbol: kindOf(product).icon });
 function stockLine(product, className = "") {
   const [stock, tone] = stockLabel(product);
   return stock ? node("span", stock, `stock ${tone} ${className}`.trim()) : null;
@@ -121,6 +102,7 @@ function goods(product, assets) {
   const groups = paymentGroups(product.payment_options, assets);
   if (groups.length) {
     const tokens = node("span", null, "product-tokens");
+    tokens.setAttribute("role", "group");
     tokens.setAttribute("aria-label", `Pay with ${groups.map((group) => group.symbol).join(", ")}`);
     for (const group of groups.slice(0, 3)) {
       const chip = node("span", group.symbol, "token-chip");
@@ -309,7 +291,9 @@ function tile(product, assets) {
   const value = card(product, "wall-tile");
   const text = node("span", null, "wall-text");
   text.append(node("strong", product.title), priceLine(product, assets, "wall-price"));
-  value.append(cover(product, "wall-media"), text);
+  // A wall takes the shape of each picture.
+  const [first] = pictures(product);
+  value.append(first ? picture(first, { alt: "" }) : cover(product, "wall-frame"), text);
   return value;
 }
 

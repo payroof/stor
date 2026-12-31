@@ -33,7 +33,7 @@ isolation.
 | Cookie | `GET /v1/orders` | The customer's orders, newest first, at most 50. See [Orders](#orders) |
 | Cookie | `GET /v1/orders/{id}` | One of them, with its confirmed delivery |
 | Access key | `GET /v1/access[?sku=]` | `Authorization: Bearer <key>` → what the key holds. No cookie, open CORS. See [Access](access.md) |
-| Access key, or cookie | `GET /v1/posts[?limit=&cursor=&unlocked=]` · `GET /v1/posts/{id}` | The feed, or one post, as this reader sees it. With `Authorization: Bearer <key>`: no cookie, open CORS, read-only. Without: the customer cookie. See [Posts](#posts) |
+| Access key, or cookie | `GET /v1/posts[?limit=&cursor=&unlocked=&section=&outline=]` · `GET /v1/posts/{id}` | The feed, or one post, as this reader sees it. With `Authorization: Bearer <key>`: no cookie, open CORS, read-only. Without: the customer cookie. See [Posts](#posts) |
 | Link | `GET /media/{token}` | A Drive file, streamed. The link is the credential. See [Media](#media) |
 | HMAC | `POST /v1/webhooks/{hook}` | Raw signed payment event |
 
@@ -63,8 +63,8 @@ into the sheet's Payments tab and keeps nothing else from the request. On the we
 the merchant fills in Payments later.
 
 Preparing the sheet adds what it lacks, by content, whatever the tabs are named (an
-empty tab, such as a new sheet's `Sheet1`, is reused): **Store**, **Products** with a sample of
-each type, **Posts** with a few samples, **Orders** with a **Stats** tab charting it, **Access**,
+empty tab, such as a new sheet's `Sheet1`, is reused): **Store**, **Sections**, **Products** with a sample of
+each type, the sample maps **Hall**, **Website** and **Workspace**, **Posts** with a few samples, **Orders** with a **Stats** tab charting it, **Access**,
 **Payments** and **Tokens** (the payment server's tokens with USD rates).
 Tabs already there and filled in are kept. See [Google Sheets](google-sheets.md).
 
@@ -77,14 +77,14 @@ Tabs already there and filled in are kept. See [Google Sheets](google-sheets.md)
 | `409 subdomain_taken` · `409 source_in_use` | Address taken (ever) · sheet already has a store |
 | `422 source_unreachable` | Sheet missing or not shared with `share_with` |
 | `422 source_read_only` | Shared without edit access |
-| `422 source_invalid` | Two tabs look like the same role, or more than 30 tabs |
+| `422 source_invalid` | Two tabs look like the same role, or more than 60 tabs |
 | `502 source_unavailable` | Google failed. Try again |
 | `503 source_unavailable` | Stor has no Google credentials configured |
 | `429 rate_limited` | Per-minute and per-day creation limits per client |
 
 ## Stores after creation
 
-Every `sync_seconds` Stor reads the sheet: Store, Payments, Tokens, Products, Posts, Access and,
+Every `sync_seconds` Stor reads the sheet: Store, Sections, Payments, Tokens, Products and their maps, Posts, Access and,
 when the sheet has it, Codes (the pool of per-unit deliveries; Stor never adds it). A changed URL or KEY registers Stor's
 webhook with the payment server, which proves the key works. Prices resolve
 against the payment server's tokens. Each tab is published in one transaction, and one with a
@@ -118,7 +118,7 @@ Public catalog `assets` contains only symbol/decimal/identity display metadata.
 Orders use their own connection's `asset_display`, not a newer provider's metadata.
 Unknown decimals are explicitly shown as atomic units, never guessed.
 
-## Store theme and CSS · v1
+## Store theme and CSS
 
 The first word of `Style` on the sheet's Store tab is the theme (any case):
 
@@ -136,7 +136,7 @@ and `/theme.js` then sets `data-theme` (`light` or `dark`). To style one theme, 
 a rule with `:root[data-theme="dark"] .store { … }`.
 
 The rest of `Style` is served as `/store.css` **after** the
-standard stylesheet, only on that store's public host. CSS is not HTML. CSP blocks
+standard stylesheets, only on that store's public host. CSS is not HTML. CSP blocks
 external scripts, fonts and imports. Merchant CSS never reaches Stor's own page or
 the Wallet.
 
@@ -153,8 +153,8 @@ the Wallet.
 
 Stable classes: `.store`, `.store-header`, `.store-brand`, `.store-hero` (title intro),
 `.section-switch`, `.section-tile`, `.section-title`, `.product-grid`, `.product-card`, `.showcase`, `.book`, `.row-card`,
-`.board`, `.support`, `.campaign`, `.wall-tile`, `.library-row`, `.media-card`, `.lesson`, `.times`, `.option`, `.map-grid`, `.map-place`, `.product-title`, `.product-description`,
-`.product-price`, `.product-action`, `.plan`, `.post`, `.post-title`, `.lock`, `.cart`, `.cart-item`, `.cart-summary`,
+`.board`, `.support`, `.campaign`, `.wall-tile`, `.library-row`, `.media-card`, `.lesson`, `.player`, `.paywall`, `.unlock`, `.times`, `.option`, `.map-grid`, `.map-place`, `.product-title`, `.product-description`,
+`.product-price`, `.product-buybox`, `.product-action`, `.plan`, `.post`, `.post-title`, `.cart`, `.cart-item`, `.cart-summary`,
 `.checkout`, `.payment`, `.delivery`. Other DOM details are internal.
 
 ```css
@@ -172,11 +172,13 @@ Written in the cell as `dark` followed by the CSS, the first rule fixes the dark
 
 Health endpoints accept no body: `/healthz` returns `{"alive":true}`.
 `/readyz` returns `{"ready":true}`, or an error when the database can't answer. Static browser resources are `/`,
-`/app.js`, `/proof.js`, `/ui.js`, `/markdown.js`, `/posts.js`, `/collections.js`, `/sections.js`, `/booking.js`, `/products.js`, `/layouts.js`, `/map.js`, `/skeleton.js`, `/layouts.css`, `/qr.js`, `/theme.js`, `/style.css` and `/favicon.svg`. `/store.css` and `/store-theme.js` are a store's own style and theme. They contain no credentials.
+the scripts and stylesheets it names, `/favicon.svg` and `/favicon.ico`. `/store.css` and `/store-theme.js` are a store's own style and theme. They contain no credentials.
 ALTCHA returns the challenge object. Solve it and submit
 `{"challenge":{…},"solution":{…}}` with the purpose-bound operation.
 
-On the tenant host, GET catalog establishes a host-only customer cookie:
+On a store's host, the first request to `/` or `/v1/…` without a customer cookie (other than an
+access check) sets one, host-only. `GET /v1/catalog` answers (`status` is `draft` until the
+store can take payments):
 
 ```json
 {
@@ -637,17 +639,17 @@ Use codes/status, not message wording. No error exposes credentials or SQL.
 
 | HTTP | Meaning |
 |---|---|
-| 400 | Invalid input or proof |
+| 400 | Invalid input: `invalid_json`, `invalid_quantity`, `invalid_items`, `invalid_limit`, `invalid_cursor`, `invalid_cookie`, `unsupported_asset`, … A proof that doesn't hold: `invalid_altcha`, `invalid_purpose` |
 | 401 | Invalid webhook signature, customer cookie, or missing access key |
-| 403 | Origin or permission violation |
-| 404 | Unknown tenant, order or media link |
+| 403 | A write from another site's page (`origin_mismatch`), or without an Origin (`origin_required`) |
+| 404 | Unknown store, product, post, order or media link |
 | 405 | Method mismatch |
-| 502 | Source or payment server failed (`source_unavailable`, `mapping_unavailable`, `media_unavailable`) |
-| 408 | Request timeout |
-| 409 | Taken subdomain or sheet, inventory or payment conflict, a product not on sale (`not_on_sale`), more lines than a bag holds (`cart_limit`) or a required question unanswered (`answers_required`) |
-| 422 | Sheet unreachable, read-only or ambiguous |
-| 413 | Body too large |
+| 408 | The request took too long (`request_timeout`) |
+| 409 | Taken subdomain or sheet. Of a bag or an order: too little stock (`inventory_unavailable`), not on sale (`not_on_sale`), more lines than a bag holds (`cart_limit`), nothing in it (`empty_cart`), a required question unanswered (`answers_required`), no payment server connected (`payment_unavailable`), another checkout under way (`checkout_in_progress`). A proof used twice (`altcha_replayed`), or as many customers as a store may have (`customer_quota`) |
+| 413 | Body too large (`body_too_large`) |
 | 416 | A media range outside the file (`range_not_satisfiable`) |
-| 429 | Rate limited |
+| 422 | Sheet unreachable, read-only or ambiguous |
+| 429 | Too many requests (`rate_limited`), with `Retry-After` |
 | 500 | Unexpected or corrupt persisted state |
-| 503 | Local database unavailable, no source configured, the payment server takes no new orders (`orders_unavailable`), or the order's payment address is still being created (`order_initializing`) |
+| 502 | Source or payment server failed (`source_unavailable`, `mapping_unavailable`, `media_unavailable`) |
+| 503 | Local database unavailable (`database_unavailable`), no source configured, the payment server takes no new orders (`orders_unavailable`), or the order's payment address is still being created (`order_initializing`) |

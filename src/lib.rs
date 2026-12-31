@@ -87,6 +87,14 @@ impl State {
             rates,
         })
     }
+    /// The scheme of every address of this server, its stores' included.
+    pub fn scheme(&self) -> &'static str {
+        if self.config.development {
+            "http"
+        } else {
+            "https"
+        }
+    }
     /// The source of this kind (see [`source::Source::kind`]), if Stor has one.
     pub fn source(&self, kind: &str) -> Option<&dyn source::Source> {
         self.sources

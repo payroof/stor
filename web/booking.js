@@ -81,7 +81,7 @@ export function timePicker(map, { picked, toggle, day = "", choose = () => {} })
         button.type = "button";
         button.disabled = !open;
         const until = hourLabel(minute + map.minutes);
-        button.setAttribute("aria-label", `${hourLabel(minute)} to ${until}${open ? "" : ", taken"}`);
+        button.setAttribute("aria-label", `${hourLabel(minute)} to ${until}${!open ? ", taken" : place.available > 1 ? `, ${place.available} left` : ""}`);
         if (open && place.available > 1) button.append(node("small", `${place.available} left`));
         button.addEventListener("click", () => toggle(place.sku));
         buttons.set(place.sku, button);

@@ -31,17 +31,6 @@ document
 document
   .querySelectorAll("[data-close]")
   .forEach((button) => button.addEventListener("click", () => el(button.dataset.close).close()));
-document.querySelectorAll("dialog").forEach((dialog) =>
-  dialog.addEventListener("click", (event) => {
-    if (event.target === dialog) dialog.close();
-  }),
-);
-const info = await request("/v1/info");
-breakable(el("account"), info.share_with || "Unavailable");
-el("suffix").textContent = `.${info.store_suffix}`;
-el("copy-account").addEventListener("click", (event) =>
-  copy(info.share_with, event.currentTarget),
-);
 // The formula bar shows the active row's hint, as a sheet shows the active cell.
 const hint = el("hint");
 const idle = hint.textContent;
@@ -106,8 +95,7 @@ el("create").addEventListener("submit", async (event) => {
 });
 
 // The result: the store's address to open or copy, its address on this machine when
-// the server has one, the sheet, and the steps left there (the Payments tab, then
-// Google's one-time Allow access for the Tokens tab's rate formulas).
+// the server has one, and the sheet, where the rest is done.
 function showCreated(created, source) {
   const host = (url) => url.replace(/^https?:\/\//, "");
   el("store").href = el("open-store").href = created.url;
@@ -134,3 +122,13 @@ el("again").addEventListener("click", () => {
   el("create").hidden = false;
   el("source").focus();
 });
+// What the server says of itself comes last: the form works while it is on its way.
+try {
+  const info = await request("/v1/info");
+  breakable(el("account"), info.share_with || "Unavailable");
+  el("suffix").textContent = `.${info.store_suffix}`;
+  el("copy-account").addEventListener("click", (event) => copy(info.share_with, event.currentTarget));
+} catch (error) {
+  breakable(el("account"), "Unavailable");
+  notice(error.message, true);
+}

@@ -26,8 +26,9 @@ an empty post `ID` and into a code's `Order`. Every column header has a note tha
 (Type, View, Icon, Layout) and checkboxes (Show, Revoked) are set up for you.
 
 **Mistakes stay where they are.** The `Status` of each product and post says what became of
-that row: `On sale`, `Sold out`, `Live`, `Scheduled for …`, `Draft`, or `Fix: …` with what to
-change. `STATUS` in the Store tab sums it up: `Live · 12 products · 40 posts`, or the first
+that row. A product's: `On sale`, `On sale from …`, `Sold out`, `All seats taken`, `No free codes:
+add some in Codes`, `Sale ended` or `Hidden`. A post's: `Live`, `Scheduled for …` or `Draft`. Either's:
+`Fix: …` with what to change. `STATUS` in the Store tab sums it up: `Live · 12 products · 40 posts`, or the first
 thing to fix (`Error: Products row 7: Stock must be a whole number, or empty when there is no
 limit (and 2 more)`). A tab with a mistake keeps its last good version online, and the
 other tabs go on publishing.
@@ -342,7 +343,7 @@ newest is first (in a course, the order of the rows). Each has its own page, `/<
 | **Access** | You | Who may read it, see below |
 | **Price** | You | Buys this one post for good |
 | **Teaser** | You | Shown to everyone above a locked post. At most 2,000 characters |
-| **Preview** | You | Up to 3 [files or links](#media-references) everyone sees, locked or not: a cover, and if you like a sample or a trailer |
+| **Preview** | You | Up to 3 [files or links](#media-references) for everyone, locked or not: a cover, and if you like a sample or a trailer that plays. On a locked post the cover stands blurred behind what opens it |
 | **Body** | You | [Markdown](#writing), up to 45,000 characters |
 | **Media** | You | Up to 30 [files or links](#media-references), each on its own line |
 | **Layout** | You | How several images are shown |
@@ -361,20 +362,21 @@ A post needs a Title, a Body or Media. At most 1000 rows.
 | `members` | `3 USD` | Subscribers, and whoever buys the post |
 
 Access also takes the ID of a paid order (`ord_…`), for a post meant for one buyer. A locked
-post shows its title, teaser, what is inside ("3 images · 4 min read") and a button for each
-thing that opens it. Its body and media are kept sealed and never sent to who can't read them.
+post shows its title, teaser and sample, then its cover blurred (without a cover, blurred lines) with
+what is inside ("3 images · 4 min read") and a button for each thing that opens it, its own price first. Its body and media are kept sealed and never sent to who can't read them.
 
 **Layout**, for several images in a row:
 
 | Value | |
 |---|---|
 | `auto` | Tiles |
-| `grid` | Equal tiles. The feed shows six and says how many more there are |
+| `grid` | Equal tiles, each image whole. The feed shows six and says how many more there are |
 | `slider` | One at a time, swiped |
 | `masonry` | Columns, each image whole |
 | `stack` | One under another |
 
-Any image opens full screen. Files other than images keep their place in the list: a player for
+Images are never cropped: where one has another shape than its place, the rest is filled with the
+same image, blurred. That goes for the lists and pages of products too. Any image opens full screen. Files other than images keep their place in the list: a player for
 video and audio, a card for a link or a file to open or download.
 
 ## Writing
@@ -539,7 +541,7 @@ it freely.
 
 Share the sheet with Stor's service account (`GET /v1/info` → `share_with`) as **Editor**. Share
 the Drive files and folders your media come from with the same account as **Viewer** (see
-[Media references](#media-references)). Stor reads the first 1001 rows and 40 columns of each tab
-(Access and Codes in pages, as far as they go), at most 30 tabs, every `sync_seconds`. A sheet
+[Media references](#media-references)). Stor reads the first 1001 rows and 104 columns of each tab
+(Access and Codes in pages, as far as they go), at most 60 tabs, every `sync_seconds`. A sheet
 Stor can't read (deleted, or no longer shared) for `deactivate_after_days` ends its store for
 good. Its address is never reused.

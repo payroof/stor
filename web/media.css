@@ -1,0 +1,634 @@
+/*
+ * What is looked at, listened to and watched: pictures in their frames, galleries, the
+ * player, and what stands in the place of a locked post.
+ */
+
+/* A picture in a frame: whole, over itself blurred where their shapes differ. */
+.frame {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: var(--sheet-head);
+  color: var(--store-muted);
+}
+.frame > img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.frame.fits > img {
+  object-fit: cover;
+}
+.frame > .frame-fill {
+  inset: -20%;
+  width: 140%;
+  height: 140%;
+  object-fit: cover;
+  filter: blur(18px);
+}
+.frame > .ui-icon {
+  width: min(36px, 50%);
+  height: min(36px, 50%);
+}
+
+/* Images: one alone, tiles, slides, columns or a stack. Each opens the viewer. */
+.images {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--store-radius);
+}
+.image-tile {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: var(--sheet-head);
+  color: var(--store-muted);
+  cursor: zoom-in;
+}
+.image-tile:focus-visible {
+  outline-offset: -3px;
+}
+.image-tile img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.image-tile > .ui-icon {
+  width: 36px;
+  height: 36px;
+  margin: 48px auto;
+}
+.images.single img {
+  max-height: 78vh;
+  object-fit: contain;
+}
+.images.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+}
+.images.grid > .image-tile {
+  aspect-ratio: 1;
+}
+.image-frame {
+  width: 100%;
+  height: 100%;
+}
+.images.grid[data-count="2"] > .image-tile {
+  aspect-ratio: 4 / 5;
+}
+.images.grid[data-count="3"] > .image-tile:first-child,
+.images.grid[data-count="5"] > .image-tile:first-child {
+  grid-column: 1 / -1;
+  aspect-ratio: 16 / 9;
+}
+.images.grid[data-count="6"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.full .images.grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(45%, 200px), 1fr));
+}
+.image-more {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 50%);
+  color: #fff;
+  font-size: 1.6rem;
+  font-weight: 600;
+}
+.images.masonry {
+  columns: 2;
+  column-gap: 6px;
+}
+@media (min-width: 640px) {
+  .images.masonry:not([data-count="2"], [data-count="4"]) {
+    columns: 3;
+  }
+}
+.images.masonry > .image-tile {
+  margin-bottom: 6px;
+  break-inside: avoid;
+  border-radius: var(--radius-sm);
+}
+.images.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.slides {
+  display: flex;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+.slides > .image-tile {
+  flex: 0 0 100%;
+  aspect-ratio: 4 / 3;
+  scroll-snap-align: center;
+  scroll-snap-stop: always;
+}
+.slides img {
+  height: 100%;
+  object-fit: contain;
+}
+.images > .icon-button {
+  position: absolute;
+  top: calc(50% - var(--control) / 2);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--store-surface) 88%, transparent);
+}
+.slide-back {
+  left: var(--space-2);
+}
+.slide-arrow {
+  right: var(--space-2);
+}
+.slide-count {
+  position: absolute;
+  right: var(--space-2);
+  bottom: var(--space-2);
+  padding: 2px 10px;
+  border-radius: 99px;
+  background: rgb(0 0 0 / 60%);
+  color: #fff;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+.file-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--store-border);
+  border-radius: var(--store-radius);
+  background: var(--sheet-head);
+  color: var(--store-text);
+  text-decoration: none;
+}
+.file-card .ui-icon {
+  color: var(--store-accent);
+}
+.file-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.file-text small {
+  overflow: hidden;
+  color: var(--store-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.store dialog.viewer {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: rgb(0 0 0 / 92%);
+}
+.viewer-stage {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  touch-action: pan-y pinch-zoom;
+}
+.viewer-stage img {
+  display: block;
+  max-width: 100vw;
+  max-height: 100dvh;
+  object-fit: contain;
+}
+.viewer-stage .ui-icon {
+  width: 48px;
+  height: 48px;
+  color: #fff;
+}
+.viewer-count {
+  position: absolute;
+  bottom: calc(var(--space-3) + env(safe-area-inset-bottom));
+  left: 50%;
+  translate: -50% 0;
+  color: #fff;
+  font-size: 0.88rem;
+  text-shadow: 0 0 4px #000;
+}
+.store .viewer > .icon-button {
+  position: absolute;
+  border-color: transparent;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 55%);
+  color: #fff;
+}
+.viewer > .viewer-close {
+  top: calc(var(--space-3) + env(safe-area-inset-top));
+  right: var(--space-3);
+}
+.viewer > .viewer-previous {
+  top: calc(50% - var(--control) / 2);
+  left: var(--space-3);
+}
+.viewer > .viewer-next {
+  top: calc(50% - var(--control) / 2);
+  right: var(--space-3);
+}
+
+/* The player. A recording is a card with a line of controls; a video has them over its
+   lower edge, and they leave while it plays. */
+.player {
+  --player-ink: var(--store-text);
+  --player-track: color-mix(in srgb, var(--player-ink) 18%, transparent);
+  --player-loaded: color-mix(in srgb, var(--player-ink) 34%, transparent);
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--store-radius);
+  color: var(--player-ink);
+}
+.player.audio {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--store-border);
+  background: var(--sheet-head);
+}
+.player.audio audio {
+  display: none;
+}
+.player.video {
+  --player-ink: #fff;
+  background: #000;
+}
+.player-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: 0.92rem;
+}
+.player.audio:has(.player-tag) .player-title {
+  padding-right: 72px;
+}
+.player-title > .ui-icon {
+  flex: none;
+  color: var(--store-accent);
+}
+.player-title strong {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.player-stage video {
+  display: block;
+  width: 100%;
+  max-height: 78vh;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+}
+.player-tag {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  padding: 1px 9px;
+  border-radius: 99px;
+  background: var(--store-accent);
+  color: var(--color-on-accent);
+  font-size: 0.74rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+.player-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.player.video .player-bar {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: var(--space-6) var(--space-3) var(--space-2);
+  background: linear-gradient(transparent, rgb(0 0 0 / 72%));
+  transition: opacity 0.2s;
+}
+.player.video:not(.started) .player-bar,
+.player.video.idle:not(:has(:focus-visible)) .player-bar {
+  opacity: 0;
+  pointer-events: none;
+}
+.player.idle.playing {
+  cursor: none;
+}
+.store .player .icon-button {
+  flex: none;
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  min-height: 36px;
+  border-color: transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--player-ink);
+}
+.store .player.audio .player-play {
+  background: var(--store-accent);
+  color: var(--color-on-accent);
+}
+.store .player .player-start {
+  position: absolute;
+  inset: 0;
+  width: 68px;
+  height: 68px;
+  margin: auto;
+  background: var(--store-accent);
+  color: var(--color-on-accent);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 35%);
+  transition: transform 0.15s;
+}
+.player.started .player-start {
+  display: none;
+}
+.player-start .ui-icon {
+  width: 30px;
+  height: 30px;
+}
+:is(.player-start, .player-play) .ui-icon {
+  fill: currentColor;
+}
+@media (hover: hover) {
+  .player-start:hover {
+    transform: scale(1.07);
+  }
+  .store .player.video .player-bar .icon-button:hover {
+    background: rgb(255 255 255 / 18%);
+  }
+}
+.player.buffering .player-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 38px;
+  height: 38px;
+  margin: auto;
+  border: 3px solid rgb(255 255 255 / 30%);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+.player-time {
+  flex: none;
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+.player-rate {
+  flex: none;
+  min-width: 40px;
+  min-height: 32px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.store .player input[type="range"] {
+  --at: 0%;
+  --loaded: 0%;
+  min-width: 0;
+  min-height: 0;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 99px;
+  background: transparent;
+  appearance: none;
+  cursor: pointer;
+}
+.store .player .player-line {
+  flex: 1 1 60px;
+  width: 60px;
+}
+.store .player .player-volume {
+  flex: 0 1 68px;
+  width: 68px;
+}
+.player input[type="range"]::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 99px;
+  background: linear-gradient(to right, var(--store-accent) var(--at), var(--player-loaded) var(--at) var(--loaded), var(--player-track) max(var(--at), var(--loaded)));
+}
+.player input[type="range"]::-moz-range-track {
+  height: 5px;
+  border-radius: 99px;
+  background: linear-gradient(to right, var(--store-accent) var(--at), var(--player-loaded) var(--at) var(--loaded), var(--player-track) max(var(--at), var(--loaded)));
+}
+.player input[type="range"]::-webkit-slider-thumb {
+  width: 13px;
+  height: 13px;
+  margin-top: -4px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--store-accent);
+  appearance: none;
+}
+.player input[type="range"]::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--store-accent);
+}
+.player :is(button, input):focus-visible {
+  outline: 2px solid var(--player-ink);
+  outline-offset: 1px;
+}
+.player:fullscreen {
+  display: grid;
+  place-items: center;
+  border-radius: 0;
+}
+.player:fullscreen .player-stage video {
+  width: 100vw;
+  height: 100vh;
+  max-height: none;
+}
+.player-problem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+.player.video.failed {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+}
+/* A finger has the device's own volume, and little width. */
+@media (hover: none), (max-width: 519px) {
+  .store .player .player-volume {
+    display: none;
+  }
+}
+/* In a narrow card what is played matters more than how loud. */
+.media-card .player-volume {
+  display: none;
+}
+
+/* A cover in a list that says it is locked. */
+.veiled > img {
+  filter: blur(7px);
+  scale: 1.12;
+}
+.veiled > .ui-icon {
+  display: none;
+}
+.veil-lock {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(44px, 60%);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 55%);
+  color: #fff;
+}
+.veil-lock .ui-icon {
+  width: 50%;
+  height: 50%;
+}
+
+/* A locked post: something blurred, and over it what is inside and what opens it. */
+.paywall {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  min-height: 340px;
+  padding: var(--space-5) var(--space-4);
+  border: 1px solid var(--store-border);
+  border-radius: var(--store-radius);
+  background: var(--store-surface);
+}
+.paywall-behind {
+  position: absolute;
+  inset: 0;
+}
+.paywall-cover {
+  width: 100%;
+  height: 100%;
+}
+.paywall-cover > img {
+  inset: -6%;
+  width: 112%;
+  height: 112%;
+  object-fit: cover;
+  filter: blur(14px);
+}
+.paywall-cover > .frame-fill {
+  display: none;
+}
+/* Lines of a text that isn't there: the server sends only what a reader may see. */
+.paywall-behind:has(> i) {
+  display: grid;
+  align-content: space-evenly;
+  padding: var(--space-4) var(--space-5);
+  filter: blur(5px);
+}
+.paywall-behind > i {
+  height: 12px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--store-text) 26%, transparent);
+}
+.paywall-behind > i:nth-child(3n) {
+  width: 62%;
+}
+.paywall-behind > i:nth-child(4n + 1) {
+  width: 88%;
+}
+.paywall-panel {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+  width: min(100%, 400px);
+  padding: var(--space-5);
+  border: 1px solid color-mix(in srgb, var(--store-border) 60%, transparent);
+  border-radius: calc(var(--store-radius) * 1.5);
+  background: color-mix(in srgb, var(--store-surface) 90%, transparent);
+  box-shadow: 0 12px 40px -8px rgb(0 0 0 / 30%);
+  text-align: center;
+  backdrop-filter: blur(16px);
+}
+.paywall-lock {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--store-accent) 14%, var(--store-surface));
+  color: var(--store-accent);
+}
+.paywall-title {
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+.paywall-parts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--store-muted);
+  font-size: 0.86rem;
+}
+.paywall-parts:empty {
+  display: none;
+}
+.paywall-parts li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.paywall-parts .ui-icon {
+  width: 15px;
+  height: 15px;
+}
+/* What opens a post: one button for each way, the first of them the way for this post. */
+.unlock {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+}
+.unlock > .button {
+  width: 100%;
+  gap: var(--space-2);
+}
+.unlock strong {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}

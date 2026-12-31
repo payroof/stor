@@ -5,17 +5,18 @@ import { accessLimit, formatDuration, isGift, isPeriodic, parsePeriod, saleLabel
 
 const count = (one, many) => (n) => `${n} ${n === 1 ? one : many}`;
 const kinds = {
-  goods: { name: "Goods", icon: "box", action: "Add to bag", choose: "Choose", open: "In stock", left: (n) => `${n} in stock`, few: (n) => `Only ${n} left`, gone: "Sold out" },
-  software: { name: "Software", icon: "app", action: "Buy", choose: "See the plans", open: "Instant delivery", left: (n) => `${n} left`, gone: "Sold out" },
-  download: { name: "Downloads", icon: "download", action: "Get the download", choose: "Choose", open: "Instant delivery", left: (n) => `${n} left`, gone: "Sold out" },
-  subscription: { name: "Subscriptions", icon: "users", action: "Subscribe", choose: "Choose a plan", open: "Instant access", left: count("place left", "places left"), gone: "Full" },
-  service: { name: "Services", icon: "chat", action: "Book", choose: "Pick a time", open: "Available", left: (n) => `${n} available`, gone: "Fully booked" },
-  booking: { name: "Bookings", icon: "calendar", action: "Book", choose: "Pick a time", open: "Available", left: (n) => `${n} available`, gone: "Fully booked" },
-  ticket: { name: "Tickets", icon: "ticket", action: "Get tickets", choose: "Choose places", open: "Available", left: count("ticket left", "tickets left"), gone: "Sold out" },
-  slot: { name: "Places", icon: "flag", action: "Book the place", choose: "Choose a place", open: "Free now", left: (n) => (n === 1 ? "Free now" : `${n} free now`), gone: "Taken" },
-  donation: { name: "Support", icon: "heart", action: "Donate", choose: "Donate", open: "", left: (n) => `${n} left`, gone: "Closed" },
-  campaign: { name: "Campaigns", icon: "target", action: "Back this", choose: "Choose how much", open: "", left: (n) => `${n} left`, gone: "Ended" },
-  post: { name: "Posts", icon: "post", action: "Buy this post", choose: "Buy this post", open: "Instant access", left: (n) => `${n} left`, gone: "Not for sale" },
+  // `choose` is a button that leads to the choice, `pick` the heading over the options.
+  goods: { name: "Goods", icon: "box", action: "Add to bag", choose: "Choose", pick: "Choose an option", open: "In stock", left: (n) => `${n} in stock`, few: (n) => `Only ${n} left`, gone: "Sold out" },
+  software: { name: "Software", icon: "app", action: "Buy", choose: "See the plans", pick: "Choose a plan", open: "Instant delivery", left: (n) => `${n} left`, gone: "Sold out" },
+  download: { name: "Downloads", icon: "download", action: "Get the download", choose: "Choose", pick: "Choose an edition", open: "Instant delivery", left: (n) => `${n} left`, gone: "Sold out" },
+  subscription: { name: "Subscriptions", icon: "users", action: "Subscribe", choose: "Choose a plan", pick: "Choose a plan", open: "Instant access", left: count("place left", "places left"), gone: "Full" },
+  service: { name: "Services", icon: "chat", action: "Book", choose: "Pick a time", pick: "Choose a package", open: "Available", left: (n) => `${n} available`, gone: "Fully booked" },
+  booking: { name: "Bookings", icon: "calendar", action: "Book", choose: "Pick a time", pick: "Pick a time", open: "Available", left: (n) => `${n} available`, gone: "Fully booked" },
+  ticket: { name: "Tickets", icon: "ticket", action: "Get tickets", choose: "Choose places", pick: "Choose a ticket", open: "Available", left: count("ticket left", "tickets left"), gone: "Sold out" },
+  slot: { name: "Places", icon: "flag", action: "Book the place", choose: "Choose a place", pick: "Choose a place", open: "Free now", left: (n) => (n === 1 ? "Free now" : `${n} free now`), gone: "Taken" },
+  donation: { name: "Support", icon: "heart", action: "Donate", choose: "Donate", pick: "Choose an amount", open: "", left: (n) => `${n} left`, gone: "Closed" },
+  campaign: { name: "Campaigns", icon: "target", action: "Back this", choose: "Choose how much", pick: "Choose a reward", open: "", left: (n) => `${n} left`, gone: "Ended" },
+  post: { name: "Posts", icon: "post", action: "Buy this post", choose: "Buy this post", pick: "Choose", open: "Instant access", left: (n) => `${n} left`, gone: "Not for sale" },
 };
 /** What a product's type is called, and its icon. */
 export const kindOf = (product) => kinds[product?.kind] || kinds.goods;

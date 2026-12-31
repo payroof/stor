@@ -1,7 +1,7 @@
 /*
- * The storefront's layouts: what is shown while a page is on its way, the shop's sections
- * (one look for each type of product), the product page of each type, and maps of places.
- * Colours and spaces are those of style.css. Mobile first.
+ * The storefront's layouts: what is shown while a page is on its way, the menu of sections,
+ * a look for each view of products and posts, times to book and maps of places.
+ * Colours and spaces are those of storefront.css. Mobile first.
  */
 
 /* On its way: the shape of a page in quiet blocks, a light passing over them. */
@@ -362,26 +362,6 @@ img.coming {
     box-shadow: 0 0 0 1px var(--store-accent), 0 4px 14px var(--color-shadow);
   }
 }
-:is(.showcase-media, .book-cover, .row-media, .board-media) {
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-  background: var(--sheet-head);
-  color: var(--store-muted);
-}
-:is(.showcase-media, .book-cover, .row-media, .board-media) img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-:is(.showcase-media, .book-cover, .board-media) > .ui-icon {
-  width: 36px;
-  height: 36px;
-}
-.sold-out :is(.showcase-media, .book-cover, .row-media, .board-media) img {
-  opacity: 0.4;
-}
 .tagline {
   color: var(--store-muted);
   font-size: 0.92rem;
@@ -484,11 +464,6 @@ img.coming {
 @media (min-width: 700px) {
   .showcase {
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  }
-  .showcase-media {
-    aspect-ratio: auto;
-    min-height: 260px;
-    max-height: 380px;
   }
   .showcase-body {
     justify-content: center;
@@ -682,7 +657,7 @@ img.coming {
   padding: var(--space-4);
 }
 .board-media {
-  aspect-ratio: 16 / 7;
+  aspect-ratio: 16 / 9;
   margin: calc(var(--space-4) * -1) calc(var(--space-4) * -1) var(--space-1);
   border-bottom: 1px solid var(--store-border);
 }
@@ -744,30 +719,19 @@ img.coming {
   color: var(--store-text);
   text-decoration: none;
 }
-.wall-tile > img,
-.wall-media {
-  display: block;
-  width: 100%;
-  overflow: hidden;
-  border-radius: var(--store-radius);
-  background: var(--sheet-head);
-}
-.wall-media img {
+.wall-tile > img {
   display: block;
   width: 100%;
   height: auto;
-  transition: transform 0.25s;
+  border-radius: var(--store-radius);
+  background: var(--sheet-head);
 }
-.wall-media > .ui-icon,
-.wall-empty {
-  display: grid;
-  place-items: center;
-  width: 100%;
-  min-height: 140px;
-  color: var(--store-muted);
-}
-.wall-media img.coming {
+.wall-tile > img.coming {
   min-height: 160px;
+}
+.wall-frame {
+  aspect-ratio: 4 / 3;
+  border-radius: var(--store-radius);
 }
 .wall-text {
   display: flex;
@@ -792,16 +756,6 @@ img.coming {
 .wall-tile:focus-visible {
   outline: 2px solid var(--store-accent);
   outline-offset: 2px;
-}
-@media (hover: hover) {
-  .wall-tile:hover .wall-media img {
-    transform: scale(1.03);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .wall-tile:hover .wall-media img {
-    transform: none;
-  }
 }
 @media (min-width: 760px) {
   .wall,
@@ -829,14 +783,6 @@ img.coming {
 }
 .campaign-media {
   aspect-ratio: 16 / 9;
-  overflow: hidden;
-  background: var(--sheet-head);
-}
-.campaign-media img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 .campaign-body {
   display: flex;
@@ -890,16 +836,6 @@ img.coming {
   font-size: 0.84rem;
   color: var(--store-muted);
 }
-.product-goal {
-  order: 1;
-  padding: var(--space-4);
-  border: 1px solid var(--store-border);
-  border-radius: var(--store-radius);
-  background: var(--store-surface);
-}
-.product-goal[hidden] {
-  display: none;
-}
 
 /* Posts as something else than a feed: wider, since there is less to read. */
 #posts-view:is([data-view="library"], [data-view="media"], [data-view="course"], [data-view="gallery"]) .feed-main {
@@ -931,19 +867,8 @@ img.coming {
 [data-view="library"] .posts {
   gap: var(--space-2);
 }
-:is(.library-cover, .lesson-cover, .media-cover) {
-  display: grid;
-  place-items: center;
-  overflow: hidden;
+:is(.library-cover, .lesson-cover, .row-media) {
   border-radius: var(--radius-sm);
-  background: var(--sheet-head);
-  color: var(--store-muted);
-}
-:is(.library-cover, .lesson-cover, .media-cover) img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 .library-cover {
   aspect-ratio: 1;
@@ -1015,46 +940,14 @@ img.coming {
   flex-direction: column;
   overflow: hidden;
 }
-.media-stage {
-  overflow: hidden;
-}
-.media-card .video {
-  display: block;
-  width: 100%;
-  max-height: none;
+.media-cover {
   aspect-ratio: 16 / 9;
-  border: 0;
-  border-radius: 0;
-  background: #000;
-  object-fit: cover;
-}
-.media-card.audio .media-cover {
-  aspect-ratio: 16 / 9;
-  border-radius: 0;
-}
-.media-cover > .ui-icon {
-  width: 40px;
-  height: 40px;
 }
 .media-body {
   display: grid;
   gap: var(--space-2);
   padding: var(--space-4);
 }
-.media-body audio {
-  width: 100%;
-  height: 40px;
-}
-.media-sample {
-  justify-self: start;
-  padding: 1px 8px;
-  border-radius: 99px;
-  background: color-mix(in srgb, var(--store-accent) 12%, var(--store-surface));
-  color: color-mix(in srgb, var(--store-accent) 85%, var(--store-text));
-  font-size: 0.75rem;
-  font-weight: 600;
-}
-
 /* A course: its chapters, and the way from one lesson to the next. */
 .outline {
   display: grid;
@@ -1277,163 +1170,6 @@ img.coming {
   width: 14px;
   height: 14px;
 }
-.gallery-samples {
-  display: grid;
-  gap: var(--space-2);
-  margin-top: var(--space-2);
-}
-.gallery-samples[hidden] {
-  display: none;
-}
-#qty-input[hidden],
-#qty-value[hidden] {
-  display: none;
-}
-
-.product-buybox > * {
-  flex: none;
-}
-/* The product page: its name on top, then what shows it, what says it and what buys it.
-   Narrow, they follow one another and the buy bar stays at the bottom edge. */
-.product-layout {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-.product-buybox {
-  display: contents;
-}
-.product-head {
-  display: flex;
-  gap: var(--space-4);
-}
-.product-names {
-  display: grid;
-  align-content: center;
-  justify-items: start;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.product-tagline {
-  max-width: 60ch;
-  font-size: 1.05rem;
-  color: var(--store-muted);
-}
-.product-options { order: 1; }
-.product-picked { order: 1; }
-.price-panel { order: 2; }
-.product-about { order: 3; }
-.product-questions { order: 4; }
-.product-action { order: 5; }
-/* Goods and files are seen first. */
-[data-kind="goods"] .gallery,
-[data-kind="download"] .gallery { order: -1; }
-[data-kind="goods"] .back-link,
-[data-kind="download"] .back-link { order: -2; }
-/* Software and services are read before they are bought. */
-[data-kind="software"] .product-about,
-[data-kind="service"] .product-about { order: 1; }
-#product-jump {
-  gap: var(--space-3);
-  margin-top: var(--space-2);
-}
-#product-jump small {
-  margin: 0 5px;
-  color: inherit;
-  opacity: 0.85;
-}
-.price-main .price-start,
-.price-main .price-start > span {
-  font-size: 1.5rem;
-  font-weight: 500;
-  color: var(--store-text);
-}
-.price-start small {
-  font-size: 0.95rem;
-}
-.price-start small:last-child {
-  margin-left: 6px;
-}
-
-/* The ways a product is sold. */
-.options {
-  display: grid;
-  gap: var(--space-2);
-}
-.option {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  min-height: var(--control);
-  padding: var(--space-2) var(--space-4);
-  border: 1px solid var(--store-border);
-  cursor: pointer;
-}
-.option input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  opacity: 0;
-  cursor: inherit;
-}
-.option-text {
-  display: grid;
-  min-width: 0;
-}
-.option-text strong {
-  font-weight: 500;
-}
-.option .stock {
-  background: none;
-  font-size: 0.78rem;
-  white-space: normal;
-}
-.option-price {
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-.option-price small {
-  font-weight: 400;
-  color: var(--store-muted);
-}
-.option.gone:not(:has(:checked)) {
-  opacity: 0.55;
-}
-.option:has(:checked) {
-  border-color: var(--store-accent);
-  box-shadow: inset 0 0 0 1px var(--store-accent);
-  background: color-mix(in srgb, var(--store-accent) 8%, var(--store-surface));
-}
-.option:has(:focus-visible) {
-  outline: 2px solid var(--store-accent);
-  outline-offset: 2px;
-}
-@media (hover: hover) {
-  .option:not(:has(:checked)):hover {
-    background: var(--sheet-head);
-  }
-}
-/* Sizes and the like: short, so side by side. */
-.options.chips {
-  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
-}
-.options.chips .option {
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 0;
-  padding: var(--space-2) var(--space-3);
-}
-.options.chips .option-price {
-  font-size: 0.82rem;
-  color: var(--store-muted);
-}
-
 /* A map of places. */
 .product-map {
   display: grid;
@@ -1583,10 +1319,6 @@ img.coming {
 .map-place.own {
   box-shadow: 0 0 0 2px var(--store-accent);
 }
-.product-picked {
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--store-border);
-}
 .map-picked {
   display: grid;
   max-height: 230px;
@@ -1612,185 +1344,6 @@ img.coming {
 .map-picked strong {
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-}
-
-@media (min-width: 760px) {
-  /* What buys it stays in view beside what shows and says it. */
-  .product-layout {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
-    grid-template-rows: auto auto;
-    align-items: start;
-    gap: var(--space-4) var(--space-6);
-  }
-  .back-link,
-  .product-head {
-    grid-column: 1 / -1;
-  }
-  .gallery,
-  .product-map,
-  .product-about {
-    grid-column: 1;
-    order: 0 !important;
-  }
-  .product-about {
-    margin-top: var(--space-2);
-  }
-  .product-buybox {
-    grid-column: 2;
-    grid-row: 3 / span 4;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    min-width: 0;
-  }
-  .product-head h1 {
-    font-size: 2rem;
-  }
-  /* Goods and files: the name heads the buy column. */
-  :is([data-kind="goods"], [data-kind="download"]) .product-head {
-    grid-column: 2;
-    grid-row: 2;
-  }
-  :is([data-kind="goods"], [data-kind="download"]) .gallery {
-    grid-row: 2 / span 2;
-  }
-  :is([data-kind="goods"], [data-kind="download"]) .product-head h1 {
-    font-size: 1.6rem;
-  }
-  :is([data-kind="goods"], [data-kind="download"]) .product-layout {
-    grid-template-rows: auto auto 1fr;
-  }
-  /* The buy column is a card: the price, the questions, then the total and the button. */
-  .price-panel:has(~ .product-action:not([hidden])) {
-    border-bottom-left-radius: 0 !important;
-    border-bottom-right-radius: 0 !important;
-  }
-  .product-questions {
-    margin: calc(var(--space-3) * -1) 0 0;
-    padding: var(--space-3) var(--space-4);
-    border: 1px solid var(--store-border);
-    border-top: 0;
-    background: var(--sheet-head);
-  }
-  .product-action {
-    position: static;
-    margin: calc(var(--space-3) * -1) 0 0;
-    padding: var(--space-3) var(--space-4);
-    border: 1px solid var(--store-border);
-    border-top: 0;
-    border-radius: 0 0 var(--store-radius) var(--store-radius);
-    background: var(--sheet-head);
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-areas: "qty total" "add add";
-  }
-  /* A file by its cover, upright. */
-  [data-kind="download"] .gallery-main {
-    aspect-ratio: 4 / 3;
-  }
-  [data-kind="download"] .gallery-main img {
-    object-fit: contain;
-  }
-}
-@media (min-width: 760px) and (min-height: 640px) {
-  .product-buybox {
-    position: sticky;
-    top: calc(56px + env(safe-area-inset-top) + var(--space-4));
-    max-height: calc(100vh - 56px - var(--space-6));
-    overflow-y: auto;
-  }
-}
-
-/* Software has a page that presents it: the name, a line and the way to buy in the middle,
-   the picture as wide as the page, then the words beside the price. */
-[data-kind="software"] .product-head {
-  justify-content: center;
-  padding: var(--space-5) 0 var(--space-3);
-  text-align: center;
-}
-[data-kind="software"] .product-names {
-  justify-items: center;
-  gap: var(--space-3);
-}
-[data-kind="software"] .product-head h1 {
-  font-size: clamp(2rem, 7vw, 3.2rem);
-  line-height: 1.1;
-  letter-spacing: -0.03em;
-}
-[data-kind="software"] .product-tagline {
-  font-size: clamp(1.05rem, 3vw, 1.3rem);
-}
-[data-kind="software"] .gallery-main {
-  aspect-ratio: 16 / 9;
-  max-height: none;
-  box-shadow: 0 18px 48px -20px var(--color-shadow);
-}
-[data-kind="software"] .gallery-thumbs {
-  justify-content: center;
-}
-[data-kind="software"] .product-description {
-  font-size: 1.05rem;
-}
-[data-kind="software"] #about-heading {
-  display: none;
-}
-@media (min-width: 760px) {
-  [data-kind="software"] .gallery {
-    grid-column: 1 / -1;
-    width: min(100%, 940px);
-    margin: 0 auto var(--space-5);
-  }
-  [data-kind="software"] .product-buybox {
-    grid-row: 4;
-  }
-}
-
-/* Events: a wide picture. Where places are drawn, the map comes before it. */
-:is([data-kind="ticket"], [data-kind="slot"], [data-kind="service"], [data-kind="booking"], [data-kind="subscription"]) .gallery-main:has(img) {
-  aspect-ratio: 21 / 9;
-}
-[data-choice="map"] .gallery {
-  order: 3;
-}
-@media (min-width: 760px) {
-  [data-choice="map"] .product-map {
-    grid-row: 3;
-  }
-  [data-choice="map"] .gallery {
-    grid-row: 5;
-  }
-  [data-choice="map"] .product-layout {
-    grid-template-columns: minmax(0, 1fr) minmax(300px, 340px);
-    gap: var(--space-4) var(--space-5);
-  }
-}
-
-/* A gift: one column in the middle. */
-[data-kind="donation"] .product-layout {
-  max-width: 520px;
-  margin: 0 auto;
-}
-@media (min-width: 760px) {
-  [data-kind="donation"] .product-layout {
-    display: flex;
-  }
-  [data-kind="donation"] .product-buybox {
-    position: static;
-    max-height: none;
-  }
-  [data-kind="donation"] .product-about {
-    margin: 0;
-  }
-}
-[data-kind="donation"] .product-head {
-  justify-content: center;
-  text-align: center;
-}
-[data-kind="donation"] .product-names {
-  justify-items: center;
-}
-[data-kind="donation"] #about-heading {
-  display: none;
 }
 
 /* An exact amount, and what it is for. */

@@ -230,11 +230,7 @@ impl<'a> Links<'a> {
 
 /// The address a request came to, as a base for links: only a store's host gets here.
 pub fn origin(app: &App, h: &axum::http::HeaderMap) -> String {
-    let scheme = if app.config.development {
-        "http"
-    } else {
-        "https"
-    };
+    let scheme = app.scheme();
     let host = h.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
     format!("{scheme}://{host}")
 }

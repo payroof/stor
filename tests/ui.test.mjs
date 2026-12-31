@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import {
   formatAtomic,
   price,
@@ -154,10 +154,10 @@ test("both page contracts contain every literal JS element reference exactly onc
       new URL(`../web/${page}/index.html`, import.meta.url),
       "utf8",
     );
-    const js = await readFile(
-      new URL(`../web/${page}/app.js`, import.meta.url),
-      "utf8",
-    );
+    const scripts = (await readdir(new URL(`../web/${page}/`, import.meta.url))).filter((name) => name.endsWith(".js"));
+    const js = (
+      await Promise.all(scripts.map((name) => readFile(new URL(`../web/${page}/${name}`, import.meta.url), "utf8")))
+    ).join("\n");
     const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((value) => value[1]);
     assert.equal(new Set(ids).size, ids.length, `${page}: duplicate HTML IDs`);
     for (const match of html.matchAll(/\bpattern="([^"]+)"/g))
@@ -174,6 +174,12 @@ test("both page contracts contain every literal JS element reference exactly onc
     );
     assert.ok(html.includes('aria-live="polite"'));
   }
+  // Each file a page asks for is one the server has.
+  const served = await readFile(new URL("../src/http/assets.rs", import.meta.url), "utf8");
+  const page = await readFile(new URL("../web/storefront/index.html", import.meta.url), "utf8");
+  const own = ["app.js", "store.css", "store-theme.js"];
+  for (const [, name] of page.matchAll(/(?:href|src)="\/([a-z-]+\.[a-z]+)"/g))
+    assert.ok(own.includes(name) || served.includes(`"${name}"`), `${name} is not served`);
   const merchant = await readFile(
     new URL("../web/create/app.js", import.meta.url),
     "utf8",

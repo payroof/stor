@@ -1,15 +1,16 @@
 // Posts: text and media in any mix, laid out for reading. An open post is its Markdown with
-// the files it places, then the files it doesn't. A locked one is its teaser, what is
-// inside, and what opens it.
+// the files it places, then the files it doesn't. A locked one is its teaser, its sample,
+// and what opens it.
 import { icon, node, safeURL, setIconLabel } from "./ui.js";
 import { article } from "./markdown.js";
-import { kindOf, priceTerm } from "./products.js";
+import { paywall } from "./paywall.js";
+import { framed, isImage, picture } from "./picture.js";
+import { player } from "./player.js";
 
 // Tiles a grid shows in the feed. The rest are in the viewer.
 const TILES = 6;
 // A longer post is cut short in the feed.
 const LONG = 180;
-const READ_PER_MINUTE = 220;
 
 const shown = (media) => (media && safeURL(media.url) ? media : null);
 
@@ -19,29 +20,8 @@ export function dateLabel(iso, locale) {
   if (Number.isNaN(date.getTime())) return "";
   return new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(date);
 }
-/** What a post holds: "3 images · 1 video · 4 min read". */
-export function contentsLabel({ contains = {}, words = 0 } = {}) {
-  const named = { image: ["image", "images"], video: ["video", "videos"], audio: ["audio", "audio files"], file: ["file", "files"], link: ["link", "links"] };
-  const parts = Object.entries(named)
-    .filter(([kind]) => contains[kind] > 0)
-    .map(([kind, [one, many]]) => `${contains[kind]} ${contains[kind] === 1 ? one : many}`);
-  if (words >= READ_PER_MINUTE) parts.push(`${Math.round(words / READ_PER_MINUTE)} min read`);
-  else if (words > 0) parts.push(`${words} ${words === 1 ? "word" : "words"}`);
-  return parts.join(" · ");
-}
-
-export function picture(media, eager = false) {
-  const image = node("img");
-  image.alt = String(media.name || media.alt || "");
-  image.loading = eager ? "eager" : "lazy";
-  image.decoding = "async";
-  image.referrerPolicy = "no-referrer";
-  image.addEventListener("error", () => image.replaceWith(icon("image")));
-  image.src = safeURL(media.url);
-  return image;
-}
 // The viewer: one image at a time over the page, stepped with arrows, keys or swipes.
-function openViewer(images, start) {
+export function openViewer(images, start) {
   const dialog = node("dialog", null, "viewer");
   dialog.setAttribute("aria-label", "Images");
   const stage = node("div", null, "viewer-stage");
@@ -50,7 +30,7 @@ function openViewer(images, start) {
   let at = start;
   const show = (index) => {
     at = (index + images.length) % images.length;
-    stage.replaceChildren(picture(images[at], true));
+    stage.replaceChildren(picture(images[at], { eager: true }));
     caption.textContent = images.length > 1 ? `${at + 1} / ${images.length}` : "";
   };
   const control = (label, symbol, className, run) => {
@@ -102,7 +82,8 @@ export function gallery(images, layout, { full = false } = {}) {
       "aria-label",
       `Open image ${index + 1} of ${images.length}${media.alt ? `: ${media.alt}` : ""}`,
     );
-    tile.append(picture(media));
+    // Tiles have a shape of their own, the other layouts take the picture's.
+    tile.append(kind === "grid" ? framed(media, "image-frame", { alt: media.alt || "" }) : picture(media));
     if (hidden) tile.append(node("span", `+${hidden}`, "image-more"));
     tile.addEventListener("click", () => openViewer(images, index));
     return tile;
@@ -120,7 +101,7 @@ export function gallery(images, layout, { full = false } = {}) {
   const step = (by) =>
     track.scrollTo({
       left: ((current() + by + images.length) % images.length) * track.clientWidth,
-      behavior: "smooth",
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
     });
   const arrow = (label, symbol, by) => {
     const button = node("button", null, `icon-button slide-${symbol}`);
@@ -152,28 +133,9 @@ export const previewOf = (post) => (post?.preview || []).filter(shown);
 export function fileNode(media) {
   const url = safeURL(media.url);
   const name = String(media.name || "");
-  if (media.type === "video") {
-    const player = node("video", null, "video");
-    player.setAttribute("controls", "");
-    player.setAttribute("playsinline", "");
-    player.setAttribute("preload", "metadata");
-    if (name) player.setAttribute("aria-label", name);
-    player.src = url;
-    return player;
-  }
+  if (media.type === "video") return player(media);
   const label = name || fileName(url);
-  if (media.type === "audio") {
-    const card = node("figure", null, "file-card audio");
-    const title = node("figcaption");
-    title.append(icon("music"), node("span", label || "Audio"));
-    const player = node("audio");
-    player.setAttribute("controls", "");
-    player.setAttribute("preload", "metadata");
-    if (label) player.setAttribute("aria-label", label);
-    player.src = url;
-    card.append(title, player);
-    return card;
-  }
+  if (media.type === "audio") return player(media, { title: label });
   const link = node("a", null, "file-card");
   link.href = url;
   link.target = "_blank";
@@ -234,37 +196,18 @@ export function placing(files = [], layout = "auto", options = {}) {
     },
   };
 }
-/** What opens a locked post: a button for each offer. */
-export const offerButtons = (post, unlock, own = "Buy this post") =>
-  (post.unlock || []).map((offer) => {
-    const button = node("button", null, offer.kind === "post" ? "button" : "button secondary");
-    button.type = "button";
-    const cost = [offer.price, offer.kind === "post" ? "" : priceTerm(offer.access)].filter(Boolean).join(" ");
-    button.append(
-      icon(kindOf(offer).icon),
-      node("span", offer.kind === "post" ? own : offer.title),
-      node("strong", cost),
-    );
-    button.addEventListener("click", () => unlock(offer));
-    return button;
+/** A sample that plays, of those everyone may see, and the picture that stands for a post. */
+export const playable = (media) => ["audio", "video"].includes(media?.type) && !!safeURL(media.url);
+export const coverOf = (post) => previewOf(post).find(isImage) || (post.media || []).find(isImage) || null;
+/** The player of a post's sample or of the whole thing, over the post's cover. */
+export function samplePlayer(media, post, options = {}) {
+  const video = media.type === "video";
+  return player(media, {
+    title: post.title || String(media.name || ""),
+    poster: safeURL(coverOf(post)?.url) || "",
+    tag: post.locked ? (video ? "Trailer" : "Sample") : "",
+    ...options,
   });
-function lock(post, unlock) {
-  const panel = node("div", null, "lock");
-  const head = node("div", null, "lock-head");
-  const text = node("div");
-  const inside = contentsLabel(post);
-  text.append(node("strong", lockLabel(post)), node("p", inside, "muted"));
-  head.append(icon("lock"), text);
-  const offers = node("div", null, "lock-offers");
-  offers.append(...offerButtons(post, unlock));
-  panel.append(head, offers);
-  return panel;
-}
-/** Whom a locked post is for. */
-export function lockLabel({ unlock = [] } = {}) {
-  const kinds = new Set(unlock.map((offer) => offer.kind));
-  if (kinds.size === 1 && kinds.has("post")) return "Paid post";
-  return kinds.has("subscription") ? "For subscribers" : "For customers";
 }
 /** A post, in the feed or (`full`) on its own page. `unlock` is given the offer picked. */
 export function postNode(post, { full = false, unlock = () => {} } = {}) {
@@ -298,8 +241,8 @@ export function postNode(post, { full = false, unlock = () => {} } = {}) {
   }
   if (post.locked) {
     if (post.teaser) card.append(article(post.teaser, placing()));
-    card.append(...mediaNodes(previewOf(post), "auto", { full }));
-    card.append(lock(post, unlock));
+    card.append(...previewOf(post).filter(playable).map((media) => samplePlayer(media, post)));
+    card.append(paywall(post, unlock, coverOf(post)));
     return card;
   }
   const files = post.media || [];

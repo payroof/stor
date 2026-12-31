@@ -4,6 +4,34 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.13.0] - 2026-12-31
+
+### Breaking
+- Store CSS: the class `.lock` is gone, and the parts of a product's page have moved. New stable classes are `.product-buybox`, `.player`, `.paywall` and `.unlock`.
+- The cover in the `Preview` of a locked post is shown blurred behind what opens it.
+
+### Added
+- A player of Stor's own for video and audio, in the colours of the store: position, speed, sound, full screen, and keys (space, arrows, M, F).
+- A locked post stands blurred, with what is inside and what opens it over it. The price of the post itself comes first.
+- Photos of a product open full screen, and are stepped with arrows on the picture.
+
+### Changed
+- The page of a product: one card buys it. The price as the merchant wrote it, then the options under a heading of their own ("Choose a plan"), times, questions, and one line for the token and network that opens on demand.
+- Times to book are picked in that card. The table of facts says what the seller wrote, without the list of accepted tokens.
+- Pictures are shown whole everywhere, over themselves blurred where the shape differs. Lists, product pages and posts cropped them.
+- The storefront's script and styles are split by page.
+
+### Fixed
+- A busy database no longer drops a queued event for good.
+- Retries of events reach the four hours between attempts that were documented.
+- Two stores created at once from one sheet are told `source_in_use`, not `subdomain_taken`.
+- The limit of customers per store holds for visitors who come at once.
+- An order's page no longer goes back to an older status when the payment window ends, polls slowly after it, and opens while something else is under way.
+- The creation page works when `GET /v1/info` is late or fails.
+- Errors of a proxy in front of Stor are told by their status.
+- Copying twice in a row brings the icon back.
+- `LICENSE-APACHE` holds the whole license.
+
 ## [0.12.0] - 2026-12-31
 
 ### Breaking

@@ -83,7 +83,7 @@ changes or blocks the order: the buyer can still pay it correctly, and then you 
   what an app or site passes to `GET /v1/access`, so treat it as a secret.
 - **The buyer's codes and the delivery text are not in it.** They are the buyer's: you
   have them in the sheet (Delivery, Codes) and the buyer has them in their order.
-- `order.stray_payment` adds `order.stray_payment`: `{"chain","asset","token","amount",
+- In an `order.stray_payment`, `order` also has a `stray_payment`: `{"chain","asset","token","amount",
   "amount_atomic","transaction","payer"}`, what arrived in its own token and network
   (`payer` is `null` when the payment server didn't say). `order.status` is the order's
   status when the event is sent, and `payment` still describes what the order asked for.
@@ -146,7 +146,7 @@ answering. Stor reads only the status, never the body.
 - A request goes out within a couple of seconds of the event. Any `2xx` is acceptance;
   anything else, a timeout or a refused connection is a failure.
 - **Retries** back off exponentially with jitter: 20 seconds after the first failure, then
-  40, 80 and so on up to four hours between attempts, until a day has passed since the event
+  40, 80 and so on up to four hours (and up to a quarter more, at random) between attempts, until a day has passed since the event
   was queued. Then it is marked failed and not tried again. An event that can't be read at
   all is marked failed at once and blocks nothing behind it.
 - Stores are independent: one store's slow or failing endpoint never delays another's.

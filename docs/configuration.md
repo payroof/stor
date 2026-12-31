@@ -57,12 +57,12 @@ Back up the database **and** the master key.
 [`compose.yaml`](../compose.yaml) runs `ghcr.io/payroof/stor:<version>` read-only,
 without capabilities or privilege escalation, as UID 10001, with the database on a
 named volume. Mount your config at `/etc/stor/stor.toml` and set
-`bind = "0.0.0.0:8080"` and `database = "sqlite:///data/stor.db"` in it.
+`bind = "0.0.0.0:8080"`, `database = "sqlite:///data/stor.db"`, `development = false` and an
+`https://` `origin` in it.
 
 ```sh
-cp config/stor.example.toml stor.toml   # edit as above, plus origin,
-                                              # store_suffix and payroof_origins
-docker compose up -d                          # or add --build to build locally
+cp config/stor.example.toml stor.toml   # edit as above, plus store_suffix and payroof_origins
+docker compose up -d                    # or add --build to build locally
 curl -fsS http://127.0.0.1:8081/readyz
 ```
 

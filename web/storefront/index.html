@@ -10,9 +10,22 @@
     <script src="/store-theme.js"></script>
     <script src="/theme.js"></script>
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/storefront.css" />
     <link rel="stylesheet" href="/layouts.css" />
+    <link rel="stylesheet" href="/product.css" />
+    <link rel="stylesheet" href="/media.css" />
     <link rel="stylesheet" href="/store.css" />
     <link rel="modulepreload" href="/ui.js" />
+    <link rel="modulepreload" href="/state.js" />
+    <link rel="modulepreload" href="/bag.js" />
+    <link rel="modulepreload" href="/pay-with.js" />
+    <link rel="modulepreload" href="/product-page.js" />
+    <link rel="modulepreload" href="/orders.js" />
+    <link rel="modulepreload" href="/access.js" />
+    <link rel="modulepreload" href="/feed.js" />
+    <link rel="modulepreload" href="/picture.js" />
+    <link rel="modulepreload" href="/player.js" />
+    <link rel="modulepreload" href="/paywall.js" />
     <link rel="modulepreload" href="/markdown.js" />
     <link rel="modulepreload" href="/posts.js" />
     <link rel="modulepreload" href="/collections.js" />
@@ -150,28 +163,29 @@
             </div>
           </header>
           <div id="product-gallery" class="gallery">
-            <div id="product-image" class="gallery-main" role="group" aria-label="Photos"></div>
+            <div id="product-stage" class="gallery-stage" role="group" aria-label="Photos">
+              <button id="product-image" class="gallery-main" type="button"></button>
+              <button id="photo-back" class="icon-button photo-back" type="button" data-icon="back" data-icon-only>Previous photo</button>
+              <button id="photo-next" class="icon-button photo-next" type="button" data-icon="arrow" data-icon-only>Next photo</button>
+            </div>
             <div id="product-thumbs" class="gallery-thumbs"></div>
             <div id="product-samples" class="gallery-samples"></div>
           </div>
           <section id="product-map" class="product-map" aria-label="Map" hidden></section>
-          <section id="product-about" class="product-about" aria-labelledby="about-heading">
-            <h2 id="about-heading" class="section-label">About</h2>
-            <div id="product-description" class="product-description"></div>
-            <dl id="product-facts" class="facts"></dl>
-          </section>
           <div id="product-buybox" class="product-buybox">
+            <p id="product-price" class="buy-price"></p>
             <div id="product-goal" class="product-goal" hidden></div>
-            <section id="product-options" class="product-options" aria-label="Options" hidden></section>
-            <section id="product-picked" class="product-picked" aria-label="Your places" aria-live="polite" hidden></section>
-            <section class="price-panel" aria-labelledby="price-heading">
-              <h2 id="price-heading" class="sr-only">Price</h2>
-              <div id="product-payments" class="price"></div>
+            <section id="product-options" class="product-options" aria-labelledby="options-heading" hidden>
+              <h2 id="options-heading" class="buy-heading"></h2>
+              <div id="options-list"></div>
             </section>
+            <section id="product-times" class="product-times" aria-label="Times" hidden></section>
+            <section id="product-picked" class="product-picked" aria-label="Your places" aria-live="polite" hidden></section>
             <section id="product-questions" class="product-questions" aria-labelledby="questions-heading" hidden>
-              <h2 id="questions-heading" class="section-label">About your order</h2>
+              <h2 id="questions-heading" class="buy-heading">About your order</h2>
               <div id="product-asks"></div>
             </section>
+            <div id="product-pay" class="product-pay"></div>
             <div id="product-buy" class="product-action">
               <div id="product-quantity" class="quantity-control" role="group" aria-label="Quantity">
                 <button id="qty-minus" class="icon-button" type="button" data-icon="minus" data-icon-only>Decrease quantity</button>
@@ -183,6 +197,10 @@
               <button id="product-add" class="button" type="button"></button>
             </div>
           </div>
+          <section id="product-about" class="product-about" aria-label="About">
+            <div id="product-description" class="product-description"></div>
+            <dl id="product-facts" class="facts"></dl>
+          </section>
         </div>
       </article>
       <section id="order-panel" class="order-panel payment" hidden aria-labelledby="order-heading">
@@ -207,7 +225,7 @@
               >
                 Order details
               </button>
-              <div id="order-info" class="help-content stack" role="tooltip" hidden>
+              <div id="order-info" class="help-content stack" hidden>
                 <p id="payment-atomic" class="mono muted"></p>
                 <div id="payment-details" class="stack technical"></div>
               </div>
