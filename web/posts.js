@@ -12,7 +12,6 @@ const LONG = 180;
 const READ_PER_MINUTE = 220;
 
 const shown = (media) => (media && safeURL(media.url) ? media : null);
-export const postPath = (id) => `/post/${encodeURIComponent(id)}`;
 
 /** "Dec 27, 2026" in the reader's language. */
 export function dateLabel(iso, locale) {
@@ -272,7 +271,7 @@ export function postNode(post, { full = false, unlock = () => {} } = {}) {
   const card = node("article", null, `post${post.locked ? " locked" : ""}${full ? " full" : ""}`);
   const head = node("header", null, "post-head");
   const date = node("a", null, "post-date");
-  date.href = postPath(post.id);
+  date.href = post.path;
   date.dataset.nav = "";
   const time = node("time", dateLabel(post.published_at));
   time.setAttribute("datetime", post.published_at);
@@ -291,7 +290,7 @@ export function postNode(post, { full = false, unlock = () => {} } = {}) {
       title.tabIndex = -1;
     } else {
       const link = node("a", post.title);
-      link.href = postPath(post.id);
+      link.href = post.path;
       link.dataset.nav = "";
       title.append(link);
     }
@@ -311,7 +310,7 @@ export function postNode(post, { full = false, unlock = () => {} } = {}) {
     if (!full && post.words > LONG) {
       body.classList.add("cut");
       const more = node("a", "Read on", "read-on");
-      more.href = postPath(post.id);
+      more.href = post.path;
       more.dataset.nav = "";
       more.append(icon("arrow"));
       card.append(more);

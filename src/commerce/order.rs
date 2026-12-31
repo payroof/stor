@@ -573,7 +573,11 @@ pub async fn view(
     .await?;
     if let Some(items) = value["items"].as_array_mut() {
         let links = crate::media::Links::new(app, store, origin.into()).await?;
+        let paths = super::pages::paths(app, store).await?;
         for item in items {
+            // Where it is read about now, while the store has it.
+            let product = item["parent"].as_str().or(item["sku"].as_str());
+            item["path"] = json!(product.and_then(|sku| paths.get(sku)));
             let image = photos
                 .iter()
                 .find(|p| item["sku"] == p.get::<String, _>("sku"))

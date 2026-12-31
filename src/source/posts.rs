@@ -75,22 +75,23 @@ pub async fn publish(
         if kept.get(&post.id) == Some(&digest) {
             // Moved, it is the same post: its date of change stays.
             sqlx::query(
-                "UPDATE posts SET section=?1,position=?2
-                 WHERE store_id=?3 AND id=?4 AND (section<>?1 OR position<>?2)",
+                "UPDATE posts SET section=?1,position=?2,slug=?5
+                 WHERE store_id=?3 AND id=?4 AND (section<>?1 OR position<>?2 OR slug<>?5)",
             )
             .bind(&post.section)
             .bind(post.position)
             .bind(&store.0)
             .bind(&post.id)
+            .bind(&post.slug)
             .execute(&mut *tx)
             .await?;
             continue;
         }
         sqlx::query(
-            "INSERT INTO posts(store_id,id,section,position,published_at,updated_at,summary_json,
+            "INSERT INTO posts(store_id,id,section,slug,position,published_at,updated_at,summary_json,
                                sealed,digest)
-             VALUES(?,?,?,?,?,?,?,?,?)
-             ON CONFLICT(store_id,id) DO UPDATE SET section=excluded.section,
+             VALUES(?,?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(store_id,id) DO UPDATE SET section=excluded.section,slug=excluded.slug,
                  position=excluded.position,published_at=excluded.published_at,
                  updated_at=excluded.updated_at,summary_json=excluded.summary_json,
                  sealed=excluded.sealed,digest=excluded.digest",
@@ -98,6 +99,7 @@ pub async fn publish(
         .bind(&store.0)
         .bind(&post.id)
         .bind(&post.section)
+        .bind(&post.slug)
         .bind(post.position)
         .bind(post.published)
         .bind(now())

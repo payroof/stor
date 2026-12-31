@@ -621,7 +621,7 @@ impl Listed<'_> {
             &p.images,
             (p.delivery.as_str(), &p.files),
             (p.grid.is_some(), p.timed, p.choices.is_empty()),
-            (&p.sections, &p.tags, &p.goal),
+            (&p.sections, &p.slug, &p.tags, &p.goal),
         ));
         let choice = self
             .choice
@@ -675,9 +675,9 @@ impl Listed<'_> {
             "INSERT INTO products
              (store_id,sku,kind,parent,name,note,choice,tier,position,title,description,held_at,
               details_json,address,images_json,capacity,delivery_ciphertext,source_revision,
-              access,sale_from,sale_until,questions_json,digest,sections_json,tags_json,goal_json,
+              access,sale_from,sale_until,questions_json,digest,sections_json,section,slug,tags_json,goal_json,
               files_ciphertext)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(store_id,sku) DO UPDATE SET kind=excluded.kind,parent=excluded.parent,
                  name=excluded.name,note=excluded.note,choice=excluded.choice,
                  tier=excluded.tier,position=excluded.position,title=excluded.title,
@@ -688,7 +688,8 @@ impl Listed<'_> {
                  sale_until=excluded.sale_until,questions_json=excluded.questions_json,
                  delivery_ciphertext=excluded.delivery_ciphertext,
                  source_revision=excluded.source_revision,digest=excluded.digest,
-                 sections_json=excluded.sections_json,tags_json=excluded.tags_json,
+                 sections_json=excluded.sections_json,section=excluded.section,
+                 slug=excluded.slug,tags_json=excluded.tags_json,
                  goal_json=excluded.goal_json,files_ciphertext=excluded.files_ciphertext,active=1",
         )
         .bind(&store.0)
@@ -725,6 +726,8 @@ impl Listed<'_> {
         .bind(list(serde_json::to_string(&p.questions))?)
         .bind(digest)
         .bind(list(serde_json::to_string(&p.sections))?)
+        .bind(p.sections.first().filter(|_| own).map_or("", |s| s))
+        .bind(if own { p.slug.as_str() } else { "" })
         .bind(list(serde_json::to_string(&p.tags))?)
         .bind(
             p.goal

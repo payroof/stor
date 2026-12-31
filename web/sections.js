@@ -13,6 +13,11 @@ export function sectionAt(store, pathname) {
   if (slug === undefined) return null;
   return (store.sections || []).find((section) => section.slug === (slug || store.home)) || null;
 }
+/** The parts of the address of a product or a post, or null when it is another page's. */
+export function itemAt(pathname) {
+  const match = /^\/([a-z0-9-]{1,40})\/([A-Za-z0-9._~-]{1,64})$/.exec(pathname);
+  return match && { section: match[1], slug: match[2] };
+}
 /** The section a product or a post is reached from: the one just left when it is there,
  *  else the first that shows it. */
 export function sectionOf(store, { sku = "", section = "" }, last = "") {

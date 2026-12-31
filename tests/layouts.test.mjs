@@ -19,7 +19,7 @@ import { accessLimit } from "../web/ui.js";
 import { readFileSync } from "node:fs";
 import { byDay, clockOf, hourLabel, lengthLabel, timeLabel } from "../web/booking.js";
 import { chaptersOf, neighbours } from "../web/collections.js";
-import { holdsLabel, sectionAt, sectionOf, sectionPath } from "../web/sections.js";
+import { holdsLabel, itemAt, sectionAt, sectionOf, sectionPath } from "../web/sections.js";
 
 const map = {
   tiers: [
@@ -71,7 +71,7 @@ test("a date is the clock's there, whoever looks", () => {
 });
 
 test("a list says the first sentence of a description, plainly", () => {
-  assert.equal(tagline("## Fast\n- one\n\n**Notes** for [you](/p/a), `now`."), "Notes for you, now.");
+  assert.equal(tagline("## Fast\n- one\n\n**Notes** for [you](/shop/a), `now`."), "Notes for you, now.");
   assert.equal(tagline(""), "");
   assert.equal(tagline("x".repeat(20), 10), `${"x".repeat(9)}…`);
 });
@@ -106,7 +106,9 @@ test("each section has an address, and the front page the store's own", () => {
   assert.equal(sectionAt(store, "/").slug, "shop");
   assert.equal(sectionAt(store, "/shop").slug, "shop");
   assert.equal(sectionAt(store, "/blog/").slug, "blog");
-  for (const nowhere of ["/gone", "/p/mug", "/Blog"]) assert.equal(sectionAt(store, nowhere), null);
+  for (const nowhere of ["/gone", "/shop/mug", "/Blog"]) assert.equal(sectionAt(store, nowhere), null);
+  assert.deepEqual(itemAt("/blog/Hello_1.0"), { section: "blog", slug: "Hello_1.0" });
+  for (const other of ["/", "/blog", "/blog/", "/Blog/a", "/blog/a/b", "/blog/a%20b"]) assert.equal(itemAt(other), null);
   assert.equal(sectionAt({ home: null, sections: [] }, "/"), null);
 });
 
@@ -120,10 +122,12 @@ test("a product leads back to the section it was reached from", () => {
   assert.equal(holdsLabel(store.sections[1]), "2 products · 3 posts");
 });
 
-test("every icon and view a sheet offers is drawn here", () => {
+test("every icon and view a sheet offers is drawn here, and no reserved word is a page", () => {
   const rust = readFileSync(new URL("../src/commerce/sections.rs", import.meta.url), "utf8");
   const ui = readFileSync(new URL("../web/ui.js", import.meta.url), "utf8");
   const words = (name) => [...new RegExp(`${name}: \\[&str; \\d+\\] = \\[([^\\]]+)\\]`).exec(rust)[1].matchAll(/"(\w+)"/g)].map((m) => m[1]);
+  const markdown = readFileSync(new URL("../web/markdown.js", import.meta.url), "utf8");
+  for (const word of words("RESERVED")) assert.match(markdown, new RegExp(`\\b${word}\\b`), word);
   for (const icon of words("ICONS")) assert.match(ui, new RegExp(`^  ${icon}: "M`, "mi"), icon);
   const layouts = readFileSync(new URL("../web/layouts.js", import.meta.url), "utf8");
   const posts = ["feed", "library", "media", "course"];

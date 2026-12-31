@@ -198,6 +198,7 @@ struct Sample {
     title: &'static str,
     kind: &'static str,
     section: &'static str,
+    slug: &'static str,
     price: &'static str,
     duration: &'static str,
     /// Stock, or Seats with a Duration that ends.
@@ -222,6 +223,7 @@ const SAMPLE: Sample = Sample {
     title: "",
     kind: "",
     section: "",
+    slug: "",
     price: "",
     duration: "",
     quantity: "",
@@ -259,6 +261,7 @@ const SAMPLES: [Sample; 36] = [
         title: "Sunset T-shirt",
         kind: "goods",
         section: "shop",
+        slug: "sunset-t-shirt",
         price: "S: 25 USD\nM: 25 USD\nL: 25 USD\nXL: 28 USD",
         quantity: "S: 10\nM: 20\nL: 20\nXL: 0",
         details: "Material: Organic cotton\nFit: Regular",
@@ -920,6 +923,7 @@ pub fn products_template(symbol: Option<&str>, placed: bool) -> Vec<Vec<Cell>> {
                 ("Title", text(s.title)),
                 ("Type", text(s.kind)),
                 ("Section", text(if placed { s.section } else { "" })),
+                ("Slug", text(s.slug)),
                 ("Price", text(sample_price(s.price, symbol))),
                 ("Duration", text(s.duration)),
                 (

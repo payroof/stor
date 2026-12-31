@@ -56,6 +56,7 @@ fn view(item: &Item, links: &Links<'_>, expires: i64, outline: bool) -> Value {
     let mut post = json!({
         "id": item.id,
         "section": item.section,
+        "path": item.path,
         "chapter": item.summary.chapter,
         "published_at": crate::time::rfc(item.published),
         "updated_at": crate::time::rfc(item.updated),

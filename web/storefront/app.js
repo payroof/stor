@@ -48,9 +48,9 @@ import {
   whenLabel,
 } from "/ui.js";
 import { article, plain } from "/markdown.js";
-import { fileNode, placing, postNode, postPath } from "/posts.js";
+import { fileNode, placing, postNode } from "/posts.js";
 import { lessonNav, libraryRow, mediaCard, outlineNode, postTile, takeLink } from "/collections.js";
-import { sectionAt, sectionOf, sectionPath, sectionTiles } from "/sections.js";
+import { itemAt, sectionAt, sectionOf, sectionPath, sectionTiles } from "/sections.js";
 import { lengthLabel, timePicker } from "/booking.js";
 import {
   actionLabel,
@@ -75,7 +75,6 @@ import {
   photo,
   pictures,
   priceLine,
-  productPath,
   progressBar,
   showsProducts,
   soldOut,
@@ -415,7 +414,7 @@ function openBag() {
 // What opens a locked post: the post itself goes in the bag, a product is read about first.
 function unlock(offer) {
   if (offer.kind !== "post") {
-    navigate(productPath(offer.sku));
+    navigate(offer.path);
     return;
   }
   run(async () => {
@@ -464,9 +463,12 @@ function cartRow(item, asset, assets) {
   const option = item.payment_options.find((p) => p.asset === asset) || item.payment_options[0];
   const periodic = isPeriodic(item.access);
   const row = node("div", null, "cart-row cart-item");
-  const link = node("a", null, "cart-name");
-  link.href = item.kind === "post" ? postPath(item.sku) : productPath(item.parent || item.sku);
-  link.dataset.nav = "";
+  // What the store no longer lists has no page to lead to.
+  const link = node(item.path ? "a" : "div", null, "cart-name");
+  if (item.path) {
+    link.href = item.path;
+    link.dataset.nav = "";
+  }
   link.append(node("h3", item.title));
   if (option)
     link.append(node("small", price({ asset: option.asset, amount: option.unit_amount }, assets)));
@@ -1103,7 +1105,8 @@ function accessCard(order) {
   const head = node("div", null, "delivery-head");
   head.append(icon("key"), node("span", "Your access key"));
   card.append(head, keyBox(key));
-  const renewable = (order.items || []).filter((item) => item.sku && isPeriodic(item.access));
+  const listed = (item) => productOf(state.catalog?.products, item.sku);
+  const renewable = (order.items || []).filter((item) => item.sku && isPeriodic(item.access) && listed(item));
   if (renewable.length) {
     const links = node("div", null, "row wrap access-renew");
     for (const item of renewable) links.append(renewButton(item, key, renewable.length > 1));
@@ -1122,7 +1125,7 @@ function renewButton(item, key, named = false) {
       if (state.cart.access !== key) await useKey(key);
       el("access-dialog").close();
       state.option = item.sku;
-      await navigate(productPath(productOf(state.catalog.products, item.sku)?.sku || item.sku));
+      await navigate(productOf(state.catalog.products, item.sku).path);
     }),
   );
   return button;
@@ -1327,7 +1330,7 @@ function deliveryCard({ item, units }) {
   for (const value of units.filter((unit) => unit.trim())) card.append(deliveryUnit(value, item));
   // A post is read where it is, and access may have opened some too.
   const product = productOf(state.catalog?.products, item?.sku);
-  if (item?.kind === "post") card.append(pageLink(postPath(item.sku), "Read the post"));
+  if (item?.kind === "post" && item.path) card.append(pageLink(item.path, "Read the post"));
   else if (product?.opens) {
     // The posts beside it, else the first there are.
     const beside = store().sections.filter((section) => section.posts);
@@ -1373,14 +1376,15 @@ function answersList(item) {
   for (const { question, answer } of given) list.append(node("li", `${question}: ${answer}`));
   return list;
 }
-// Each view has its own URL: a section (/{slug}, and / for the front page), a product (/p/<sku>), a post (/post/<id>) and one order (#order/<id>, with the page it was
+// Each view has its own URL: a section (/{section}, and / for the front page), a product or a
+// post (/{section}/{slug}) and one order (#order/<id>, with the page it was
 // opened from kept underneath). History API navigation keeps Back and Forward, reloads and
 // shared links working.
 function orderInURL() {
   return /^#order\/(ord_[A-Za-z0-9_-]{1,120})$/.exec(location.hash)?.[1] || "";
 }
-const skuInURL = () => /^\/p\/([A-Za-z0-9._~-]{1,64})$/.exec(location.pathname)?.[1] || "";
-const postInURL = () => /^\/post\/([A-Za-z0-9._~-]{1,64})$/.exec(location.pathname)?.[1] || "";
+// The product at this address, when the catalog has one there.
+const skuInURL = () => state.catalog.products.find((product) => product.path === location.pathname)?.sku || "";
 function navigate(url) {
   history.replaceState({ ...history.state, y: scrollY }, "");
   history.pushState({ app: true }, "", url);
@@ -1426,7 +1430,8 @@ async function route(back = null) {
   el("boot").hidden = true;
   const id = orderInURL();
   state.sku = skuInURL();
-  state.post = postInURL();
+  // What is no product's is a post's, or nobody's: the server knows.
+  state.post = !state.sku && itemAt(location.pathname) ? location.pathname : "";
   const page = !state.sku && !state.post;
   el("home-view").hidden = !!id || !page;
   el("post-view").hidden = !!id || !state.post;
@@ -1547,7 +1552,7 @@ function renderOffers(section) {
   el("feed-offers").replaceChildren(
     ...products.map((product) => {
       const card = node("a", null, "offer");
-      card.href = productPath(product.sku);
+      card.href = product.path;
       card.dataset.nav = "";
       const text = node("span", null, "offer-text");
       text.append(node("strong", product.title), priceLine(product, state.catalog.assets, "offer-price"));
@@ -1624,7 +1629,15 @@ async function loadPost() {
   el("post").replaceChildren(postsSkeleton(1));
   el("post-lessons").replaceChildren();
   try {
-    const post = await request(`/v1/posts/${encodeURIComponent(state.post)}`);
+    const page = await request(`/v1/pages${state.post}`);
+    if (generation !== postsGeneration) return;
+    // Moved, or on sale since the catalog was read: its own address shows it.
+    if (page.path !== location.pathname) history.replaceState(history.state, "", page.path + location.hash);
+    if (page.kind !== "post") {
+      if (!skuInURL()) await refresh();
+      return skuInURL() ? route() : missingPost(true);
+    }
+    const post = await request(`/v1/posts/${encodeURIComponent(page.id)}`);
     if (generation !== postsGeneration) return;
     document.title = post.title ? `${post.title} · ${name}` : name;
     const section = sectionOf(store(), { section: post.section }, state.section);
@@ -1638,10 +1651,13 @@ async function loadPost() {
     el("post-lessons").replaceChildren(...[lessonNav(lessons, post.id)].filter(Boolean));
   } catch (error) {
     if (generation !== postsGeneration) return;
-    const missing = error.status === 404;
-    el("post").replaceChildren(emptyState(missing ? "search" : "alert", missing ? "Not found" : "Unavailable"));
-    if (!missing) notice(error.message, true);
+    missingPost(error.status === 404);
+    if (error.status !== 404) notice(error.message, true);
   }
+}
+function missingPost(gone) {
+  document.title = store().title;
+  el("post").replaceChildren(emptyState(gone ? "search" : "alert", gone ? "Not found" : "Unavailable", homeLink()));
 }
 el("posts-more").addEventListener("click", () => loadPosts(true));
 el("feed-filter").addEventListener("click", (event) => {

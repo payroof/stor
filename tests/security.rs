@@ -192,7 +192,7 @@ async fn product_pages_serve_the_storefront_with_the_same_csp_and_host_rules() {
         .await
         .unwrap();
     for sku in ["guide", "a.b_c-d~e", &"x".repeat(64)] {
-        let uri: &'static str = Box::leak(format!("/p/{sku}").into_boxed_str());
+        let uri: &'static str = Box::leak(format!("/shop/{sku}").into_boxed_str());
         let page = get(store, uri).await;
         assert_eq!(page.status(), StatusCode::OK, "{sku}");
         assert_eq!(page.headers()["content-security-policy"], index_csp);
@@ -228,7 +228,7 @@ async fn product_pages_serve_the_storefront_with_the_same_csp_and_host_rules() {
         }
     }
     // So is every other page of a store, on its host only.
-    for uri in ["/shop", "/posts", "/post/how-i-ship"] {
+    for uri in ["/shop", "/posts", "/blog/how-i-ship"] {
         let page = get(store, uri).await;
         assert_eq!(page.status(), StatusCode::OK, "{uri}");
         assert_eq!(page.headers()["content-security-policy"], index_csp);
@@ -246,19 +246,20 @@ async fn product_pages_serve_the_storefront_with_the_same_csp_and_host_rules() {
             );
         }
     }
-    let too_long: &'static str = Box::leak(format!("/p/{}", "x".repeat(65)).into_boxed_str());
+    let too_long: &'static str = Box::leak(format!("/shop/{}", "x".repeat(65)).into_boxed_str());
     for (host, uri) in [
-        (store, "/p/bad%20sku"),
-        (store, "/p/bad%2Fsku"),
-        (store, "/p/%3Cscript%3E"),
+        (store, "/shop/bad%20sku"),
+        (store, "/shop/bad%2Fsku"),
+        (store, "/shop/%3Cscript%3E"),
         (store, too_long),
-        (store, "/p/"),
-        (store, "/post/bad%20id"),
+        (store, "/shop/"),
+        (store, "/Shop/guide"),
+        (store, "/v1/guide"),
         (store, "/Library"),
         (store, "/a.b"),
         ("stor:8081", "/library"),
-        ("stor:8081", "/p/guide"),
-        ("unknown.stor.localhost:8081", "/p/guide"),
+        ("stor:8081", "/shop/guide"),
+        ("unknown.stor.localhost:8081", "/shop/guide"),
     ] {
         let response = get(host, uri).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{host}{uri}");
@@ -757,7 +758,7 @@ async fn canonical_proof_route_works_on_store_host_without_alias() {
     for (path, status) in [
         ("/v1/altcha?purpose=checkout", StatusCode::OK),
         ("/api/v1/altcha?purpose=checkout", StatusCode::NOT_FOUND),
-        ("/api/altcha?purpose=checkout", StatusCode::NOT_FOUND),
+        ("/v1/altcha/checkout", StatusCode::NOT_FOUND),
     ] {
         let response = stortop::http::router(app.clone())
             .oneshot(

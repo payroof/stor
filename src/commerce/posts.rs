@@ -61,6 +61,8 @@ pub struct Post {
     /// The section it is in, by slug, and its place in the tab.
     pub section: String,
     pub position: i64,
+    /// What its address ends with.
+    pub slug: String,
     /// Unix seconds, when it appears.
     pub published: i64,
     /// What opens it. Empty: everyone.
@@ -210,11 +212,14 @@ pub struct Offer {
     pub title: String,
     pub price: String,
     pub access: Option<String>,
+    /// The page it is read about on.
+    pub path: Option<String>,
 }
 /// A post as the viewer sees it.
 pub struct Item {
     pub id: String,
     pub section: String,
+    pub path: String,
     pub published: i64,
     pub updated: i64,
     pub summary: Summary,
@@ -261,6 +266,7 @@ pub async fn feed(
     ask: &Ask<'_>,
 ) -> anyhow::Result<(Vec<Item>, bool)> {
     let holdings = serde_json::to_string(&viewer.holdings(app, store, now).await?)?;
+    let paths = super::pages::paths(app, store).await?;
     let offers: Vec<Offer> = sqlx::query(
         "SELECT p.sku,p.kind,p.title,t.price,p.access FROM products p
          JOIN prices t ON t.store_id=p.store_id AND t.sku=p.sku AND t.tier=''
@@ -278,6 +284,7 @@ pub async fn feed(
         title: r.get("title"),
         price: r.get("price"),
         access: r.get("access"),
+        path: paths.get(r.get::<&str, _>("sku")).cloned(),
     })
     .collect();
     let mut offered: Vec<&str> = offers.iter().map(|o| o.sku.as_str()).collect();
@@ -297,7 +304,7 @@ pub async fn feed(
            WHERE p.store_id=?1 AND p.published_at<=?2 AND (?5 IS NULL OR p.id=?5)
              AND (?6 IS NULL OR (p.published_at,p.id)<(?6,?7))
              AND (?10 IS NULL OR p.section=?10))
-         SELECT id,section,published_at,updated_at,summary_json,sealed,free,free OR held AS open
+         SELECT id,section,slug,published_at,updated_at,summary_json,sealed,free,free OR held AS open
          FROM seen WHERE free OR held OR (offered AND NOT ?8)
          ORDER BY CASE WHEN ?11 THEN position END,published_at DESC,id DESC LIMIT ?9",
     )
@@ -354,6 +361,7 @@ pub async fn feed(
             updated: r.get("updated_at"),
             summary: serde_json::from_str(r.get("summary_json"))?,
             free: r.get("free"),
+            path: super::pages::path(r.get("section"), r.get("slug")),
             section: r.get("section"),
             id,
             content,
@@ -458,6 +466,7 @@ mod tests {
             id: "a".into(),
             section: "posts".into(),
             position: 1,
+            slug: "a".into(),
             published: 100,
             requires: requires.iter().map(|r| r.to_string()).collect(),
             summary: Summary {

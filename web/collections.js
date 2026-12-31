@@ -1,11 +1,11 @@
 // Posts laid out as something else than a feed: files to take, things to play, pictures on
 // a wall, lessons in order. Each says what is free, and what opens the rest.
 import { icon, node, safeURL } from "./ui.js";
-import { contentsLabel, fileName, fileNode, formatOf, offerButtons, picture, postPath, previewOf } from "./posts.js";
+import { contentsLabel, fileName, fileNode, formatOf, offerButtons, picture, previewOf } from "./posts.js";
 
 const reads = (post) => {
   const link = node("a", post.title || "Untitled");
-  link.href = postPath(post.id);
+  link.href = post.path;
   link.dataset.nav = "";
   return link;
 };
@@ -104,7 +104,7 @@ export function mediaCard(post, { unlock }) {
 /** A picture that leads to its post. */
 export function postTile(post) {
   const tile = node("a", null, "wall-tile");
-  tile.href = postPath(post.id);
+  tile.href = post.path;
   tile.dataset.nav = "";
   const cover = coverOf(post);
   const text = node("span", null, "wall-text");
@@ -144,7 +144,7 @@ export function outlineNode(posts) {
       number++;
       const row = node("li");
       const link = node("a", null, `lesson${post.locked ? " locked" : ""}`);
-      link.href = postPath(post.id);
+      link.href = post.path;
       link.dataset.nav = "";
       const text = node("span", null, "lesson-text");
       text.append(node("strong", post.title || "Untitled"));
@@ -172,7 +172,7 @@ export function lessonNav(posts, id) {
   const step = (post, label, symbol, className) => {
     if (!post) return node("span");
     const link = node("a", null, `lesson-step ${className}`);
-    link.href = postPath(post.id);
+    link.href = post.path;
     link.dataset.nav = "";
     const text = node("span");
     text.append(node("small", label, "muted"), node("strong", post.title || "Untitled"));

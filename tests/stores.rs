@@ -238,7 +238,7 @@ impl Source for Memory {
 const USDC: &str = "eip155:1/erc20:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
 /// The merchant's tabs in these tests stand in an order of their own, with a column Stor
 /// doesn't know: it finds its columns by name.
-const PRODUCT_HEADER: [&str; 26] = [
+const PRODUCT_HEADER: [&str; 27] = [
     "SKU",
     "Title",
     "Description",
@@ -263,12 +263,13 @@ const PRODUCT_HEADER: [&str; 26] = [
     "Goal",
     "Tags",
     "Files",
+    "Slug",
     "Left",
     "Status",
 ];
-const POST_HEADER: [&str; 13] = [
+const POST_HEADER: [&str; 14] = [
     "Publish", "Access", "Title", "Body", "Media", "ID", "Price", "Teaser", "Layout", "Status",
-    "Section", "Chapter", "Preview",
+    "Section", "Chapter", "Preview", "Slug",
 ];
 const ACCESS_HEADER: [&str; 7] = ["Key", "SKU", "Product", "From", "Until", "Revoked", "Order"];
 
@@ -513,7 +514,7 @@ async fn one_request_maps_a_subdomain_to_a_prepared_sheet_for_good() {
     let access: Vec<(&str, &str)> = posts[1..]
         .iter()
         .filter(|r| matches!(r[2].as_str(), "blog" | ""))
-        .map(|r| (r[5].as_str(), r[6].as_str()))
+        .map(|r| (r[6].as_str(), r[7].as_str()))
         .collect();
     assert_eq!(
         access,
@@ -734,7 +735,7 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
     );
 
     // A mistake is reported in the sheet. The last good catalog stays live.
-    memory.set("sheet", "Products", 1, 5, "25 DAI");
+    memory.set("sheet", "Products", 1, 6, "25 DAI");
     stortop::source::sync(&app, &shop).await.unwrap();
     assert_eq!(
         status_line(&memory),
@@ -742,7 +743,7 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
     );
     // On its row too, and the rows beside it say how they stand.
     let rows = memory.tab("sheet", "Products").rows;
-    let written = |row: usize| rows[row][13..16].to_vec();
+    let written = |row: usize| rows[row][14..17].to_vec();
     assert_eq!(written(1), ["0", "40", "Fix: DAI is not in the Tokens tab"]);
     assert_eq!(written(4), ["0", "200", "On sale"]);
     // What is left of options and places is told together: 50 shirts, 84 seats.
@@ -758,7 +759,7 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
     .unwrap();
     assert_eq!(live, 36);
     // An unchanged key is not connected again.
-    memory.set("sheet", "Products", 1, 5, "25 usdc\n0.01 ETH");
+    memory.set("sheet", "Products", 1, 6, "25 usdc\n0.01 ETH");
     stortop::source::sync(&app, &shop).await.unwrap();
     assert_eq!(status_line(&memory), "Live · 36 products · 18 posts");
     assert_eq!(
@@ -1609,7 +1610,7 @@ async fn a_wrong_post_names_its_row_and_the_last_good_reading_stays() {
     stortop::source::sync(&app, &shop).await.unwrap();
     assert_eq!(memory.tab("sheet", "Posts").rows[1][9], "Live");
     // The body is kept sealed, bound to its post: it can't be swapped between posts.
-    sqlx::query("INSERT INTO posts(store_id,id,section,position,published_at,updated_at,summary_json,sealed,digest) SELECT store_id,'copy',section,9,0,0,summary_json,sealed,digest FROM posts")
+    sqlx::query("INSERT INTO posts(store_id,id,section,slug,position,published_at,updated_at,summary_json,sealed,digest) SELECT store_id,'copy',section,'copy',9,0,0,summary_json,sealed,digest FROM posts")
         .execute(&app.db)
         .await
         .unwrap();
@@ -1809,8 +1810,8 @@ async fn a_locked_post_says_what_opens_it_and_a_subscription_or_its_price_does()
     assert_eq!(
         inside["unlock"],
         json!([
-            {"sku": "inside", "kind": "post", "title": "Inside", "price": "2 USDC", "access": "lifetime"},
-            {"sku": "club", "kind": "subscription", "title": "The club", "price": "10 USDC", "access": "1 month"}
+            {"sku": "inside", "kind": "post", "title": "Inside", "price": "2 USDC", "access": "lifetime", "path": "/blog/inside"},
+            {"sku": "club", "kind": "subscription", "title": "The club", "price": "10 USDC", "access": "1 month", "path": "/membership/club"}
         ])
     );
     // Nothing of what is inside, in the feed or on the post's own page.
@@ -1995,7 +1996,7 @@ async fn marks_follow_the_row_they_were_made_for() {
     let marks = || -> Vec<(String, String)> {
         memory.tab("sheet", "Products").rows[1..]
             .iter()
-            .map(|r| (r[24].clone(), r[25].clone()))
+            .map(|r| (r[25].clone(), r[26].clone()))
             .collect()
     };
     let on = |left: &str| (left.to_string(), "On sale".to_string());
@@ -2022,10 +2023,10 @@ async fn marks_follow_the_row_they_were_made_for() {
     assert!(!*memory.shuffle.lock().unwrap());
     let rows = memory.tab("sheet", "Products").rows;
     assert_eq!(
-        (rows[1][0].as_str(), rows[1][25].as_str()),
+        (rows[1][0].as_str(), rows[1][26].as_str()),
         ("c", "On sale")
     );
-    assert!(rows[3][25].starts_with("Fix: Stock"), "{:?}", rows[3]);
+    assert!(rows[3][26].starts_with("Fix: Stock"), "{:?}", rows[3]);
     stortop::source::sync(&app, &shop).await.unwrap();
     assert_eq!(marks(), [on("2"), on(""), on("4")]);
 }
@@ -5422,5 +5423,153 @@ async fn the_files_of_a_product_open_for_its_buyers_while_they_hold_it() {
             assert_eq!(order["status"], "delivered");
             assert!(order["items"][0]["files"].is_null(), "{order}");
         }
+    }
+}
+
+/// Where an address leads: the page's status, and the address it sends on to.
+async fn visit(app: &App, path: &str) -> (StatusCode, Option<String>) {
+    let (status, headers, _) = fetch(app, SHOP, path, &[]).await;
+    let to = headers
+        .get("location")
+        .map(|v| v.to_str().unwrap().to_string());
+    (status, to)
+}
+
+#[tokio::test]
+async fn every_address_is_the_merchants_and_one_left_behind_leads_on() {
+    let (app, memory, shop) = live_named(
+        &[
+            &[
+                ("SKU", "sku-1"),
+                ("Show", "true"),
+                ("Title", "Mug"),
+                ("Price", "S: 5 USDC\nL: 6 USDC"),
+                ("Section", "shop, blog"),
+                ("Slug", "enamel-mug"),
+            ],
+            &[
+                ("SKU", "club"),
+                ("Show", "true"),
+                ("Title", "Club"),
+                ("Price", "5 USDC"),
+                ("Duration", "1 month"),
+                ("Section", "membership"),
+            ],
+        ],
+        &[
+            &[
+                ("ID", "p1"),
+                ("Publish", "2020-01-01"),
+                ("Title", "Hello"),
+                ("Body", "Hi"),
+                ("Access", "club"),
+                ("Section", "blog"),
+                ("Slug", "hello"),
+            ],
+            &[
+                ("Publish", "2020-01-02"),
+                ("Title", "Made of its title"),
+                ("Section", "blog"),
+            ],
+        ],
+    )
+    .await;
+    assert_eq!(status_line(&memory), "Live · 2 products · 2 posts");
+    let found = async |path: &str| {
+        let (status, page, _) =
+            call(&app, "GET", SHOP, &format!("/v1/pages{path}"), None, &[]).await;
+        (status == StatusCode::OK).then(|| {
+            (
+                page["kind"].clone(),
+                page["id"].clone(),
+                page["path"].clone(),
+            )
+        })
+    };
+    let is = |kind: &str, id: &str, path: &str| Some((json!(kind), json!(id), json!(path)));
+    // The section it names first and its Slug, else its SKU or the ID.
+    let buyer = Buyer::visit(&app, "shop").await;
+    assert_eq!(
+        buyer.product(&app, "sku-1").await["path"],
+        "/shop/enamel-mug"
+    );
+    assert_eq!(
+        buyer.product(&app, "club").await["path"],
+        "/membership/club"
+    );
+    assert_eq!(
+        found("/shop/enamel-mug").await,
+        is("product", "sku-1", "/shop/enamel-mug")
+    );
+    assert_eq!(found("/blog/hello").await, is("post", "p1", "/blog/hello"));
+    let made = "/blog/made-of-its-title";
+    assert_eq!(found(made).await, is("post", "made-of-its-title", made));
+    // One address each: not by the SKU, nor in the other section it is in.
+    for nowhere in [
+        "/shop/sku-1",
+        "/blog/enamel-mug",
+        "/blog/p1",
+        "/p/sku-1",
+        "/post/p1",
+    ] {
+        assert_eq!(found(nowhere).await, None, "{nowhere}");
+    }
+    assert_eq!(
+        visit(&app, "/shop/enamel-mug").await,
+        (StatusCode::OK, None)
+    );
+    // Whatever shows an item says where it is: posts, what opens them, the bag, an order.
+    let (_, posts, _) = feed(&app, (Some(ANYONE), None), "").await;
+    assert_eq!(posts["posts"][1]["path"], "/blog/hello");
+    assert_eq!(posts["posts"][1]["unlock"][0]["path"], "/membership/club");
+    let order = buy(&app, &shop, &buyer, "sku-1~L").await;
+    assert_eq!(order["items"][0]["path"], "/shop/enamel-mug");
+    let (_, bag) = buyer
+        .send(
+            &app,
+            "PUT",
+            "/v1/cart/sku-1~S",
+            Some(json!({"quantity": 1})),
+        )
+        .await;
+    assert_eq!(bag["items"][0]["path"], "/shop/enamel-mug");
+
+    // Renamed, then moved: every address it had leads to where it is now, in one step.
+    let column = |header: &[&str], name: &str| header.iter().position(|c| *c == name).unwrap();
+    let (slug, section) = (
+        column(&PRODUCT_HEADER, "Slug"),
+        column(&PRODUCT_HEADER, "Section"),
+    );
+    memory.set("sheet", "Products", 1, slug, "cup");
+    stortop::source::sync(&app, &shop).await.unwrap();
+    memory.set("sheet", "Products", 1, section, "advertise");
+    stortop::source::sync(&app, &shop).await.unwrap();
+    memory.set("sheet", "Posts", 1, column(&POST_HEADER, "Slug"), "welcome");
+    stortop::source::sync(&app, &shop).await.unwrap();
+    for (old, new) in [
+        ("/shop/enamel-mug", "/advertise/cup"),
+        ("/shop/cup", "/advertise/cup"),
+        ("/blog/hello", "/blog/welcome"),
+    ] {
+        let to = (StatusCode::TEMPORARY_REDIRECT, Some(new.to_string()));
+        assert_eq!(visit(&app, old).await, to, "{old}");
+    }
+    // An address left behind can be taken: what stands there now is what it shows.
+    memory.set("sheet", "Products", 2, section, "shop");
+    memory.set("sheet", "Products", 2, slug, "cup");
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert_eq!(visit(&app, "/shop/cup").await, (StatusCode::OK, None));
+    assert_eq!(found("/shop/cup").await, is("product", "club", "/shop/cup"));
+    // Two things can't stand at one address, a product and a post neither.
+    memory.set("sheet", "Products", 1, section, "blog");
+    memory.set("sheet", "Products", 1, slug, "welcome");
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert_eq!(
+        status_line(&memory),
+        "Error: Posts row 2: /blog/welcome is the address of Products row 2 already. Write another Slug"
+    );
+    // Neither is anything Stor's own, whatever it is asked.
+    for path in ["/v1/nothing", "/media/nothing", "/stor/a%20b"] {
+        assert_eq!(visit(&app, path).await.0, StatusCode::NOT_FOUND, "{path}");
     }
 }

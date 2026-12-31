@@ -156,8 +156,10 @@ pub const SLUG_MAX: usize = 40;
 pub const TITLE_MAX: usize = 60;
 pub const DESCRIPTION_MAX: usize = 300;
 
-/// A section's address: lowercase letters, digits and inner hyphens. The two words Stor
-/// answers itself on every host can't be one.
+/// What Stor's own addresses begin with.
+pub const RESERVED: [&str; 4] = ["healthz", "readyz", "v1", "media"];
+/// A section's address: lowercase letters, digits and inner hyphens. The words Stor's own
+/// addresses begin with can't be one.
 pub fn valid_slug(slug: &str) -> bool {
     slug.len() <= SLUG_MAX
         && valid_sku(slug)
@@ -166,7 +168,7 @@ pub fn valid_slug(slug: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !slug.starts_with('-')
         && !slug.ends_with('-')
-        && !["healthz", "readyz"].contains(&slug)
+        && !RESERVED.contains(&slug)
 }
 
 /// What a store without a Sections tab has: a section for each type of product, in the order
@@ -345,12 +347,12 @@ mod tests {
     }
     #[test]
     fn a_section_has_a_plain_address() {
-        for good in ["shop", "e-books", "2027", "media", "p"] {
+        for good in ["shop", "e-books", "2027", "p"] {
             assert!(valid_slug(good), "{good}");
         }
         let long = "x".repeat(SLUG_MAX + 1);
         for bad in [
-            "", "Shop", "a b", "a.b", "-a", "a-", "healthz", "readyz", "a/b", &long,
+            "", "Shop", "a b", "a.b", "-a", "a-", "healthz", "readyz", "v1", "media", "a/b", &long,
         ] {
             assert!(!valid_slug(bad), "{bad}");
         }

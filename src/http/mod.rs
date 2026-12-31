@@ -14,7 +14,7 @@ use axum::{
     extract::{ConnectInfo, FromRequest, Path, Query, Request, State},
     http::{HeaderValue, Method, StatusCode},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Response},
+    response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post, put},
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -80,16 +80,25 @@ async fn section_page(
     }
     storefront_page(state, h).await
 }
-/// The page of one product (`/p/{sku}`) or post (`/post/{id}`).
-async fn named_page(
+/// The page of one product or post (`/{section}/{slug}`). From an address it had before, its
+/// visitor is sent on to where it is now.
+async fn item_page(
     state: State<App>,
-    Path(name): Path<String>,
+    Path((section, slug)): Path<(String, String)>,
     h: axum::http::HeaderMap,
-) -> error::Result<Html<&'static str>> {
-    if !crate::commerce::catalog::valid_sku(&name) {
+) -> error::Result<Response> {
+    use crate::commerce::pages;
+    if !pages::valid(&section, &slug) {
         return Err(error::Error::not_found());
     }
-    storefront_page(state, h).await
+    let store = crate::stores::from_host(&state.0, &h).await?;
+    let now = crate::time::now();
+    match pages::find(&state.0, &store, (&section, &slug), now).await? {
+        Some(page) if page.path != pages::path(&section, &slug) => {
+            Ok(Redirect::temporary(&page.path).into_response())
+        }
+        _ => Ok(storefront_page(state, h).await?.into_response()),
+    }
 }
 async fn index(State(app): State<App>, h: axum::http::HeaderMap) -> error::Result<Html<String>> {
     if crate::stores::management_host(&app, &h).is_ok() {
@@ -340,8 +349,7 @@ pub fn router(app: App) -> Router {
         .merge(assets::routes())
         .route("/", get(index))
         .route("/{section}", get(section_page))
-        .route("/p/{sku}", get(named_page))
-        .route("/post/{id}", get(named_page))
+        .route("/{section}/{slug}", get(item_page))
         .route("/store.css", get(storefront::stylesheet))
         .route("/store-theme.js", get(storefront::theme_script))
         .route("/healthz", get(|| async { Json(json!({"alive":true})) }))
@@ -351,6 +359,7 @@ pub fn router(app: App) -> Router {
         .route("/v1/templates/{file}", get(create::sample_table))
         .route("/v1/stores", post(create::create))
         .route("/v1/catalog", get(storefront::catalog))
+        .route("/v1/pages/{section}/{slug}", get(storefront::page))
         .route("/v1/products/{sku}/map", get(storefront::map))
         .route(
             "/v1/cart",

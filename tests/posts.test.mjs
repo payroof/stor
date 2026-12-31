@@ -141,7 +141,7 @@ test("markdown makes the elements it means", () => {
       "<details><summary>More</summary><p>hidden <strong>text</strong></p></details><p>after</p>",
     ],
     ["<details><summary>S</summary>in</details>\nafter", "<details><summary>S</summary><p>in</p></details><p>after</p>"],
-    ["[site](https://example.com) and [here](/p/pro)", '<p><a href="https://example.com/">site</a> and <a href="/p/pro">here</a></p>'],
+    ["[site](https://example.com) and [here](/membership/pro)", '<p><a href="https://example.com/">site</a> and <a href="/membership/pro">here</a></p>'],
     ["see https://example.com/a_b_c.", '<p>see <a href="https://example.com/a_b_c">https://example.com/a_b_c</a>.</p>'],
     ["[https://a.example](https://b.example)", '<p><a href="https://b.example/">https://a.example</a></p>'],
     ["", ""],
@@ -162,11 +162,12 @@ test("nothing a merchant writes becomes markup or an unsafe link", () => {
       false,
       text,
     );
-  for (const to of ["javascript:alert(1)", "data:text/html,x", "//evil.example", "/v1/cart", "/p/../v1", "/p/a?b", "https://u:p@example.com"]) {
+  for (const to of ["javascript:alert(1)", "data:text/html,x", "//evil.example", "/v1/cart", "/media/token", "/readyz", "/shop/..", "/shop/../v1", "/shop/a?b", "https://u:p@example.com"]) {
     assert.equal(linkTarget(to), null, to);
     assert.equal(rendered(`[x](${to})`).includes('href="java'), false);
   }
-  assert.deepEqual(linkTarget("/post/how-i-ship"), { href: "/post/how-i-ship", here: true });
+  for (const page of ["/", "/photos", "/blog/how-i-ship", "/medialab/v1"])
+    assert.deepEqual(linkTarget(page), { href: page, here: true });
   assert.deepEqual(linkTarget("mailto:me@example.com"), { href: "mailto:me@example.com" });
 });
 

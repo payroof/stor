@@ -1,5 +1,6 @@
 // What a page looks like while it is on its way: its shape in quiet blocks, in the colours
 // of the theme. Each says once, to those who can't see it, that it is loading.
+import { itemAt } from "./sections.js";
 import { node } from "./ui.js";
 
 const bone = (className = "") => node("span", null, `bone ${className}`.trim());
@@ -57,7 +58,6 @@ export const mapSkeleton = () => waiting("bone-map", ...times(48, () => bone("se
 /** The skeleton of the page at this address. */
 export function pageSkeleton({ pathname = "/", hash = "" } = {}) {
   if (hash.startsWith("#order/")) return orderSkeleton();
-  if (pathname.startsWith("/p/")) return productSkeleton();
-  if (pathname.startsWith("/post/")) return postsSkeleton(1);
+  if (itemAt(pathname)) return productSkeleton();
   return shopSkeleton();
 }

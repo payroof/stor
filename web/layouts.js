@@ -16,7 +16,6 @@ import {
 } from "./products.js";
 import { accessLimit, icon, node, paymentGroups, paymentOffers, safeURL, tokenTone, whenLabel } from "./ui.js";
 
-export const productPath = (sku) => `/p/${encodeURIComponent(sku)}`;
 // What a product shows of its media: the images.
 export const pictures = (product) => (product?.images || []).filter((media) => media.type === "image");
 export const soldOut = (product) =>
@@ -83,7 +82,7 @@ export { opensLabel };
 // A whole card or row leads to the product's page.
 function card(product, className) {
   const value = node("a", null, className);
-  value.href = productPath(product.sku);
+  value.href = product.path;
   value.dataset.nav = "";
   value.dataset.kind = product.kind;
   if (soldOut(product)) value.classList.add("sold-out");
@@ -171,7 +170,7 @@ function subscription(product, assets) {
   const value = node("article", null, "plan");
   if (soldOut(product)) value.classList.add("sold-out");
   const link = node("a", null, soldOut(product) ? "button secondary full" : "button full");
-  link.href = productPath(product.sku);
+  link.href = product.path;
   link.dataset.nav = "";
   link.append(node("span", soldOut(product) ? "See details" : openLabel(product)));
   link.setAttribute("aria-label", `${link.textContent}: ${product.title}`);

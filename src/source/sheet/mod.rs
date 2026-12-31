@@ -7,6 +7,7 @@ use crate::commerce::{
     ask::{self, Question},
     catalog::{self, Detail, Kind, Metadata, Price},
     hours::Hours,
+    pages,
     posts::{Display, MEMBERS},
     sections::{self, ICONS, Section, View},
 };
@@ -92,7 +93,7 @@ pub static PRODUCTS: Role = Role {
             By::You,
             Input::Text,
             130,
-            "The product's own short name: letters, digits, - . _ ~. It is the address of its page (/p/SKU). Don't change it once sold.",
+            "The product's own short name: letters, digits, - . _ ~. Orders, access and codes know it by this. Don't change it once sold.",
         ),
         column(
             "Show",
@@ -114,7 +115,14 @@ pub static PRODUCTS: Role = Role {
             By::You,
             Input::Text,
             110,
-            "Which page of the store it is on: a name from the Sections tab, or several with commas. Empty: the first section that shows its Type.",
+            "Which page of the store it is on: a name from the Sections tab, or several with commas. The first is part of its address. Empty: the first section that shows its Type.",
+        ),
+        column(
+            "Slug",
+            By::You,
+            Input::Text,
+            120,
+            "What its address ends with: /section/slug. Letters, digits, - . _ ~. Empty: its SKU. Change it when you like, old links go on working.",
         ),
         column(
             "Price",
@@ -275,7 +283,7 @@ pub static POSTS: Role = Role {
             By::Both,
             Input::Text,
             140,
-            "The address of the post (/post/ID): letters, digits, - . _ ~. Leave it empty and Stor fills it in. Don't change it once published.",
+            "The post's own short name: letters, digits, - . _ ~. Leave it empty and Stor fills it in. Don't change it once published.",
         ),
         column(
             "Publish",
@@ -290,6 +298,13 @@ pub static POSTS: Role = Role {
             Input::Text,
             110,
             "Which page of the store it is on: a name from the Sections tab whose View is feed, gallery, library, media or course. Empty: the first of them.",
+        ),
+        column(
+            "Slug",
+            By::You,
+            Input::Text,
+            120,
+            "What its address ends with: /section/slug. Letters, digits, - . _ ~. Empty: its ID. Change it when you like, old links go on working.",
         ),
         column(
             "Chapter",

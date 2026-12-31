@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.12.0] - 2026-12-31
+
+### Breaking
+- No upgrade from 0.11: start with an empty database, and add the column `Slug` to Products and Posts.
+- The addresses `/p/{sku}` and `/post/{id}` are gone. A product and a post are at `/{section}/{slug}`, both parts from the sheet.
+- A section can't be called `v1` or `media`.
+
+### Added
+- `Slug` of a product and a post: what its address ends with. Empty, it is the SKU or the ID. It can be changed freely: orders, access and codes know an item by its SKU.
+- An address left behind (another Slug, another section) leads to the new one until something else takes it.
+- Two items at one address are told on the row, with the row that has it.
+- `path` of products, posts, what unlocks a post, and the items of carts and orders; `GET /v1/pages/{section}/{slug}`.
+
+### Fixed
+- Links in Markdown to a store's own sections open in place.
+
 ## [0.11.0] - 2026-12-31
 
 ### Breaking

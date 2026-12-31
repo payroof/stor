@@ -252,6 +252,16 @@ fn tags(cell: &str) -> anyhow::Result<Vec<String>> {
     );
     Ok(tags)
 }
+/// A Slug cell, or what stands for it when it is empty.
+fn slug(cell: &str, otherwise: &str) -> anyhow::Result<String> {
+    let slug = if cell.is_empty() { otherwise } else { cell };
+    // A post without an ID gets one, and its slug with it.
+    anyhow::ensure!(
+        slug.is_empty() || pages::valid_end(slug),
+        "Slug must be 1 to 64 letters, digits, - . _ or ~"
+    );
+    Ok(slug.into())
+}
 /// The sections a cell names, at most `most`.
 fn in_sections(cell: &str, most: usize) -> anyhow::Result<Vec<String>> {
     let mut named: Vec<String> = Vec::new();
@@ -301,6 +311,8 @@ pub struct Row {
     pub kind: Kind,
     /// The sections it names, then (see [`sections::place`]) the ones it is in.
     pub sections: Vec<String>,
+    /// What its address ends with.
+    pub slug: String,
     pub tags: Vec<String>,
     pub title: String,
     pub description: String,
@@ -354,6 +366,7 @@ pub fn products(tab: &Tab) -> Result<Reading<Row>, Problem> {
                 shown,
                 kind: Kind::parse(cell("Type"), access).unwrap_or(Kind::Goods),
                 sections: Vec::new(),
+                slug: String::new(),
                 tags: Vec::new(),
                 title: cell("Title").into(),
                 description: String::new(),
@@ -451,6 +464,7 @@ pub fn products(tab: &Tab) -> Result<Reading<Row>, Problem> {
             shown,
             kind: kinds[0],
             sections: in_sections(cell("Section"), sections::PER_PRODUCT_MAX)?,
+            slug: slug(cell("Slug"), &sku)?,
             tags: tags(cell("Tags"))?,
             title: short(cell("Title"), "Title", catalog::TITLE_MAX)?,
             description: short(cell("Description"), "Description", catalog::DESCRIPTION_MAX)?,
@@ -576,6 +590,8 @@ pub struct PostRow {
     pub publish: i64,
     /// The section it names, then (see [`sections::place`]) the one it is in.
     pub sections: Vec<String>,
+    /// What its address ends with. Empty: the ID Stor makes.
+    pub slug: String,
     pub chapter: String,
     pub title: String,
     pub teaser: String,
@@ -661,6 +677,7 @@ pub fn posts(tab: &Tab) -> Result<Reading<PostRow>, Problem> {
             id: id.into(),
             publish,
             sections: in_sections(cell("Section"), 1)?,
+            slug: slug(cell("Slug"), id)?,
             chapter: short(cell("Chapter"), "Chapter", TITLE_MAX)?,
             title: short(title, "Title", TITLE_MAX)?,
             teaser: short(cell("Teaser"), "Teaser", TEASER_MAX)?,

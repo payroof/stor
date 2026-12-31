@@ -4,7 +4,7 @@ use crate::{
     commerce::{
         cart::Change,
         catalog::{Kind, Price},
-        posts,
+        pages, posts,
         sections::Section,
     },
     stores,
@@ -110,7 +110,7 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
     let now = crate::time::now();
     let rows = sqlx::query(
         "SELECT p.sku,p.kind,p.choice,p.title,p.description,p.images_json,p.access,p.held_at,
-                p.sections_json,p.tags_json,p.goal_json,p.details_json,p.sale_from,p.sale_until,p.questions_json,t.price,t.payments_json,
+                p.sections_json,p.section,p.slug,p.tags_json,p.goal_json,p.details_json,p.sale_from,p.sale_until,p.questions_json,t.price,t.payments_json,
                 (SELECT COUNT(DISTINCT payments_json) FROM prices v
                  WHERE v.store_id=p.store_id AND v.sku=p.sku AND v.tier IN
                    (SELECT tier FROM products c WHERE c.store_id=p.store_id AND c.parent=p.sku AND c.active=1)
@@ -170,6 +170,7 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
         };
         products.push(json!({
             "kind": kind, "opens": opens.len(), "campaign": campaign,
+            "path": pages::path(row.get("section"), row.get("slug")),
             "tags": serde_json::from_str::<Value>(row.get("tags_json"))?,
             "choice": row.get::<String,_>("choice"), "options": options,
             // How many options or places there are, and how many can be bought now.
@@ -229,6 +230,17 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
             "home":home,"sections":sections},"status":stores::status(&app,&store).await?,"products":products,
             "assets":crate::payroof::client::store_display_assets(&app,&store).await?}),
     ))
+}
+/// `GET /v1/pages/{section}/{slug}`: what stands at an address of the store, and where it is
+/// now.
+pub async fn page(
+    State(app): State<App>,
+    Path((section, slug)): Path<(String, String)>,
+    h: HeaderMap,
+) -> Result<Json<pages::Page>> {
+    let store = stores::from_host(&app, &h).await?;
+    let found = pages::find(&app, &store, (&section, &slug), crate::time::now()).await?;
+    Ok(Json(found.ok_or_else(super::error::Error::not_found)?))
 }
 /// What the bag's access key holds already: buying it again renews it.
 async fn held(app: &App, store: &stores::StoreId, h: &HeaderMap) -> Result<BTreeSet<String>> {

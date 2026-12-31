@@ -346,8 +346,10 @@ impl Metadata {
 pub struct Product {
     pub sku: String,
     pub kind: Kind,
-    /// The sections it is in, by slug.
+    /// The sections it is in, by slug. Its address begins with the first.
     pub sections: Vec<String>,
+    /// What its address ends with.
+    pub slug: String,
     /// What it is found by within them.
     pub tags: Vec<String>,
     pub title: String,
@@ -567,6 +569,7 @@ pub fn validate_products(products: &[Product]) -> anyhow::Result<()> {
                 && p.images.len() <= MAX_IMAGES
                 && p.files.len() <= FILES_MAX
                 && p.tags.len() <= TAGS_MAX
+                && (p.sections.is_empty() || super::pages::valid_end(&p.slug))
                 && p.questions.len() <= super::ask::MAX_QUESTIONS
                 && p.from.zip(p.until).is_none_or(|(from, until)| until > from),
             "invalid product {}",

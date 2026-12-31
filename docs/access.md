@@ -78,7 +78,7 @@ between you and them.
 Link to the product page, with the key after `#access=` when you chose it:
 
 ```text
-https://shop.example.com/p/pro#access=6f1c2b0e-8d4a-4f7e-9a3b-2c5d7e9f1a2b
+https://shop.example.com/membership/pro#access=6f1c2b0e-8d4a-4f7e-9a3b-2c5d7e9f1a2b
 ```
 
 The fragment never reaches a server or a log. The storefront hands it to Stor as
@@ -166,7 +166,7 @@ To act the moment someone pays (welcome a buyer, invite them to a group), have S
 tell your own systems: see [Events](events.md).
 
 **A Mac app.** On first launch make a UUID, keep it in the Keychain, and open
-`https://shop.example.com/p/pro#access=<uuid>` for "Buy". At launch, and every few hours,
+`https://shop.example.com/membership/pro#access=<uuid>` for "Buy". At launch, and every few hours,
 ask `GET /v1/access?sku=pro` with that UUID and unlock while `active`. Keep the last
 answer to work offline until its `until`. A buyer moving to a new Mac pastes the
 key from their order (or you let them export it).
@@ -182,7 +182,7 @@ let access = try decoder.decode(Access.self, from: data)
 
 **An ad block on your site.** Make the slot a product with Type `slot`, Seats `1` and Duration
 `1 month`. Your site generates a key per advertiser and links them to
-`/p/ad-3#access=<key>`. When rendering the page, your server checks that key: active
+`/advertise/ad-3#access=<key>`. When rendering the page, your server checks that key: active
 shows the advertiser's banner, inactive shows "Advertise here" linking to the slot.
 `GET /v1/catalog` shows whether the slot is free (`available` is `1`).
 

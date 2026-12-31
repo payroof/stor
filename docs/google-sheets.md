@@ -115,8 +115,27 @@ post in the first that shows posts. A product may be in up to five sections, wit
 is in one, and its View must be `feed`, `gallery`, `library`, `media` or `course`.
 
 A section with nothing in it is not listed. **Without the Sections tab** (delete it if you don't need
-one) a store has a section for each Type it sells and one for its posts. A product and a post keep
-their addresses (`/p/<SKU>`, `/post/<ID>`) whatever section they are moved to.
+one) a store has a section for each Type it sells and one for its posts.
+
+### Addresses of pages
+
+Every address is yours: `/<Section>/<Slug>`, for a product and a post alike.
+
+| In the sheet | Its page |
+|---|---|
+| Section `photos` | `/photos`, or `/` when it is the front page |
+| Product `sku-1042`, Section `shop`, Slug `enamel-mug` | `/shop/enamel-mug` |
+| Product `mug`, Section `shop, gifts`, no Slug | `/shop/mug` |
+| Post `lesson-1`, Section `course`, no Slug | `/course/lesson-1` |
+
+The first section it names is the one in its address, so a product in several has one address. A Slug
+is up to 64 letters, digits, `-` `.` `_` `~`, and nothing else changes with it: orders, access and codes know a
+product by its SKU. Two things can't have one address: the row's Status says which other row has it.
+
+**Links go on working.** Change a Slug or move an item to another section, and its old addresses lead to the new
+one, until something else takes them. A section's own page has only the address it has now.
+
+A section can't be called `v1`, `media`, `healthz` or `readyz`: Stor's own addresses begin so.
 
 ## Products
 
@@ -124,11 +143,12 @@ Products are listed in the order of the rows.
 
 | Column | Who | |
 |---|---|---|
-| **SKU** | You | Up to 64 letters, digits, `-` `.` `_` `~`. Unique. It is the address of its page, `/p/<SKU>` |
+| **SKU** | You | Up to 64 letters, digits, `-` `.` `_` `~`. Unique. Orders, access and codes know it by this: don't change it once sold |
 | **Show** | You | Ticked: in the store. Unticked: hidden, and not checked for mistakes |
 | **Title** | You | What buyers read |
 | **Type** | You | What you sell, see below |
 | **Section** | You | The [sections](#sections) it is in. Empty: where its Type is shown |
+| **Slug** | You | What its [address](#addresses-of-pages) ends with. Empty: the SKU |
 | **Price** | You | An amount and a unit. Sold in several ways, a line for each: `VIP: 50 USD`. See [Options](#options) |
 | **Duration** | You | How long the buyer's access lasts: `1 month`, `30 days`, `1 year` or `lifetime`. May differ by option. Empty: it gives no access, only the Delivery. See [Access](access.md) |
 | **Stock** | You | How many you sell in all. Add to it to restock. Empty: no limit. With options, how many of each, or a line for each |
@@ -309,13 +329,14 @@ completes. A renewal obeys the window like any other purchase.
 ## Posts
 
 A post is any mix of text, images, video, audio and files, from one line to a long article. The
-newest is first (in a course, the order of the rows). Each has its own page, `/post/<ID>`.
+newest is first (in a course, the order of the rows). Each has its own page, `/<Section>/<Slug>`.
 
 | Column | Who | |
 |---|---|---|
-| **ID** | You or Stor | The post's address. Leave it empty and Stor makes one from the title. Don't change it once published |
+| **ID** | You or Stor | The post's own name. Leave it empty and Stor makes one from the title. Don't change it once published |
 | **Publish** | You | When it appears (UTC). A later date schedules it. Empty: a draft nobody sees |
 | **Section** | You | The [section](#sections) it is in. Empty: the first that shows posts |
+| **Slug** | You | What its [address](#addresses-of-pages) ends with. Empty: the ID |
 | **Chapter** | You | For a course: the part this lesson belongs to. Rows with the same chapter in a row are one |
 | **Title** | You | Optional, at most 200 characters. Required with a Price |
 | **Access** | You | Who may read it, see below |
@@ -366,7 +387,7 @@ video and audio, a card for a link or a file to open or download.
 | `**bold**`, `*italic*`, `~~struck~~`, `` `code` `` | Emphasis |
 | `- item`, `1. item`, `- [x] done` | Lists, nested by indenting |
 | `> quote` | A quote |
-| `[text](https://…)`, `[Buy](/p/pro)` | Links, also to your own products and posts |
+| `[text](https://…)`, `[Buy](/membership/pro)` | Links, also to your own products and posts |
 | `![](2)` | The 2nd file of *Media*, here in the text |
 | `![](1) ![](2) ![](3)` on a line of their own | Several, as the post's Layout says |
 | `![what it shows](https://…)` | An image from a link |

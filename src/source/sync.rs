@@ -336,6 +336,7 @@ impl Sheet<'_> {
             self.sections(&mut report, &home, &mut read, written)
                 .await?;
             listed = read.rows.iter().filter(|p| p.shown).count();
+            let shown: Vec<String> = read.rows.iter().map(|p| p.slug.clone()).collect();
             let subscriptions =
                 !read.wrong.is_empty() || read.rows.iter().any(|p| p.kind == Kind::Subscription);
             if let Some(money) = &money {
@@ -354,8 +355,13 @@ impl Sheet<'_> {
             if let Some(i) = layout.posts {
                 let tab = &self.tabs[i];
                 if let Some(mut read) = articles.and_then(|read| report.take(read)) {
+                    let slugs = shown
+                        .iter()
+                        .chain(read.rows.iter().map(|p| &p.slug))
+                        .cloned();
                     let known = Known {
                         skus: &skus,
+                        slugs: slugs.collect(),
                         subscriptions,
                     };
                     if let Some(money) = &money {
@@ -455,7 +461,8 @@ impl Sheet<'_> {
                 *named = found;
                 None
             }
-            Err(error) => whole.then_some(error),
+            // A name that isn't there may be in a row that is wrong: said once, on that row.
+            Err(error) => (whole || named.is_empty()).then_some(error),
         };
         for row in products.rows.iter_mut().filter(|p| p.shown) {
             if let Some(error) = place(&mut row.sections, row.kind) {
@@ -467,6 +474,35 @@ impl Sheet<'_> {
                 if let Some(error) = place(&mut row.sections, Kind::Post) {
                     posts.wrong.push(POSTS.wrong_at(row.at, error));
                 }
+            }
+        }
+        // Two things can't stand at one address.
+        let mut taken: BTreeMap<(String, String), String> = BTreeMap::new();
+        let mut stand = |sections: &[String], slug: &str, role: &Role, at: usize| {
+            // Without a slug it is a post whose ID Stor makes, unlike any other.
+            let (Some(section), false) = (sections.first(), slug.is_empty()) else {
+                return None;
+            };
+            let first = taken
+                .entry((section.clone(), slug.to_string()))
+                .or_insert_with(|| format!("{} row {}", role.title, at + 1));
+            (*first != format!("{} row {}", role.title, at + 1)).then(|| {
+                role.wrong_at(
+                    at,
+                    format!(
+                        "/{section}/{slug} is the address of {first} already. Write another Slug"
+                    ),
+                )
+            })
+        };
+        for row in products.rows.iter().filter(|p| p.shown) {
+            let wrong = stand(&row.sections, &row.slug, &PRODUCTS, row.at);
+            products.wrong.extend(wrong);
+        }
+        if let Some(posts) = &mut posts {
+            for row in &posts.rows {
+                let wrong = stand(&row.sections, &row.slug, &POSTS, row.at);
+                posts.wrong.extend(wrong);
             }
         }
         if whole {
@@ -793,6 +829,7 @@ impl Sheet<'_> {
                 sku: row.sku.clone(),
                 kind: row.kind,
                 sections: row.sections.clone(),
+                slug: row.slug.clone(),
                 tags: row.tags.clone(),
                 timed: sold.timed,
                 goal: row.goal.clone(),
@@ -889,12 +926,15 @@ impl Sheet<'_> {
             let drafts =
                 sheet::find(&tab.rows, "ID").map_or_else(BTreeSet::new, |at| column(tab, at));
             let id = make_id(&row.title, &|id| {
-                known.skus.contains(id) || drafts.contains(id) || ids.values().any(|k| k == id)
+                known.skus.contains(id)
+                    || known.slugs.contains(id)
+                    || drafts.contains(id)
+                    || ids.values().any(|k| k == id)
             })?;
             made.push((row.at, "ID", sheet::text(&id)));
             ids.insert(row.at, id);
         }
-        // An ID is an address people keep: it goes live only once the sheet holds it.
+        // An ID is a name people keep: it goes live only once the sheet holds it.
         if !made.is_empty() {
             let asked = made.len();
             let written = self.write(tab, &POSTS, made).await.unwrap_or_default();
@@ -908,6 +948,11 @@ impl Sheet<'_> {
             .into_iter()
             .map(|(row, sold)| {
                 let id = ids.get(&row.at).cloned().unwrap_or_default();
+                let slug = if row.slug.is_empty() {
+                    id.clone()
+                } else {
+                    row.slug.clone()
+                };
                 let mut requires = row.requires.clone();
                 if sold.is_some() {
                     requires.push(id.clone());
@@ -920,6 +965,7 @@ impl Sheet<'_> {
                     post: Post {
                         id,
                         section: row.sections.first().cloned().unwrap_or_default(),
+                        slug,
                         position: row.at as i64,
                         published: row.publish,
                         requires,
@@ -1232,6 +1278,8 @@ const PENDING: &str = "Not live yet: see STATUS in the Store tab";
 /// What a post's Access may name.
 struct Known<'a> {
     skus: &'a BTreeSet<String>,
+    /// What addresses end with already.
+    slugs: BTreeSet<String>,
     /// Some product is a subscription (or can't be told not to be).
     subscriptions: bool,
 }

@@ -347,6 +347,7 @@ pub async fn view(app: &App, store: &StoreId, customer: &[u8]) -> Result<Value> 
             )
         })
         .transpose()?;
+    let paths = super::pages::paths(app, store).await?;
     let mut items = Vec::new();
     for line in &lines {
         let mut payments = Vec::new();
@@ -360,6 +361,7 @@ pub async fn view(app: &App, store: &StoreId, customer: &[u8]) -> Result<Value> 
         items.push(json!({
             "id": line.sku, "sku": line.sku, "parent": line.parent, "title": line.title,
             "kind": line.kind,
+            "path": paths.get(line.parent.as_ref().unwrap_or(&line.sku)),
             "quantity": line.quantity, "available": line.available,
             "access": line.access, "renewal": line.renewal,
             "on_sale": line.on_sale,

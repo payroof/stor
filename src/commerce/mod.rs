@@ -10,6 +10,7 @@ pub mod codes;
 pub mod hours;
 pub mod inventory;
 pub mod order;
+pub mod pages;
 pub mod payment;
 pub mod posts;
 pub mod rules;

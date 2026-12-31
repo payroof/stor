@@ -9,8 +9,10 @@ const TAGS = new Set(["b", "strong", "i", "em", "u", "s", "del", "mark", "sub", 
 const DEPTH = 8;
 // The longest text of a link.
 const LABEL = 1000;
-// A page of this store: links to its products and posts open in place.
-const PAGE = /^\/(?:(?:p|post)\/[A-Za-z0-9._~-]{1,64}|shop|posts)?$/;
+// A page of this store: the front page, a section, or a product or post in one. They open in
+// place. What begins with one of Stor's own words is no page (see `RESERVED` in sections.rs).
+const PAGE =
+  /^\/(?!(?:healthz|readyz|v1|media)(?:\/|$))(?:[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?(?:\/(?!\.{1,2}$)[A-Za-z0-9._~-]{1,64})?)?$/;
 
 // Where a link may lead: another site, a mail address, or a page of this store.
 export function linkTarget(raw) {

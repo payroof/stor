@@ -64,6 +64,7 @@ fn roles_and_columns_are_found_by_name_wherever_they_are() {
                 "Goal",
                 "Tags",
                 "Files",
+                "Slug",
             ],
             vec!["code", "x", "5 USDC", "a", "A", "TRUE"],
         ]),
@@ -536,6 +537,9 @@ fn a_product_says_its_sections_tags_files_hours_and_goal() {
     let row = &booking.rows[0];
     assert_eq!(row.sections, ["rooms", "blog"]);
     assert_eq!(row.tags, ["Nature", "Wide"]);
+    assert_eq!(row.slug, "a");
+    let named = read(&[("Price", "5 USD"), ("Slug", "The-one")]);
+    assert_eq!(named.rows[0].slug, "The-one");
     assert_eq!(row.files, ["https://x.example/a.zip"]);
     assert!(row.hours.is_some() && row.offers[0].quantity == Some(2));
     let campaign = read(&[
@@ -573,6 +577,8 @@ fn a_product_says_its_sections_tags_files_hours_and_goal() {
             "every price of the campaign must begin with one in USD",
         ),
         (vec![("Price", "5 USD"), ("Files", "nothing")], "Files: "),
+        (vec![("Price", "5 USD"), ("Slug", "a/b")], "Slug must be"),
+        (vec![("Price", "5 USD"), ("Slug", "..")], "Slug must be"),
         (
             vec![("Price", "5 USD"), ("Section", "a b c d e f")],
             "Section names more than 5",

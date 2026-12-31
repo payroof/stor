@@ -21,7 +21,8 @@ isolation.
 | Public | `GET /v1/altcha?purpose=store` | Store-creation proof challenge |
 | Proof | `POST /v1/stores` | `subdomain`, `source`, optional `payments`, `altcha` → `201` |
 | Public | `GET /v1/altcha?purpose=checkout` | Store-bound checkout challenge |
-| Public | `GET /` · `/{section}` · `/p/{sku}` · `/post/{id}` | Storefront page, one document for all (store hosts only). A malformed `section`, `sku` or `id` is `404` |
+| Public | `GET /` · `/{section}` · `/{section}/{slug}` | Storefront page, one document for all (store hosts only). A malformed `section` or `slug` is `404`. An address a product or post had before is `307` to the one it has now |
+| Public | `GET /v1/pages/{section}/{slug}` | What stands at an address: `{"kind":"product","id":"mug","path":"/shop/mug"}`, `kind` `product` (`id` is its SKU) or `post`, `path` where it is now. Nothing: `404` |
 | Cookie | `GET /v1/catalog` · `GET /v1/cart` | Catalog / current cart |
 | Cookie | `GET /v1/products/{sku}/map` | The [places or times](#options-and-places) of a product sold by them |
 | Cookie | `POST /v1/cart` | `{"skus":["show~A5","show~A6"],"answers":["Ada"]}`: one of each, all of them or none |
@@ -96,7 +97,7 @@ each product's and post's Status and sums it up in the Store tab's STATUS (`Live
 
 A store is made of [sections](google-sheets.md#sections), each at `/{section}` and laid out by its
 `view`. One of them, `store.home`, is the front page `/`. With several, a button in the header opens a
-menu of them. A card opens the product's page at `/p/{sku}`, a post its own at `/post/{id}` (History API
+menu of them. A card opens the page of a product or a post at `/{section}/{slug}`, its `path`, both parts the merchant's (History API
 navigation: Back/Forward, reloads and shared links work, an unknown one shows a not-found
 state). A product's `kind` decides how its page looks, its button, how
 its stock is worded and whether a quantity is asked. While a page is on its way its shape is shown. The product page has a gallery of up to 5
@@ -203,6 +204,7 @@ On the tenant host, GET catalog establishes a host-only customer cookie:
   "products": [
     {
       "sku": "guide",
+      "path": "/books/guide",
       "kind": "download",
       "opens": 0,
       "tags": ["Books"],
@@ -245,6 +247,9 @@ On the tenant host, GET catalog establishes a host-only customer cookie:
   ]
 }
 ```
+
+A cart item and an order's item carry the `path` of their product or post too, `null` once the store
+no longer lists it.
 
 GET cart, PUT `cart/guide` with `{"quantity":2}`, DELETE `cart/guide`, and
 DELETE cart all return the resulting cart (200):
@@ -540,6 +545,7 @@ link as written and `type` comes from its extension (`link` otherwise).
     {
       "id": "episode-3",
       "section": "blog",
+      "path": "/blog/episode-3",
       "chapter": "",
       "published_at": "2026-10-30T00:00:00Z",
       "updated_at": "2026-10-30T00:01:12Z",
@@ -559,6 +565,7 @@ link as written and `type` comes from its extension (`link` otherwise).
     {
       "id": "field-notes",
       "section": "blog",
+      "path": "/blog/field-notes",
       "chapter": "",
       "published_at": "2026-10-28T00:00:00Z",
       "updated_at": "2026-10-28T00:00:40Z",
@@ -571,8 +578,8 @@ link as written and `type` comes from its extension (`link` otherwise).
       "free": false,
       "locked": true,
       "unlock": [
-        {"sku": "field-notes", "kind": "post", "title": "Field notes", "price": "$3", "access": "lifetime"},
-        {"sku": "club", "kind": "subscription", "title": "The club", "price": "$10", "access": "1 month"}
+        {"sku": "field-notes", "kind": "post", "title": "Field notes", "price": "$3", "access": "lifetime", "path": "/blog/field-notes"},
+        {"sku": "club", "kind": "subscription", "title": "The club", "price": "$10", "access": "1 month", "path": "/membership/club"}
       ]
     }
   ],

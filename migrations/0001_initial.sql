@@ -85,6 +85,10 @@ CREATE TABLE products (
   details_json TEXT NOT NULL DEFAULT '[]',
   -- The sections it is in, by slug, and the tags it is found by within them.
   sections_json TEXT NOT NULL DEFAULT '[]',
+  -- Its address, `/{section}/{slug}`: the first of its sections, and its own name there. Empty
+  -- for a choice, and for a post's own product: the post has the address.
+  section TEXT NOT NULL DEFAULT '',
+  slug TEXT NOT NULL DEFAULT '',
   tags_json TEXT NOT NULL DEFAULT '[]',
   -- What a campaign is to raise: `{"amount","unit"}`. What it raised is in `pledges`.
   goal_json TEXT,
@@ -119,6 +123,7 @@ CREATE TABLE products (
   CHECK(sale_until IS NULL OR sale_from IS NULL OR sale_until>sale_from)
 );
 
+CREATE INDEX product_address ON products(store_id,section,slug) WHERE section<>'';
 CREATE INDEX product_choices ON products(store_id,parent,position) WHERE parent IS NOT NULL;
 -- Times that have come, to be forgotten when nobody bought them.
 CREATE INDEX product_past ON products(sale_until) WHERE parent IS NOT NULL AND active=0 AND sale_until IS NOT NULL;
@@ -618,6 +623,8 @@ CREATE TABLE posts (
   id TEXT NOT NULL,
   -- The section it is in, by slug, and its place in the tab: a course is read in that order.
   section TEXT NOT NULL,
+  -- What its address ends with: `/{section}/{slug}`.
+  slug TEXT NOT NULL,
   position INTEGER NOT NULL,
   -- When it appears.
   published_at INTEGER NOT NULL,
@@ -634,6 +641,29 @@ CREATE TABLE posts (
 );
 CREATE INDEX posts_newest ON posts(store_id,published_at DESC,id DESC);
 CREATE INDEX posts_section ON posts(store_id,section,published_at DESC,id DESC);
+CREATE INDEX posts_address ON posts(store_id,section,slug);
+-- Where products and posts were before the merchant moved or renamed them: a link to an old
+-- address leads to the new one, unless something else stands there now. `item` is the SKU or
+-- the post's ID, whoever had the address last.
+CREATE TABLE former_addresses (
+  store_id TEXT NOT NULL REFERENCES stores(id),
+  section TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  item TEXT NOT NULL,
+  PRIMARY KEY(store_id,section,slug)
+);
+CREATE TRIGGER product_moved AFTER UPDATE OF section,slug ON products
+WHEN OLD.section<>'' AND (NEW.section<>OLD.section OR NEW.slug<>OLD.slug)
+BEGIN
+  INSERT INTO former_addresses(store_id,section,slug,item) VALUES(OLD.store_id,OLD.section,OLD.slug,OLD.sku)
+  ON CONFLICT(store_id,section,slug) DO UPDATE SET item=excluded.item;
+END;
+CREATE TRIGGER post_moved AFTER UPDATE OF section,slug ON posts
+WHEN NEW.section<>OLD.section OR NEW.slug<>OLD.slug
+BEGIN
+  INSERT INTO former_addresses(store_id,section,slug,item) VALUES(OLD.store_id,OLD.section,OLD.slug,OLD.id)
+  ON CONFLICT(store_id,section,slug) DO UPDATE SET item=excluded.item;
+END;
 -- What opens a post: SKUs (its own ID, when it has a price), orders (`ord_…`) and `members`
 -- (any subscription). Holding one of them is enough. A post with none is for everyone.
 CREATE TABLE post_access (
