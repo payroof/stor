@@ -5802,6 +5802,12 @@ async fn a_stadium_is_sold_seat_by_seat_from_its_blocks() {
         ])
     };
     assert_eq!(product().await, json!(["map", 1281, 1281, 1281]));
+    let seen = ann.send(&app, "GET", "/v1/catalog", None).await.1;
+    let cost = &seen["products"][0];
+    assert_eq!(
+        (&cost["price"], &cost["price_from"]),
+        (&json!("40 USDC"), &json!(true))
+    );
     let rows = "SELECT COUNT(*) FROM products WHERE block<>''";
     assert_eq!(count(&app, rows).await, 0);
     let (_, map) = ann.send(&app, "GET", "/v1/products/cup/map", None).await;

@@ -119,7 +119,8 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 p.sections_json,p.section,p.slug,p.tags_json,p.goal_json,p.details_json,p.sale_from,p.sale_until,p.questions_json,t.price,t.payments_json,
                 (SELECT COUNT(DISTINCT payments_json) FROM prices v
                  WHERE v.store_id=p.store_id AND v.sku=p.sku AND v.tier IN
-                   (SELECT tier FROM products c WHERE c.store_id=p.store_id AND c.parent=p.sku AND c.active=1)
+                   (SELECT tier FROM products c WHERE c.store_id=p.store_id AND c.parent=p.sku AND c.active=1
+                    UNION ALL SELECT tier FROM blocks b WHERE b.store_id=p.store_id AND b.sku=p.sku)
                 )>1 AS several,
                 CASE WHEN p.choice='' THEN s.available ELSE c.available END AS available,
                 c.total,c.open
