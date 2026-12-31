@@ -1,7 +1,7 @@
 // How each type of product is spoken of: what it is called, the action that buys it, and
 // what its remaining units are. The store's Type column decides; nothing here changes what
 // is paid or delivered.
-import { accessLimit, formatDuration, isPeriodic, parsePeriod, saleLabel } from "./ui.js";
+import { accessLimit, formatDuration, isGift, isPeriodic, parsePeriod, saleLabel } from "./ui.js";
 
 const count = (one, many) => (n) => `${n} ${n === 1 ? one : many}`;
 const kinds = {
@@ -10,21 +10,28 @@ const kinds = {
   download: { name: "Downloads", icon: "download", action: "Get the download", choose: "Choose", open: "Instant delivery", left: (n) => `${n} left`, gone: "Sold out" },
   subscription: { name: "Subscriptions", icon: "users", action: "Subscribe", choose: "Choose a plan", open: "Instant access", left: count("place left", "places left"), gone: "Full" },
   service: { name: "Services", icon: "chat", action: "Book", choose: "Pick a time", open: "Available", left: (n) => `${n} available`, gone: "Fully booked" },
+  booking: { name: "Bookings", icon: "calendar", action: "Book", choose: "Pick a time", open: "Available", left: (n) => `${n} available`, gone: "Fully booked" },
   ticket: { name: "Tickets", icon: "ticket", action: "Get tickets", choose: "Choose places", open: "Available", left: count("ticket left", "tickets left"), gone: "Sold out" },
   slot: { name: "Places", icon: "flag", action: "Book the place", choose: "Choose a place", open: "Free now", left: (n) => (n === 1 ? "Free now" : `${n} free now`), gone: "Taken" },
   donation: { name: "Support", icon: "heart", action: "Donate", choose: "Donate", open: "", left: (n) => `${n} left`, gone: "Closed" },
+  campaign: { name: "Campaigns", icon: "target", action: "Back this", choose: "Choose how much", open: "", left: (n) => `${n} left`, gone: "Ended" },
   post: { name: "Posts", icon: "post", action: "Buy this post", choose: "Buy this post", open: "Instant access", left: (n) => `${n} left`, gone: "Not for sale" },
 };
 /** What a product's type is called, and its icon. */
 export const kindOf = (product) => kinds[product?.kind] || kinds.goods;
-/** Whether it is bought by one of its options, or by places on its map. */
+/** Whether it is bought by one of its options, or by places on its map (times are places
+ *  too). */
 export const hasOptions = (product) => product?.choice === "options";
-export const hasMap = (product) => product?.choice === "map";
+export const hasMap = (product) => product?.choice === "map" || isTimed(product);
+export const isTimed = (product) => product?.choice === "hours";
+// Bought once, for the posts it opens: a course.
+const opensPosts = (product) => product?.access === "lifetime" && product.opens > 0;
 /** The label of the button that buys it, and of the one that leads to its page. */
 export const actionLabel = (product) =>
-  accessLimit(product).renewal ? "Renew" : kindOf(product).action;
+  accessLimit(product).renewal ? "Renew" : opensPosts(product) ? "Get access" : kindOf(product).action;
 export const openLabel = (product) => {
   if (product?.renewal) return "Renew";
+  if (opensPosts(product)) return "Get access";
   const compared = ["software", "subscription"].includes(product?.kind);
   return hasMap(product) || (compared && hasOptions(product) && product.options.length > 1)
     ? kindOf(product).choose
@@ -36,6 +43,7 @@ export const gathers = (product) => (product?.kind || "goods") === "goods";
  *  place on a map (unless it is held for a while: then how long). */
 export const countable = (product) =>
   isPeriodic(product?.access) ||
+  isGift(product?.kind) ||
   !(product?.access === "lifetime" || product?.place || ["download", "post"].includes(product?.kind));
 /** What follows a price: "/ month", "/ 3 months", "one-time" or nothing. */
 export function priceTerm(access) {
@@ -53,20 +61,47 @@ export function stockLabel(product) {
   const { buyable, renewal } = accessLimit(product);
   const sale = saleLabel(product);
   if (sale) return [sale, "low"];
+  if (product.on_sale === false) return [words.gone, "out"];
   if (renewal) return ["You have it", "in"];
   if (!buyable) return [words.gone, "out"];
   if (available == null) return [words.open, "in"];
+  if (isTimed(product)) return [`${product.open_choices} ${product.open_choices === 1 ? "time" : "times"} free`, "in"];
   // Of places that are drawn, how many are free says more than how many are left.
   if (hasMap(product)) return [`${available} of ${product.choices} free`, available < FEW && product.choices >= FEW * 2 ? "low" : "in"];
   if (product.kind === "slot") return [words.left(available), "in"];
   if (available < FEW) return [(words.few || words.left)(available), "low"];
   return [words.left(available), "in"];
 }
-/** The types among these products, in the order they first appear. */
-export const kindsOf = (products) => [...new Set(products.map((product) => product.kind))];
-/** Products by type, the types in that order. */
-export const byKind = (products) =>
-  kindsOf(products).map((kind) => [kind, products.filter((product) => product.kind === kind)]);
+/** The tags among these products, those most of them have first. */
+export function tagsOf(products) {
+  const counts = new Map();
+  for (const tag of products.flatMap((product) => product.tags || []))
+    counts.set(tag, (counts.get(tag) || 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1]).map(([tag]) => tag);
+}
+/** An amount in the unit of a goal: "$1,234.50", "0.25 ETH". */
+export function moneyLabel(amount, unit, locale) {
+  const number = Number(amount) || 0;
+  if (String(unit).toUpperCase() !== "USD")
+    return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 6 }).format(number)} ${unit}`;
+  const cents = Number.isInteger(number) ? 0 : 2;
+  return `$${new Intl.NumberFormat(locale, { minimumFractionDigits: cents, maximumFractionDigits: cents }).format(number)}`;
+}
+/** How a campaign is doing: what is raised of what, in percent (never 100 before the goal is
+ *  met), and how long is left. */
+export function progressOf({ campaign, on_sale_until: until, on_sale: open }, now = Date.now()) {
+  if (!campaign) return null;
+  const goal = Number(campaign.goal);
+  const percent = goal > 0 ? Math.floor((campaign.raised / goal) * 100) : 0;
+  const days = until ? Math.ceil((Date.parse(until) - now) / 86_400_000) : null;
+  return {
+    percent,
+    raised: moneyLabel(campaign.raised, campaign.unit),
+    goal: moneyLabel(campaign.goal, campaign.unit),
+    backers: `${campaign.backers} ${campaign.backers === 1 ? "backer" : "backers"}`,
+    left: days === null ? "" : days <= 0 ? "Ended" : open === false ? "" : `${days} ${days === 1 ? "day" : "days"} left`,
+  };
+}
 /** The product a SKU is of: its own, or that of an option or a place (`show~A5`). */
 export const productOf = (products, sku) =>
   products?.find((product) => product.sku === sku) ||

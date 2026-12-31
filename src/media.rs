@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 pub const IMAGES_MAX: usize = 5;
 /// Most references in a post's `Media` cell.
 pub const POST_MAX: usize = 30;
+/// Most references in a post's `Preview` cell.
+pub const PREVIEW_MAX: usize = 3;
 /// Longest external link.
 const URL_MAX: usize = 2048;
 /// Longest file name kept from Drive.
@@ -93,8 +95,15 @@ pub fn parse(cell: &str, most: usize) -> anyhow::Result<Vec<Reference>> {
     entries.into_iter().map(Reference::parse).collect()
 }
 
-/// Whether Stor serves a file of this type: images, video, audio and PDF. Anything else
-/// (a web page, a script, a Google Doc) never leaves Drive through Stor.
+/// Whether Drive has bytes to give for a file of this type. A Google Doc or a folder has none.
+pub fn downloadable(mime: &str) -> bool {
+    mime.contains('/')
+        && !mime
+            .to_lowercase()
+            .starts_with("application/vnd.google-apps")
+}
+/// Whether a browser may show a file of this type on its own: images, video, audio and PDF.
+/// Anything else (an archive, a program, a web page) is only ever saved.
 pub fn servable(mime: &str) -> bool {
     let base = mime.split(';').next().unwrap_or("").trim().to_lowercase();
     ["image/", "video/", "audio/"]
@@ -112,7 +121,8 @@ pub fn kind_of_mime(mime: &str) -> &'static str {
         .unwrap_or("file")
 }
 
-/// How clients show a link, by its file extension: `image`, `video`, `audio`, or `link`.
+/// How clients show a link, by its file extension: `image`, `video`, `audio`, `file` for
+/// what is downloaded, or `link`.
 pub fn kind_of_url(link: &str) -> &'static str {
     let Ok(url) = url::Url::parse(link) else {
         return "link";
@@ -122,6 +132,12 @@ pub fn kind_of_url(link: &str) -> &'static str {
         Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg" | "bmp") => "image",
         Some("mp4" | "webm" | "mov" | "m4v" | "ogv") => "video",
         Some("mp3" | "wav" | "ogg" | "oga" | "m4a" | "flac" | "aac" | "opus") => "audio",
+        Some(
+            "pdf" | "epub" | "mobi" | "zip" | "7z" | "rar" | "tar" | "gz" | "dmg" | "pkg" | "exe"
+            | "msi" | "apk" | "deb" | "rpm" | "appimage" | "stl" | "obj" | "3mf" | "step" | "csv"
+            | "json" | "txt" | "docx" | "xlsx" | "pptx" | "ttf" | "otf" | "woff2" | "psd" | "ai"
+            | "fig",
+        ) => "file",
         _ => "link",
     }
 }
@@ -194,9 +210,10 @@ impl<'a> Links<'a> {
             Reference::Link(url) => kind_of_url(&url),
         })
     }
-    /// A product's images as API media, public links. What the merchant lists there is an
-    /// image, even when its link has no extension to tell (an image server's often don't).
-    pub fn images(&self, references: &[String]) -> Vec<Value> {
+    /// What everyone may see of a product or a post, as API media, public links. What the
+    /// merchant lists there is an image, even when its link has no extension to tell (an
+    /// image server's often don't).
+    pub fn public(&self, references: &[String]) -> Vec<Value> {
         let expires = public_expiry(crate::time::now());
         references
             .iter()
@@ -315,7 +332,11 @@ mod tests {
         assert_eq!(kind_of_url("https://a.example/clip.webm"), "video");
         assert_eq!(kind_of_url("https://a.example/song.mp3"), "audio");
         assert_eq!(kind_of_url("https://a.example/page"), "link");
-        assert_eq!(kind_of_url("https://a.example/doc.pdf"), "link");
+        assert_eq!(kind_of_url("https://a.example/doc.pdf"), "file");
+        assert_eq!(kind_of_url("https://a.example/app-2.4.dmg"), "file");
+        // Files with bytes of their own are downloaded. A Google Doc has none.
+        assert!(downloadable("application/zip") && downloadable("text/html"));
+        assert!(!downloadable("application/vnd.google-apps.document") && !downloadable(""));
     }
     #[test]
     fn public_links_last_to_the_end_of_the_next_day_and_are_the_same_all_day() {

@@ -37,6 +37,9 @@ import {
   accessLimit,
   formatDuration,
   ACCESS_KEY,
+  GIFT_LIMIT,
+  LINE_LIMIT,
+  isGift,
   isPeriodic,
   keyTail,
   questionFields,
@@ -45,31 +48,36 @@ import {
   whenLabel,
 } from "/ui.js";
 import { article, plain } from "/markdown.js";
-import { placing, postNode, postPath } from "/posts.js";
+import { fileNode, placing, postNode, postPath } from "/posts.js";
+import { lessonNav, libraryRow, mediaCard, outlineNode, postTile, takeLink } from "/collections.js";
+import { sectionAt, sectionOf, sectionPath, sectionTiles } from "/sections.js";
+import { lengthLabel, timePicker } from "/booking.js";
 import {
   actionLabel,
-  byKind,
   countable,
   dateParts,
   gathers,
   hasMap,
   hasOptions,
+  isTimed,
   kindOf,
-  kindsOf,
   openLabel,
   priceTerm,
   productOf,
   stockLabel,
   tagline,
+  tagsOf,
 } from "/products.js";
 import {
   dateLeaf,
+  listOf,
   opensLabel,
   photo,
   pictures,
   priceLine,
   productPath,
-  sectionOf,
+  progressBar,
+  showsProducts,
   soldOut,
 } from "/layouts.js";
 import { commonOptions, mapLegend, pickable, pickedList, placeMap, totalOf } from "/map.js";
@@ -105,12 +113,17 @@ const state = {
   // The map of a product sold by places, and the SKUs of those picked.
   map: null,
   picked: new Set(),
+  // The day whose times are shown.
+  day: "",
   // Goods as cards or a compact list.
   list: false,
   // The question fields of the product page, with what the buyer typed.
   ask: null,
-  // The type of product the shop shows, or all.
-  kind: "",
+  // The section last looked at, and the tag its products are narrowed to.
+  section: "",
+  tag: "",
+  // The lessons of the course a post is in, by section.
+  outlines: new Map(),
   // The feed: the posts shown so far, where the next page starts, and how it went.
   feed: { posts: [], next: null, loading: false, failed: false, unlocked: false, at: 0 },
   // The post on its own page.
@@ -202,6 +215,7 @@ async function refresh() {
   state.cart = await request("/v1/cart");
   // What is open to the reader may have changed.
   state.feed.at = 0;
+  state.outlines.clear();
   renderCatalog();
 }
 async function load() {
@@ -220,7 +234,7 @@ async function load() {
   }
   el("store-intro").hidden = !description && !site;
   el("store-status").hidden = state.catalog.status.status === "active";
-  el("shop-tools").hidden = state.catalog.products.length <= 6;
+  renderSwitch();
   renderCart();
   if (problem) notice(problem, true);
   else if (state.adopted) notice("Your access key is in this browser now");
@@ -248,50 +262,51 @@ function viewSwitch() {
         localStorage.setItem("stor.catalog-view", list ? "list" : "cards");
       } catch {}
       renderCatalog();
-      el("catalog").querySelector('.segmented [aria-pressed="true"]')?.focus();
+      el("view-switch").querySelector('[aria-pressed="true"]')?.focus();
     });
     group.append(button);
   }
   return group;
 }
-// The tabs of a store that has both: its posts and its products. The front page is the one
-// its layout names; the other has its own address.
-const feedFirst = () => state.catalog.store.layout === "feed";
-const shopPath = () => (feedFirst() ? "/shop" : "/");
-const postsPath = () => (feedFirst() ? "/" : "/posts");
-function renderTabs(view) {
-  const { posts } = state.catalog.store;
-  const tabs = [
-    [postsPath(), "Posts", "posts"],
-    [shopPath(), "Shop", "shop"],
-  ];
-  if (!feedFirst()) tabs.reverse();
-  el("tabs").hidden = !posts || !state.catalog.products.length;
-  el("tabs").replaceChildren(
-    ...tabs.map(([href, label, name]) => {
-      const link = node("a", label, "tab");
-      link.href = href;
-      link.dataset.nav = "";
-      if (name === view) link.setAttribute("aria-current", "page");
-      return link;
-    }),
-  );
+// The section at this address (null: none of that name), and the one the visitor is in: on
+// the page of a product or a post, the one it was reached from.
+const store = () => state.catalog.store;
+const atHand = () => sectionAt(store(), location.pathname);
+const lastSection = () => store().sections.find((section) => section.slug === state.section) || null;
+const pathOf = (section) => (section ? sectionPath(store(), section.slug) : "/");
+// Shows which section this is in the header. With one there is nothing to switch to.
+function renderSwitch() {
+  const { sections } = store();
+  const current = lastSection();
+  el("sections-open").hidden = sections.length < 2;
+  el("sections-icon").replaceChildren(icon(current?.icon || "grid"));
+  el("sections-current").textContent = current?.title || "Sections";
+  el("sections-open").setAttribute("aria-label", `Sections${current ? `, now in ${current.title}` : ""}`);
 }
-function renderKinds() {
-  const kinds = kindsOf(state.catalog.products);
-  if (!kinds.includes(state.kind)) state.kind = "";
-  el("kinds").hidden = kinds.length < 2;
-  el("kinds").replaceChildren(
-    ...["", ...kinds].map((kind) => {
-      const button = node("button", null, "kind");
+el("sections-open").addEventListener("click", () => {
+  el("sections-list").replaceChildren(sectionTiles(store(), state.section));
+  openDialog("sections-dialog");
+  el("sections-list").querySelector("[aria-current]")?.focus();
+});
+// Fewer than this are seen at once: no need to look for one.
+const SEARCHED = 6;
+const productsOf = (section) => {
+  const all = new Map(state.catalog.products.map((product) => [product.sku, product]));
+  return (section?.products || []).map((sku) => all.get(sku)).filter(Boolean);
+};
+function renderTags(products) {
+  const tags = tagsOf(products);
+  if (!tags.includes(state.tag)) state.tag = "";
+  el("tags").hidden = tags.length < 2;
+  el("tags").replaceChildren(
+    ...["", ...tags].map((tag) => {
+      const button = node("button", tag || "All", "kind");
       button.type = "button";
-      button.setAttribute("aria-pressed", String(kind === state.kind));
-      if (kind) button.append(icon(kindOf({ kind }).icon));
-      button.append(node("span", kind ? kindOf({ kind }).name : "All"));
+      button.setAttribute("aria-pressed", String(tag === state.tag));
       button.addEventListener("click", () => {
-        state.kind = kind;
+        state.tag = tag;
         renderCatalog();
-        el("kinds").querySelector('[aria-pressed="true"]')?.focus();
+        el("tags").querySelector('[aria-pressed="true"]')?.focus();
       });
       return button;
     }),
@@ -304,36 +319,33 @@ const wordsOf = (product) =>
     product.description,
     ...(product.options || []).map((option) => option.name),
     ...(product.details || []).map((detail) => detail.value),
+    ...(product.tags || []),
   ]
     .join(" ")
     .toLocaleLowerCase();
-// Each type of product in its own section, the types and the products in the order of the
-// sheet: the merchant decides what comes first.
+// The products of the section, laid out by its view, in the order of the sheet: the merchant
+// decides what comes first. A section of posts has its products beside them instead.
 function renderCatalog() {
-  if (!state.catalog) return;
-  renderKinds();
+  const section = state.catalog && atHand();
+  el("shop-view").hidden = !section || !showsProducts(section.view) || !section.products.length;
+  if (el("shop-view").hidden) return;
+  const all = productsOf(section);
+  renderTags(all);
+  el("shop-tools").hidden = all.length <= SEARCHED;
+  if (el("shop-tools").hidden) el("search").value = "";
   const search = el("search").value.trim().toLocaleLowerCase();
-  const all = state.catalog.products;
   const products = all
-    .filter((product) => !state.kind || product.kind === state.kind)
+    .filter((product) => !state.tag || product.tags.includes(state.tag))
     .filter((product) => !search || wordsOf(product).includes(search));
   el("catalog-count").textContent = products.length === all.length ? "" : `${products.length} of ${all.length}`;
+  el("view-switch").replaceChildren(...(section.view === "grid" ? [viewSwitch()] : []));
   if (!products.length) {
-    const empty = emptyState(search ? "search" : "box", search ? "No matches" : "No products");
+    const empty = emptyState("search", "No matches");
     empty.classList.add("catalog-empty");
     el("catalog").replaceChildren(empty);
     return;
   }
-  const sections = byKind(products);
-  el("catalog").replaceChildren(
-    ...sections.map(([kind, list]) =>
-      sectionOf(kind, list, state.catalog.assets, {
-        named: sections.length > 1,
-        tools: kind === "goods" ? viewSwitch() : null,
-        list: state.list,
-      }),
-    ),
-  );
+  el("catalog").replaceChildren(listOf(section.view, products, state.catalog.assets, { list: state.list }));
 }
 // What is being bought on the product page: the option picked, the product itself, or for
 // one sold by places nothing until some are picked.
@@ -379,7 +391,7 @@ async function addProduct(product, count) {
     const { sku } = chosen(product);
     const latest = await request("/v1/cart");
     const quantity = Math.min(
-      100,
+      isGift(product.kind) ? GIFT_LIMIT : LINE_LIMIT,
       (latest.items.find((item) => item.sku === sku)?.quantity || 0) + count,
     );
     state.cart = await request(`/v1/cart/${encodeURIComponent(sku)}`, {
@@ -764,17 +776,15 @@ const PICKED_MOST = 20;
 function renderPlaces(product) {
   const map = state.map;
   if (!map) return;
-  const drawn = placeMap(map, {
-    picked: state.picked,
-    toggle: (sku) => {
-      togglePlace(product, sku);
-      drawn.update(state.picked);
-    },
-  });
-  state.drawn = drawn;
-  el("product-map").replaceChildren(mapLegend(map), drawn.element);
+  const picking = { picked: state.picked, toggle: (sku) => togglePlace(product, sku) };
+  const timed = isTimed(product);
+  state.drawn = timed
+    ? timePicker(map, { ...picking, day: state.day, choose: (day) => (state.day = day) })
+    : placeMap(map, picking);
+  el("product-map").replaceChildren(...(timed ? [] : [mapLegend(map)]), state.drawn.element);
   renderPicked(product);
   renderPayments(product);
+  renderFacts(product);
   updateBuy();
 }
 function togglePlace(product, sku) {
@@ -805,13 +815,14 @@ function renderFacts(product) {
   const groups = paymentGroups(product.payment_options, state.catalog.assets);
   const when = dateParts(product.date);
   const rows = [
+    ...(isTimed(product) && state.map ? [["Each", lengthLabel(state.map.minutes), ""]] : []),
     ...(when ? [["Date", when.time ? `${when.long}, ${when.time}` : when.long, ""]] : []),
     ...(product.details || []).map(({ name, value }) => [name, value, ""]),
     ...(!product.choice && accessLabel(product.access)
       ? [["Access", product.access === "lifetime" ? "Lifetime" : formatDuration(product.access, 1), ""]]
       : []),
     ...(product.opens ? [["Includes", opensLabel(product), ""]] : []),
-    ...(product.available != null ? [["Available", stockLabel(product)[0], ""]] : []),
+    ...(product.available != null && !product.campaign ? [["Available", stockLabel(product)[0], ""]] : []),
     [
       "Accepts",
       groups
@@ -831,26 +842,37 @@ function renderFacts(product) {
     }),
   );
 }
+// A way on from an address that leads nowhere.
+function homeLink() {
+  const back = node("a", null, "button secondary");
+  back.href = "/";
+  back.dataset.nav = "";
+  back.append(icon("back"), node("span", store().title));
+  return back;
+}
+// Leads back to the section something is in, and shows that section in the header.
+function backTo(id, section) {
+  state.section = section?.slug || "";
+  renderSwitch();
+  el(id).href = pathOf(section);
+  el(`${id}-label`).textContent = section?.title || store().title;
+}
 const currentProduct = () => state.catalog?.products.find((p) => p.sku === state.sku);
 function renderProduct() {
   const product = currentProduct();
   el("product-found").hidden = !product;
   el("product-missing").hidden = !!product;
-  const store = state.catalog.store.title;
+  const name = store().title;
   if (!product) {
-    const back = node("a", null, "button secondary");
-    back.href = shopPath();
-    back.dataset.nav = "";
-    back.append(icon("back"), node("span", store));
-    el("product-missing").replaceChildren(emptyState("search", "Not found", back));
-    document.title = store;
+    el("product-missing").replaceChildren(emptyState("search", "Not found", homeLink()));
+    document.title = name;
     return;
   }
-  document.title = `${product.title} · ${store}`;
+  document.title = `${product.title} · ${name}`;
   // Its type lays the page out (see layouts.css); a map takes the width it needs.
   el("product-view").dataset.kind = product.kind;
   el("product-view").dataset.choice = product.choice || "one";
-  el("product-back").href = shopPath();
+  backTo("product-back", sectionOf(store(), { sku: product.sku }, state.section));
   el("product-title").textContent = product.title;
   const leaf = dateLeaf(product.date);
   el("product-date").hidden = !leaf;
@@ -897,12 +919,20 @@ function renderProduct() {
       el("product-thumbs").append(thumb);
     });
   gallery.show(0);
+  // A sample to hear or watch.
+  const samples = (product.images || []).filter((media) => ["audio", "video"].includes(media.type) && safeURL(media.url));
+  el("product-samples").hidden = !samples.length;
+  el("product-samples").replaceChildren(...samples.map(fileNode));
+  const goal = progressBar(product);
+  el("product-goal").hidden = !goal;
+  el("product-goal").replaceChildren(...(goal ? [goal] : []));
   // The questions, filled in with what the bag line has (answers to a changed set are void).
   const kept = state.cart.items.find((item) => (item.parent || item.sku) === product.sku);
   state.ask = questionFields(product.questions || [], kept?.answers || []);
   el("product-asks").replaceChildren(state.ask.element);
   state.view = "";
   state.map = null;
+  state.day = "";
   state.picked = new Set();
   renderOptions(product);
   renderPayments(product);
@@ -959,6 +989,12 @@ function updateBuy() {
   const again = !map && !counted && ofOffer > 0;
   const periods = limit.periodic;
   el("product-quantity").hidden = !counted;
+  // How many is typed too. How long is only stepped: it reads as a time.
+  el("qty-value").hidden = !periods;
+  el("qty-input").hidden = periods;
+  el("qty-input").max = String(Math.max(1, room));
+  el("qty-input").disabled = !buyable;
+  if (document.activeElement !== el("qty-input")) el("qty-input").value = String(state.quantity);
   el("qty-value").textContent = periods
     ? formatDuration(offer.access, state.quantity)
     : String(state.quantity);
@@ -985,7 +1021,7 @@ function updateBuy() {
       ? places
         ? `${kindOf(product).action}${places > 1 ? ` · ${places}` : ""}`
         : kindOf(product).choose
-      : actionLabel({ ...offer, kind: product.kind });
+      : actionLabel({ ...offer, kind: product.kind, opens: product.opens });
   const symbol = again || gathers(product) ? "bag" : limit.renewal ? "refresh" : kindOf(product).icon;
   el("product-add").replaceChildren(icon(symbol), node("span", label));
   el("product-add").disabled = again ? state.busy : !buyable;
@@ -1282,11 +1318,22 @@ function deliveryCard({ item, units }) {
   }
   const asked = item && answersList(item);
   if (asked) card.append(asked);
+  // The files as they are now: a new version is there for whoever bought an old one.
+  if (item?.files?.length) {
+    const files = node("div", null, "delivery-files");
+    files.append(...item.files.filter((file) => safeURL(file.url)).map(takeLink));
+    card.append(files);
+  }
   for (const value of units.filter((unit) => unit.trim())) card.append(deliveryUnit(value, item));
   // A post is read where it is, and access may have opened some too.
   const product = productOf(state.catalog?.products, item?.sku);
   if (item?.kind === "post") card.append(pageLink(postPath(item.sku), "Read the post"));
-  else if (product?.opens) card.append(pageLink(postsPath(), "Read the posts"));
+  else if (product?.opens) {
+    // The posts beside it, else the first there are.
+    const beside = store().sections.filter((section) => section.posts);
+    const section = beside.find((value) => value.products.includes(product.sku)) || beside[0];
+    if (section) card.append(pageLink(pathOf(section), section.view === "course" ? "Start the course" : "See the posts"));
+  }
   return card;
 }
 function pageLink(href, label) {
@@ -1326,8 +1373,7 @@ function answersList(item) {
   for (const { question, answer } of given) list.append(node("li", `${question}: ${answer}`));
   return list;
 }
-// Each view has its own URL: the front page (/), the shop (/shop) or the posts (/posts), a
-// product (/p/<sku>), a post (/post/<id>) and one order (#order/<id>, with the page it was
+// Each view has its own URL: a section (/{slug}, and / for the front page), a product (/p/<sku>), a post (/post/<id>) and one order (#order/<id>, with the page it was
 // opened from kept underneath). History API navigation keeps Back and Forward, reloads and
 // shared links working.
 function orderInURL() {
@@ -1335,16 +1381,42 @@ function orderInURL() {
 }
 const skuInURL = () => /^\/p\/([A-Za-z0-9._~-]{1,64})$/.exec(location.pathname)?.[1] || "";
 const postInURL = () => /^\/post\/([A-Za-z0-9._~-]{1,64})$/.exec(location.pathname)?.[1] || "";
-// The front page is the posts or the shop, as the store's layout says.
-const homeView = () => {
-  if (location.pathname === "/shop") return "shop";
-  if (location.pathname === "/posts") return "posts";
-  return feedFirst() ? "posts" : "shop";
-};
 function navigate(url) {
   history.replaceState({ ...history.state, y: scrollY }, "");
   history.pushState({ app: true }, "", url);
   return route();
+}
+// The page of a section: what it is, its products, its posts.
+function renderSection(kept) {
+  const { title, sections, home } = store();
+  const section = atHand();
+  const front = section?.slug === home;
+  // The front page has one address.
+  if (front && location.pathname !== "/") history.replaceState(history.state, "", "/");
+  if (state.section !== section?.slug) {
+    state.tag = "";
+    el("search").value = "";
+    kept = false;
+  }
+  state.section = section?.slug || "";
+  renderSwitch();
+  if (!front) document.title = `${section?.title || "Not found"} · ${title}`;
+  const { description, website } = store();
+  el("store-intro").hidden = !front || (!description && !website);
+  el("section-head").hidden = !section || sections.length < 2;
+  el("section-name").textContent = section?.title || "";
+  el("section-about").textContent = section?.description || "";
+  el("section-about").hidden = !section?.description;
+  el("section-missing").hidden = !!section;
+  if (!section)
+    el("section-missing").replaceChildren(
+      sections.length ? emptyState("search", "Not found", homeLink()) : emptyState("store", "Nothing here yet"),
+    );
+  renderCatalog();
+  const posts = !!section?.posts;
+  el("posts-view").hidden = !posts;
+  el("posts-view").dataset.view = section?.view || "";
+  if (posts && !kept) loadPosts();
 }
 // How long a feed can be returned to as it was, well within the life of its media links.
 const FEED_KEPT = 10 * 60_000;
@@ -1355,10 +1427,8 @@ async function route(back = null) {
   const id = orderInURL();
   state.sku = skuInURL();
   state.post = postInURL();
-  const home = !state.sku && !state.post && homeView();
-  el("home-view").hidden = !!id || !home;
-  el("shop-view").hidden = home !== "shop";
-  el("posts-view").hidden = home !== "posts";
+  const page = !state.sku && !state.post;
+  el("home-view").hidden = !!id || !page;
   el("post-view").hidden = !!id || !state.post;
   el("product-view").hidden = !!id || !state.sku;
   el("order-panel").hidden = !id;
@@ -1371,12 +1441,8 @@ async function route(back = null) {
     document.title = state.catalog.store.title;
     postsGeneration++;
     const kept = back && Date.now() - state.feed.at < FEED_KEPT;
-    if (home) renderTabs(home);
-    if (home === "posts") {
-      if (!feedFirst()) document.title = `Posts · ${state.catalog.store.title}`;
-      if (!kept) loadPosts();
-    }
-    if (home && back?.y) window.scrollTo(0, back.y);
+    if (page) renderSection(!!kept);
+    if (page && back?.y) window.scrollTo(0, back.y);
     if (state.post) loadPost();
     if (state.sku) {
       state.quantity = 1;
@@ -1420,6 +1486,7 @@ document.addEventListener("click", (event) => {
     return;
   event.preventDefault();
   el("cart-dialog").close();
+  el("sections-dialog").close();
   navigate(link.getAttribute("href"));
 });
 el("order-back").addEventListener("click", () => {
@@ -1472,11 +1539,11 @@ function renderPosts() {
   else if (loading) el("posts").replaceChildren(...postsSkeleton().children);
   else el("posts").replaceChildren(emptyState("post", unlocked ? "Nothing unlocked yet" : "No posts yet"));
 }
-// What supports the store, beside its feed: its subscriptions and donations first.
-function renderOffers() {
-  const supports = (product) => ["subscription", "donation"].includes(product.kind);
-  const products = state.catalog.products.filter((p) => supports(p) && !soldOut(p)).slice(0, 4);
-  el("feed-offers").hidden = !feedFirst() || !products.length;
+// The products a section of posts has beside them: what opens them, what supports them.
+function renderOffers(section) {
+  const beside = section && !showsProducts(section.view);
+  const products = beside ? productsOf(section).filter((product) => !soldOut(product)) : [];
+  el("feed-offers").hidden = !products.length;
   el("feed-offers").replaceChildren(
     ...products.map((product) => {
       const card = node("a", null, "offer");
@@ -1490,22 +1557,48 @@ function renderOffers() {
     }),
   );
 }
+// How each view of posts draws one. A course is drawn whole (see `loadPosts`).
+const drawn = {
+  library: (post) => libraryRow(post, { unlock }),
+  media: (post) => mediaCard(post, { unlock }),
+  gallery: (post) => postTile(post),
+};
+const drawPost = (view, post) => (drawn[view] || ((value) => postNode(value, { unlock })))(post);
+// The lessons of a course, in order and without what is in them.
+async function outlineOf(slug) {
+  if (!state.outlines.has(slug)) {
+    const { posts } = await request(`/v1/posts?${new URLSearchParams({ section: slug, outline: "true" })}`);
+    state.outlines.set(slug, posts);
+  }
+  return state.outlines.get(slug);
+}
 async function loadPosts(more = false) {
   const generation = ++postsGeneration;
   const { unlocked } = state.feed;
   if (!more) state.feed = { posts: [], next: null, loading: false, failed: false, unlocked, at: 0 };
+  const section = atHand();
   const feed = state.feed;
   feed.loading = true;
   feed.failed = false;
-  renderOffers();
+  renderOffers(section);
+  if (!more) el("feed-filter").hidden = !unlocked;
   renderPosts();
   try {
-    const query = new URLSearchParams({ limit: "20" });
+    if (section.view === "course") {
+      state.outlines.delete(section.slug);
+      const lessons = await outlineOf(section.slug);
+      if (generation !== postsGeneration) return;
+      feed.posts = lessons;
+      feed.at = Date.now();
+      el("posts").replaceChildren(outlineNode(lessons));
+      return;
+    }
+    const query = new URLSearchParams({ limit: "20", section: section.slug });
     if (more && feed.next) query.set("cursor", feed.next);
     if (unlocked) query.set("unlocked", "true");
     const page = await request(`/v1/posts?${query}`);
     if (generation !== postsGeneration) return;
-    const added = page.posts.map((post) => postNode(post, { unlock }));
+    const added = page.posts.map((post) => drawPost(section.view, post));
     if (more) el("posts").append(...added);
     else if (added.length) el("posts").replaceChildren(...added);
     feed.posts.push(...page.posts);
@@ -1526,15 +1619,23 @@ async function loadPosts(more = false) {
 }
 async function loadPost() {
   const generation = ++postsGeneration;
-  const store = state.catalog.store.title;
-  el("post-back").href = postsPath();
+  const name = store().title;
+  backTo("post-back", lastSection());
   el("post").replaceChildren(postsSkeleton(1));
+  el("post-lessons").replaceChildren();
   try {
     const post = await request(`/v1/posts/${encodeURIComponent(state.post)}`);
     if (generation !== postsGeneration) return;
-    document.title = post.title ? `${post.title} · ${store}` : store;
+    document.title = post.title ? `${post.title} · ${name}` : name;
+    const section = sectionOf(store(), { section: post.section }, state.section);
+    backTo("post-back", section);
     el("post").replaceChildren(postNode(post, { full: true, unlock }));
     el("post").querySelector("h1")?.focus({ preventScroll: true });
+    // The way on is a convenience: without it the lesson is there all the same.
+    if (section?.view !== "course") return;
+    const lessons = await outlineOf(section.slug).catch(() => []);
+    if (generation !== postsGeneration) return;
+    el("post-lessons").replaceChildren(...[lessonNav(lessons, post.id)].filter(Boolean));
   } catch (error) {
     if (generation !== postsGeneration) return;
     const missing = error.status === 404;
@@ -1549,6 +1650,14 @@ el("feed-filter").addEventListener("click", (event) => {
   state.feed.unlocked = button.dataset.feed === "unlocked";
   loadPosts();
 });
+// One thing plays at a time.
+document.addEventListener(
+  "play",
+  (event) => {
+    for (const player of document.querySelectorAll("audio, video")) if (player !== event.target) player.pause();
+  },
+  true,
+);
 el("search").addEventListener("input", renderCatalog);
 el("cart-open").addEventListener("click", openBag);
 document
@@ -1572,6 +1681,11 @@ el("qty-plus").addEventListener("click", () => {
   state.quantity++;
   updateBuy();
 });
+el("qty-input").addEventListener("input", () => {
+  state.quantity = Math.max(1, Math.floor(Number(el("qty-input").value)) || 1);
+  updateBuy();
+});
+el("qty-input").addEventListener("change", () => (el("qty-input").value = String(state.quantity)));
 el("product-add").addEventListener("click", () => {
   const product = currentProduct();
   if (!product) return;

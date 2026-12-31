@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::Row;
 use std::collections::BTreeMap;
+/// Most units one line holds, and most of a gift, which is sold by its smallest amount.
+const UNITS_MAX: u32 = 100;
+const GIFT_MAX: u32 = 10_000;
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Line {
     pub sku: String,
@@ -24,6 +27,8 @@ pub struct Line {
     /// Units, or periods of a product with a period.
     pub quantity: u32,
     pub payments: Vec<super::catalog::Payment>,
+    /// The price of one as the merchant wrote it, without its unit.
+    pub listed: String,
     /// Units that can be bought now: none once the product is sold out or delisted. None:
     /// no limit.
     pub available: Option<i64>,
@@ -54,7 +59,7 @@ impl Line {
     /// The deliveries the line makes: one per unit, or one for the purchase of a
     /// product with a period.
     pub fn copies(&self) -> usize {
-        codes::copies(self.quantity, self.access)
+        codes::copies(self.kind, self.quantity, self.access)
     }
     /// The codes the line holds from its product's pool, if it has one.
     pub fn codes(&self) -> usize {
@@ -148,7 +153,8 @@ pub async fn lines(
 ) -> Result<Vec<Line>> {
     let rows = sqlx::query(
         "SELECT c.sku,c.quantity,c.answers_ciphertext,c.questions_hash,p.parent,p.title,p.kind,
-                t.payments_json,p.active,p.access,o.sale_from,o.sale_until,o.questions_json,
+                t.payments_json,t.amount,p.active,p.access,o.sale_from,
+                COALESCE(p.sale_until,o.sale_until) AS sale_until,o.questions_json,
                 s.available,s.pooled
          FROM carts c JOIN products p ON p.store_id=c.store_id AND p.sku=c.sku
          JOIN products o ON o.store_id=p.store_id AND o.sku=COALESCE(p.parent,p.sku)
@@ -181,7 +187,7 @@ pub async fn lines(
     for r in rows {
         let q: i64 = r.get("quantity");
         let payments = super::catalog::persisted_payments(r.get("payments_json"), &decimals)?;
-        if !(1..=100).contains(&q) {
+        if !(1..=i64::from(GIFT_MAX)).contains(&q) {
             return Err(Error::internal());
         }
         for p in &payments {
@@ -230,6 +236,7 @@ pub async fn lines(
             kind: Kind::stored(r.get("kind")),
             quantity: q as u32,
             payments,
+            listed: r.get("amount"),
             available,
             access,
             on_sale,
@@ -415,7 +422,7 @@ pub async fn change(
             quantity,
             answers,
         } => {
-            if !(1..=100).contains(&quantity) {
+            if !(1..=GIFT_MAX).contains(&quantity) {
                 return Err(Error::bad("invalid_quantity"));
             }
             if !(1..=LINES_MAX).contains(&skus.len()) {
@@ -469,7 +476,8 @@ async fn put(
     answers: Option<&[String]>,
 ) -> Result<()> {
     let product = sqlx::query(
-        "SELECT p.kind,p.choice,o.questions_json,o.sale_from,o.sale_until FROM products p
+        "SELECT p.kind,p.choice,o.questions_json,o.sale_from,
+                COALESCE(p.sale_until,o.sale_until) AS sale_until FROM products p
          JOIN products o ON o.store_id=p.store_id AND o.sku=COALESCE(p.parent,p.sku)
          WHERE p.store_id=? AND p.sku=? AND p.active=1 AND o.active=1",
     )
@@ -482,8 +490,13 @@ async fn put(
     if !product.get::<&str, _>("choice").is_empty() {
         return Err(Error::bad("choice_required"));
     }
-    // A post is bought once.
-    if quantity > 1 && Kind::stored(product.get("kind")) == Kind::Post {
+    // A post is bought once, and a gift may be as large as one likes.
+    let most = match Kind::stored(product.get("kind")) {
+        Kind::Post => 1,
+        kind if kind.gift() => GIFT_MAX,
+        _ => UNITS_MAX,
+    };
+    if quantity > most {
         return Err(Error::bad("invalid_quantity"));
     }
     if !on_sale(
@@ -558,6 +571,7 @@ mod tests {
                     amount: (*amount).into(),
                 })
                 .collect(),
+            listed: "1".into(),
             available: Some(100),
             access: None,
             renewal: false,

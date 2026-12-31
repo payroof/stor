@@ -2,6 +2,7 @@
 // of a week. Nothing here knows which. A cell is a place to pick, or a label.
 import { icon, node, price, whenLabel } from "./ui.js";
 import { priceTerm } from "./products.js";
+import { timeLabel } from "./booking.js";
 
 // Past this many columns, places are seats: small squares with a short name.
 const WIDE = 9;
@@ -164,9 +165,10 @@ export function pickedList(map, picked, { asset, assets, toggle }) {
     const drop = node("button", null, "icon-button bare");
     drop.type = "button";
     drop.append(icon("close"));
-    drop.setAttribute("aria-label", `Let go of ${place.name}`);
+    const label = map.minutes ? timeLabel(place.name, map.minutes) : place.name;
+    drop.setAttribute("aria-label", `Let go of ${label}`);
     drop.addEventListener("click", () => toggle(place.sku));
-    const name = node("span", place.name);
+    const name = node("span", label);
     if (tier.name !== tier.price) name.append(node("small", tier.name, "muted"));
     row.append(name, node("strong", option ? price(option, assets) : tier.price), drop);
     list.append(row);

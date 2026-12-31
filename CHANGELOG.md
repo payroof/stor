@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.11.0] - 2026-12-31
+
+### Breaking
+- No upgrade from 0.10: start with an empty database. Add the new columns to the sheet, or delete the Products and Posts tabs and create the store again.
+- **Products** has the new columns `Section`, `Hours`, `Goal`, `Tags` and `Files`, **Posts** has `Section`, `Chapter` and `Preview`.
+- **Store**: `Home` replaces `Layout`. In `GET /v1/catalog`, `store.sections` and `store.home` replace `store.layout` and `store.posts`.
+- `/shop` and `/posts` are gone: every page is a section with an address of its own.
+
+### Added
+- **Sections**: a new optional tab with the pages of the store, each at `/{section}` with a title, an icon and a View. One is the front page. A button in the header opens a menu of them, in place of tabs and type filters. Without the tab, each type of product and the posts have a section.
+- **Fourteen views**: grid, list, shelf, gallery, showcase, plans, agenda, places, support and campaigns for products; feed, library, media and course for posts.
+- **Bookings**: the Type `booking` and the column `Hours`. Opening hours are written once for every week, with a length, a time zone, notice and closed days, and buyers pick times in a calendar.
+- **Campaigns**: the Type `campaign` with a `Goal`. Stor counts what confirmed payments bought, without a rate, and shows how far it is, by how many and how long is left.
+- **Files** of any kind, delivered with an order and downloaded by its buyers only: Drive files or links, always the current version, open for as long as the access lasts.
+- `Preview` of a post: a cover, a sample or a trailer that everyone sees. `Chapter` and the order of the rows make a course, with its contents and the way from one lesson to the next.
+- `Tags` to narrow a section down, and samples (video, audio) on a product's page.
+- `GET /v1/posts` takes `section` and `outline`.
+- A new sheet shows a store of every kind: 15 sections, 36 products and 18 posts with drawings, music and films of their own, served from the documentation site.
+
+### Changed
+- A donation or a campaign takes up to 10,000 units in a line, typed or stepped, and is thanked for once.
+- A post's Media may be files of any kind. What a browser could run is sent as an attachment, never shown.
+- The example map Timetable is replaced by Workspace: times are booked by `Hours`.
+
 ## [0.10.0] - 2026-12-29
 
 ### Breaking

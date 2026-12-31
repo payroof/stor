@@ -1,6 +1,6 @@
-// The shop's list: each type of product laid out as it is looked for. Goods are a shelf of
-// cards, software is presented, plans are compared, events stand by their date, places by
-// how many are free. A store may sell any mix: every type gets a section of its own.
+// A section's products, laid out by its view: cards, covers on a shelf, pictures on a wall,
+// plans to compare, events by their date, places by how many are free. Any type of product
+// can stand in any of them.
 import { article } from "./markdown.js";
 import { placing } from "./posts.js";
 import {
@@ -10,6 +10,7 @@ import {
   kindOf,
   openLabel,
   priceTerm,
+  progressOf,
   stockLabel,
   tagline,
 } from "./products.js";
@@ -276,40 +277,63 @@ function donation(product, assets) {
   return value;
 }
 
-const layouts = {
-  goods: { className: "product-grid", item: goods },
-  software: { className: "showcases", item: software },
-  download: { className: "shelf", item: download },
-  subscription: { className: "plans", item: subscription },
-  service: { className: "rows", item: service },
-  ticket: { className: "rows agenda", item: ticket, order: byDate },
-  slot: { className: "boards", item: slot },
-  donation: { className: "supports", item: donation },
-};
-/** The products of one type, laid out its way. `list` shows goods as a compact list. */
-export function listOf(kind, products, assets, { list = false } = {}) {
-  const { className, item, order = (value) => value } = layouts[kind] || layouts.goods;
-  const frame = node("div", null, className);
-  if (className === "product-grid" && list) frame.classList.add("product-list");
-  frame.append(...order(products).map((product) => item(product, assets)));
+// A goal and how much of it is there.
+function campaign(product, assets) {
+  const value = card(product, "campaign");
+  const body = node("span", null, "campaign-body");
+  const text = tagline(product.description);
+  body.append(
+    ...present(node("h3", product.title), text && node("span", text, "tagline"), progressBar(product), call(product)),
+  );
+  if (!product.campaign) body.append(priceLine(product, assets, "big-price"));
+  value.append(cover(product, "campaign-media"), body);
+  return value;
+}
+/** How far a campaign is. Past its goal the bar is full and the numbers go on. */
+export function progressBar(product) {
+  const progress = progressOf(product);
+  if (!progress) return null;
+  const frame = node("span", null, "goal");
+  const numbers = node("span", null, "goal-numbers");
+  numbers.append(node("strong", progress.raised), node("span", `of ${progress.goal}`, "muted"));
+  const bar = node("progress", null, "goal-bar");
+  bar.max = 100;
+  bar.value = Math.min(100, progress.percent);
+  bar.setAttribute("aria-label", `${progress.percent}% of the goal`);
+  const foot = node("span", null, "goal-foot");
+  foot.append(...[`${progress.percent}%`, progress.backers, progress.left].filter(Boolean).map((text) => node("span", text)));
+  frame.append(numbers, bar, foot);
   return frame;
 }
-/** A section of the shop, named by its type when there are others. */
-export function sectionOf(kind, products, assets, { named = true, tools = null, list = false } = {}) {
-  const section = node("section", null, "shop-section");
-  section.dataset.kind = kind;
-  const { name, icon: symbol } = kindOf({ kind });
-  section.setAttribute("aria-label", name);
-  if (named || tools) {
-    const head = node("div", null, "section-head");
-    if (named) {
-      const title = node("h2");
-      title.append(icon(symbol), node("span", name), node("small", String(products.length), "muted"));
-      head.append(title);
-    }
-    if (tools) head.append(tools);
-    section.append(head);
-  }
-  section.append(listOf(kind, products, assets, { list }));
-  return section;
+// A picture on a wall, whole, with its name and price under it.
+function tile(product, assets) {
+  const value = card(product, "wall-tile");
+  const text = node("span", null, "wall-text");
+  text.append(node("strong", product.title), priceLine(product, assets, "wall-price"));
+  value.append(cover(product, "wall-media"), text);
+  return value;
+}
+
+// How each view of products draws one, and what they stand in.
+const views = {
+  grid: { className: "product-grid", item: goods },
+  list: { className: "rows", item: service },
+  shelf: { className: "shelf", item: download },
+  gallery: { className: "wall", item: tile },
+  showcase: { className: "showcases", item: software },
+  plans: { className: "plans", item: subscription },
+  agenda: { className: "rows agenda", item: ticket, order: byDate },
+  places: { className: "boards", item: slot },
+  support: { className: "supports", item: donation },
+  campaigns: { className: "campaigns", item: campaign },
+};
+/** Whether a view lays out products (the others lay out posts). */
+export const showsProducts = (view) => view in views;
+/** Products laid out by a view. `list` shows a grid as a compact list. */
+export function listOf(view, products, assets, { list = false } = {}) {
+  const { className, item, order = (value) => value } = views[view] || views.grid;
+  const frame = node("div", null, className);
+  if (view === "grid" && list) frame.classList.add("product-list");
+  frame.append(...order(products).map((product) => item(product, assets)));
+  return frame;
 }

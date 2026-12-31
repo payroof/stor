@@ -4,14 +4,22 @@ import assert from "node:assert/strict";
 import { commonOptions, describe, neighbour, pickable, shortName, totalOf } from "../web/map.js";
 import {
   byDate,
-  byKind,
   countable,
   dateParts,
+  moneyLabel,
   openLabel,
   productOf,
+  progressOf,
   stockLabel,
   tagline,
+  tagsOf,
 } from "../web/products.js";
+import { accessLimit } from "../web/ui.js";
+
+import { readFileSync } from "node:fs";
+import { byDay, clockOf, hourLabel, lengthLabel, timeLabel } from "../web/booking.js";
+import { chaptersOf, neighbours } from "../web/collections.js";
+import { holdsLabel, sectionAt, sectionOf, sectionPath } from "../web/sections.js";
 
 const map = {
   tiers: [
@@ -79,8 +87,93 @@ test("options and places are found by their product", () => {
   assert.equal(productOf(products, "gone~A5"), undefined);
   assert.deepEqual(stockLabel(products[0]), ["12 of 40 free", "in"]);
   assert.deepEqual(products.map(openLabel), ["Choose places", "See the plans", "Buy"]);
-  assert.deepEqual(byKind(products).map(([kind, list]) => [kind, list.length]), [["ticket", 1], ["software", 2]]);
   // There is one of a seat; how long an ad is held can be chosen.
   assert.equal(countable({ kind: "ticket", place: true }), false);
   assert.equal(countable({ kind: "slot", place: true, access: "1 month" }), true);
+});
+
+const store = {
+  home: "shop",
+  sections: [
+    { slug: "shop", view: "grid", products: ["mug", "pro"], posts: 0 },
+    { slug: "blog", view: "feed", products: ["pro", "tip"], posts: 3 },
+    { slug: "support", view: "support", products: ["tip"], posts: 0 },
+  ],
+};
+test("each section has an address, and the front page the store's own", () => {
+  assert.equal(sectionPath(store, "shop"), "/");
+  assert.equal(sectionPath(store, "blog"), "/blog");
+  assert.equal(sectionAt(store, "/").slug, "shop");
+  assert.equal(sectionAt(store, "/shop").slug, "shop");
+  assert.equal(sectionAt(store, "/blog/").slug, "blog");
+  for (const nowhere of ["/gone", "/p/mug", "/Blog"]) assert.equal(sectionAt(store, nowhere), null);
+  assert.equal(sectionAt({ home: null, sections: [] }, "/"), null);
+});
+
+test("a product leads back to the section it was reached from", () => {
+  assert.equal(sectionOf(store, { sku: "pro" }, "blog").slug, "blog");
+  assert.equal(sectionOf(store, { sku: "pro" }, "").slug, "shop");
+  assert.equal(sectionOf(store, { sku: "mug" }, "blog").slug, "shop");
+  assert.equal(sectionOf(store, { sku: "tip" }).slug, "support");
+  assert.equal(sectionOf(store, { section: "blog" }).slug, "blog");
+  assert.equal(sectionOf(store, { sku: "gone" }), null);
+  assert.equal(holdsLabel(store.sections[1]), "2 products · 3 posts");
+});
+
+test("every icon and view a sheet offers is drawn here", () => {
+  const rust = readFileSync(new URL("../src/commerce/sections.rs", import.meta.url), "utf8");
+  const ui = readFileSync(new URL("../web/ui.js", import.meta.url), "utf8");
+  const words = (name) => [...new RegExp(`${name}: \\[&str; \\d+\\] = \\[([^\\]]+)\\]`).exec(rust)[1].matchAll(/"(\w+)"/g)].map((m) => m[1]);
+  for (const icon of words("ICONS")) assert.match(ui, new RegExp(`^  ${icon}: "M`, "mi"), icon);
+  const layouts = readFileSync(new URL("../web/layouts.js", import.meta.url), "utf8");
+  const posts = ["feed", "library", "media", "course"];
+  for (const view of words("NAMES").filter((name) => !posts.includes(name)))
+    assert.match(layouts, new RegExp(`^  ${view}: \\{ className`, "m"), view);
+});
+
+test("a time is read by the clock there", () => {
+  assert.deepEqual(clockOf("2027-01-15 14:30"), { day: "2027-01-15", minute: 870 });
+  assert.equal(clockOf("A5"), null);
+  assert.equal(hourLabel(24 * 60), "00:00");
+  assert.equal(timeLabel("2027-01-15 23:00", 120, "en-US"), "Fri, Jan 15 · 23:00–01:00");
+  assert.equal(timeLabel("A5", 60), "A5");
+  assert.deepEqual([60, 45, 90, 120].map(lengthLabel), ["1 hour", "45 min", "1 hour 30 min", "2 hours"]);
+  const days = byDay([{ name: "2027-01-15 14:00" }, { name: "2027-01-16 09:00" }, { name: "2027-01-15 15:00" }]);
+  assert.deepEqual([...days].map(([day, list]) => [day, list.length]), [["2027-01-15", 2], ["2027-01-16", 1]]);
+});
+
+test("a campaign says how far it is, and never too soon that it is there", () => {
+  const now = Date.parse("2027-01-01T00:00:00Z");
+  const of = (raised, extra = {}) =>
+    progressOf({ campaign: { goal: "6500", unit: "USD", raised, backers: 1 }, on_sale: true, ...extra }, now);
+  assert.equal(of(6499.99).percent, 99);
+  assert.equal(of(13_000).percent, 200);
+  assert.equal(of(10).backers, "1 backer");
+  assert.equal(of(0, { on_sale_until: "2027-01-02T12:00:00Z" }).left, "2 days left");
+  assert.equal(of(0, { on_sale_until: "2026-12-31T00:00:00Z", on_sale: false }).left, "Ended");
+  assert.equal(progressOf({}), null);
+  assert.equal(moneyLabel(1234.5, "USD", "en-US"), "$1,234.50");
+  assert.equal(moneyLabel("6500", "usd", "en-US"), "$6,500");
+  assert.equal(moneyLabel(0.25, "ETH", "en-US"), "0.25 ETH");
+  assert.deepEqual(stockLabel({ kind: "campaign", on_sale: false }), ["Ended", "out"]);
+});
+
+test("a gift is as large as one likes, anything else is counted", () => {
+  assert.equal(countable({ kind: "donation" }), true);
+  assert.equal(accessLimit({ kind: "donation" }).max, 10_000);
+  assert.equal(accessLimit({ kind: "goods" }).max, 100);
+  assert.equal(accessLimit({ kind: "campaign", available: 3 }).max, 3);
+});
+
+test("times are free by number, tags by how common they are", () => {
+  assert.deepEqual(stockLabel({ kind: "booking", choice: "hours", available: 9, open_choices: 8 }), ["8 times free", "in"]);
+  assert.deepEqual(tagsOf([{ tags: ["Sea"] }, { tags: ["Night", "Sea"] }, {}]), ["Sea", "Night"]);
+});
+
+test("lessons keep their order and chapters", () => {
+  const posts = [["a", "One"], ["b", "One"], ["c", ""], ["d", "Two"]].map(([id, chapter]) => ({ id, chapter }));
+  assert.deepEqual(chaptersOf(posts).map((part) => [part.title, part.posts.length]), [["One", 2], ["", 1], ["Two", 1]]);
+  const { before, after, number, total } = neighbours(posts, "b");
+  assert.deepEqual([before.id, after.id, number, total], ["a", "c", 2, 4]);
+  assert.equal(neighbours(posts, "gone"), null);
 });

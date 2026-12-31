@@ -9,6 +9,7 @@
 //! | customers with nothing at all (no bag, order or key) | [`IDLE_KEEP_DAYS`] after they were last seen |
 //! | received webhooks (to answer repeats) | `received_events_days` |
 //! | failed events | see [`crate::events`] |
+//! | times to book that nobody bought ([`crate::commerce::hours`]) | a day after they came |
 //! | proofs and rate-limit counters | until they expire |
 //!
 //! Each pass deletes at most [`BATCH`] rows of a kind (and at most [`PASSES`] batches), each
@@ -42,6 +43,7 @@ pub async fn tick(app: &App) -> anyhow::Result<u64> {
     removed += orders(app, now - EXPIRED_KEEP_DAYS * day).await?;
     removed += customers(app, now - CUSTOMER_KEEP_DAYS * day).await?;
     removed += batches(app, "DELETE FROM customers WHERE rowid IN (SELECT c.rowid FROM customers c WHERE c.seen_at<?1 AND c.access_hash IS NULL AND NOT EXISTS(SELECT 1 FROM carts k WHERE k.store_id=c.store_id AND k.customer_hash=c.id_hash) AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.store_id=c.store_id AND o.customer_hash=c.id_hash) LIMIT ?2)", now - IDLE_KEEP_DAYS * day).await?;
+    removed += batches(app, "DELETE FROM products WHERE rowid IN (SELECT p.rowid FROM products p WHERE p.parent IS NOT NULL AND p.active=0 AND p.sale_until IS NOT NULL AND p.sale_until<?1 AND NOT EXISTS(SELECT 1 FROM carts k WHERE k.store_id=p.store_id AND k.sku=p.sku) AND NOT EXISTS(SELECT 1 FROM allocations a WHERE a.store_id=p.store_id AND a.sku=p.sku) LIMIT ?2)", now - day).await?;
     Ok(removed)
 }
 

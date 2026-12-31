@@ -12,6 +12,9 @@ CREATE TABLE stores (
   source_id TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','inactive')),
   metadata_json TEXT NOT NULL,
+  -- Its pages, in order (see `Section`): the Sections tab as last read, or without one a
+  -- section for each type of product and one for the posts.
+  sections_json TEXT NOT NULL DEFAULT '[]',
   revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
   -- Where Stor writes in the source: the Store tab's status cell and the Orders tab.
   status_tab INTEGER,
@@ -56,9 +59,9 @@ CREATE TABLE products (
   sku TEXT NOT NULL,
   -- What it is (see `Kind`): how the storefront shows it. `post` is one post of the Posts
   -- tab, sold by itself: its SKU is the post's ID.
-  kind TEXT NOT NULL CHECK(kind IN ('goods','software','download','subscription','service','ticket','slot','donation','post')),
+  kind TEXT NOT NULL CHECK(kind IN ('goods','software','download','subscription','service','booking','ticket','slot','donation','campaign','post')),
   -- A product sold in several ways (`choice`) has a row of its own for each: an option
-  -- (`options`), or a place on a map (`map`). Such a row names its product in `parent`, is
+  -- (`options`), a place on a map (`map`), or a time (`hours`). Such a row names its product in `parent`, is
   -- called `name` there, and is what the bag, stock, access and orders hold. The product
   -- itself is then only shown. What a product says of itself (its description, images,
   -- questions, sale window, delivery) is kept on the product's own row alone.
@@ -66,7 +69,7 @@ CREATE TABLE products (
   name TEXT NOT NULL DEFAULT '',
   -- What the merchant wrote beside a place: `by the window`.
   note TEXT NOT NULL DEFAULT '',
-  choice TEXT NOT NULL DEFAULT '' CHECK(choice IN ('','options','map')),
+  choice TEXT NOT NULL DEFAULT '' CHECK(choice IN ('','options','map','hours')),
   -- Which of the product's prices it is sold at (see `prices`).
   tier TEXT NOT NULL DEFAULT '',
   -- Its place in the tab, which is the order the storefront lists products in.
@@ -80,12 +83,18 @@ CREATE TABLE products (
   -- else is to know of it: `[{"name","value"}]`.
   held_at INTEGER,
   details_json TEXT NOT NULL DEFAULT '[]',
+  -- The sections it is in, by slug, and the tags it is found by within them.
+  sections_json TEXT NOT NULL DEFAULT '[]',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  -- What a campaign is to raise: `{"amount","unit"}`. What it raised is in `pledges`.
+  goal_json TEXT,
   -- Whether its orders are paid to one address, the product's own, or each to its own.
   address TEXT NOT NULL DEFAULT 'product' CHECK(address IN ('product','order')),
   -- The product's media references, as written by `Reference`: `drive:<ID>` or a link.
   images_json TEXT NOT NULL DEFAULT '[]',
   -- The sale window, as the Products tab's From and Until (NULL: no limit). Before `sale_from`
-  -- the product is listed but can't be bought, from `sale_until` on it is not listed.
+  -- the product is listed but can't be bought, from `sale_until` on it is not listed. A
+  -- time has a `sale_until` of its own: it can't be bought once it has come.
   sale_from INTEGER,
   sale_until INTEGER,
   -- What the buyer is asked before adding it to the bag: `[{"text","required"}]`.
@@ -99,6 +108,8 @@ CREATE TABLE products (
   codes_reserved INTEGER NOT NULL DEFAULT 0 CHECK(codes_reserved>=0),
   active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
   delivery_ciphertext TEXT NOT NULL,
+  -- The media references of the files its buyers get, sealed like the delivery. NULL: none.
+  files_ciphertext TEXT,
   source_revision INTEGER NOT NULL,
   -- Of everything the source says of it: an unchanged product is left as it is.
   digest BLOB,
@@ -109,6 +120,8 @@ CREATE TABLE products (
 );
 
 CREATE INDEX product_choices ON products(store_id,parent,position) WHERE parent IS NOT NULL;
+-- Times that have come, to be forgotten when nobody bought them.
+CREATE INDEX product_past ON products(sale_until) WHERE parent IS NOT NULL AND active=0 AND sale_until IS NOT NULL;
 -- What a product costs, by tier: `''` for the product itself (for one with choices, the
 -- lowest, shown as `from`), and one for each other price its options or places have. Rates
 -- change these often and the products never.
@@ -119,11 +132,14 @@ CREATE TABLE prices (
   position INTEGER NOT NULL DEFAULT 0,
   -- The first price as the merchant wrote it, for display: `$25`, `25 USDC`.
   price TEXT NOT NULL,
+  -- That price without its unit.
+  amount TEXT NOT NULL,
   payments_json TEXT NOT NULL,
   PRIMARY KEY(store_id,sku,tier),
   FOREIGN KEY(store_id,sku) REFERENCES products(store_id,sku)
 );
--- How the places of a product with a map are laid out: the grid as last read.
+-- How the places of a product with a map are laid out: the grid as last read. For one sold
+-- by time, how long each is and by which clock.
 CREATE TABLE maps (
   store_id TEXT NOT NULL,
   sku TEXT NOT NULL,
@@ -156,7 +172,7 @@ CREATE TABLE carts (
   store_id TEXT NOT NULL,
   customer_hash BLOB NOT NULL,
   sku TEXT NOT NULL,
-  quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 100),
+  quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 10000),
   -- The buyer's answers to the product's questions, sealed, and a hash of the questions
   -- they answered: a changed question set makes them void.
   answers_ciphertext TEXT,
@@ -245,6 +261,28 @@ BEGIN SELECT RAISE(ABORT,'immutable_order'); END;
 CREATE TRIGGER immutable_codes BEFORE UPDATE OF codes_ciphertext ON orders
 WHEN OLD.codes_ciphertext IS NOT NULL
 BEGIN SELECT RAISE(ABORT,'immutable_codes'); END;
+
+-- What each delivered order gave to a campaign, in the unit of its goal: the listed price of
+-- what was bought, so a sum in many tokens needs no rate. Counted once, as the order is
+-- delivered.
+CREATE TABLE pledges (
+  store_id TEXT NOT NULL,
+  sku TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  amount REAL NOT NULL,
+  PRIMARY KEY(store_id,sku,order_id),
+  FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
+);
+CREATE TRIGGER pledge_order AFTER UPDATE OF status ON orders
+WHEN NEW.status='delivered' AND OLD.status<>'delivered'
+BEGIN
+  INSERT INTO pledges(store_id,sku,order_id,amount)
+  SELECT NEW.store_id,COALESCE(json_extract(value,'$.parent'),json_extract(value,'$.sku')),NEW.id,
+         SUM(CAST(json_extract(value,'$.listed') AS REAL)*json_extract(value,'$.quantity'))
+  FROM json_each(CASE WHEN json_valid(NEW.items_json) THEN NEW.items_json ELSE '[]' END)
+  WHERE json_extract(value,'$.kind')='campaign' GROUP BY 2
+  ON CONFLICT DO NOTHING;
+END;
 
 -- The order's payment addresses, one per chain the payment server watches for it, written
 -- as the order leaves `creating`. They may differ between chains: a transfer counts only
@@ -578,11 +616,15 @@ CREATE TABLE media (
 CREATE TABLE posts (
   store_id TEXT NOT NULL REFERENCES stores(id),
   id TEXT NOT NULL,
+  -- The section it is in, by slug, and its place in the tab: a course is read in that order.
+  section TEXT NOT NULL,
+  position INTEGER NOT NULL,
   -- When it appears.
   published_at INTEGER NOT NULL,
   -- When its row last changed.
   updated_at INTEGER NOT NULL,
-  -- What anyone may see of it, locked or not: `{"title","teaser","layout","media","words"}`.
+  -- What anyone may see of it, locked or not: `{"title","teaser","chapter",
+  -- "preview","layout","media","words"}`.
   summary_json TEXT NOT NULL,
   -- Its body and media, sealed like a delivery.
   sealed TEXT NOT NULL,
@@ -591,6 +633,7 @@ CREATE TABLE posts (
   PRIMARY KEY(store_id,id)
 );
 CREATE INDEX posts_newest ON posts(store_id,published_at DESC,id DESC);
+CREATE INDEX posts_section ON posts(store_id,section,published_at DESC,id DESC);
 -- What opens a post: SKUs (its own ID, when it has a price), orders (`ord_…`) and `members`
 -- (any subscription). Holding one of them is enough. A post with none is for everyone.
 CREATE TABLE post_access (

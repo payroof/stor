@@ -177,8 +177,19 @@ pub async fn setup(
         let rows = sheet::store_template(&sheet::sample_metadata(store));
         plan.place(layout.store, &sheet::STORE, rows);
     }
+    // The samples name the sample sections, so they come and stay together.
+    let samples = sheet::wants_content(&tabs, layout.products)
+        && sheet::wants_content(&tabs, layout.posts)
+        && sheet::wants_content(&tabs, layout.sections);
+    if samples {
+        plan.place(
+            layout.sections,
+            &sheet::SECTIONS,
+            sheet::sections_template(),
+        );
+    }
     let products = if sheet::wants_content(&tabs, layout.products) {
-        let rows = sheet::products_template(symbol.as_deref());
+        let rows = sheet::products_template(symbol.as_deref(), samples);
         let sold = Tab::of(0, sheet::render(&rows));
         plan.place(layout.products, &sheet::PRODUCTS, rows);
         // The maps the samples choose places on.
@@ -200,7 +211,7 @@ pub async fn setup(
         plan.place(
             layout.posts,
             &sheet::POSTS,
-            sheet::posts_template(crate::time::now(), members),
+            sheet::posts_template(crate::time::now(), members, samples),
         );
     }
     if layout.orders.is_none() {
@@ -418,6 +429,10 @@ async fn whole(
     Ok(rows)
 }
 
+/// What a product's files are sealed to: its store, itself and the reading they came with.
+fn files_aad(store: &StoreId, sku: &str, revision: i64) -> String {
+    format!("stortop:v1:{}:product:{sku}:{revision}:files", store.0)
+}
 pub fn delivery_aad(store: &StoreId, sku: &str, revision: i64) -> String {
     format!("stortop:v1:{}:product:{sku}:{revision}:delivery", store.0)
 }
@@ -544,9 +559,10 @@ async fn price(
 ) -> anyhow::Result<()> {
     for (position, tier) in p.tiers.iter().enumerate() {
         sqlx::query(
-            "INSERT INTO prices(store_id,sku,tier,position,price,payments_json) VALUES(?,?,?,?,?,?)
+            "INSERT INTO prices(store_id,sku,tier,position,price,amount,payments_json)
+             VALUES(?,?,?,?,?,?,?)
              ON CONFLICT(store_id,sku,tier) DO UPDATE SET position=excluded.position,
-                 price=excluded.price,payments_json=excluded.payments_json
+                 price=excluded.price,amount=excluded.amount,payments_json=excluded.payments_json
              WHERE position<>excluded.position OR price<>excluded.price
                 OR payments_json<>excluded.payments_json",
         )
@@ -555,6 +571,7 @@ async fn price(
         .bind(&tier.name)
         .bind(position as i64)
         .bind(&tier.price)
+        .bind(&tier.amount)
         .bind(serde_json::to_string(&tier.payments)?)
         .execute(&mut **tx)
         .await?;
@@ -602,10 +619,13 @@ impl Listed<'_> {
             (p.from, p.until),
             &p.questions,
             &p.images,
-            p.delivery.as_str(),
-            (p.grid.is_some(), p.choices.is_empty()),
+            (p.delivery.as_str(), &p.files),
+            (p.grid.is_some(), p.timed, p.choices.is_empty()),
+            (&p.sections, &p.tags, &p.goal),
         ));
-        let choice = self.choice.map(|c| (&p.sku, &c.name, &c.note, &c.tier));
+        let choice = self
+            .choice
+            .map(|c| (&p.sku, &c.name, &c.note, &c.tier, c.until));
         let what = Zeroizing::new(serde_json::to_vec(&(
             position,
             p.kind,
@@ -641,13 +661,23 @@ impl Listed<'_> {
         } else {
             String::new()
         };
+        let files = if own && !p.files.is_empty() {
+            Some(seal(
+                &app.master,
+                files_aad(store, &p.sku, revision).as_bytes(),
+                &serde_json::to_vec(&p.files)?,
+            )?)
+        } else {
+            None
+        };
         let list = |json: serde_json::Result<String>| if own { json } else { Ok("[]".into()) };
         sqlx::query(
             "INSERT INTO products
              (store_id,sku,kind,parent,name,note,choice,tier,position,title,description,held_at,
               details_json,address,images_json,capacity,delivery_ciphertext,source_revision,
-              access,sale_from,sale_until,questions_json,digest)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              access,sale_from,sale_until,questions_json,digest,sections_json,tags_json,goal_json,
+              files_ciphertext)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(store_id,sku) DO UPDATE SET kind=excluded.kind,parent=excluded.parent,
                  name=excluded.name,note=excluded.note,choice=excluded.choice,
                  tier=excluded.tier,position=excluded.position,title=excluded.title,
@@ -657,7 +687,9 @@ impl Listed<'_> {
                  access=excluded.access,sale_from=excluded.sale_from,
                  sale_until=excluded.sale_until,questions_json=excluded.questions_json,
                  delivery_ciphertext=excluded.delivery_ciphertext,
-                 source_revision=excluded.source_revision,digest=excluded.digest,active=1",
+                 source_revision=excluded.source_revision,digest=excluded.digest,
+                 sections_json=excluded.sections_json,tags_json=excluded.tags_json,
+                 goal_json=excluded.goal_json,files_ciphertext=excluded.files_ciphertext,active=1",
         )
         .bind(&store.0)
         .bind(self.sku)
@@ -665,11 +697,14 @@ impl Listed<'_> {
         .bind(self.choice.map(|_| &p.sku))
         .bind(self.choice.map_or("", |c| &c.name))
         .bind(self.choice.map_or("", |c| &c.note))
-        .bind(match (own, p.choices.is_empty(), p.grid.is_some()) {
-            (true, false, true) => "map",
-            (true, false, false) => "options",
-            _ => "",
-        })
+        .bind(
+            match (own && !p.choices.is_empty(), p.timed, p.grid.is_some()) {
+                (true, true, _) => "hours",
+                (true, false, true) => "map",
+                (true, false, false) => "options",
+                _ => "",
+            },
+        )
         .bind(self.choice.map_or("", |c| &c.tier))
         .bind(position)
         .bind(self.title())
@@ -683,13 +718,39 @@ impl Listed<'_> {
         .bind(revision)
         .bind(self.access.map(|a| a.to_string()))
         .bind(p.from.filter(|_| own))
-        .bind(p.until.filter(|_| own))
+        .bind(match self.choice {
+            Some(choice) => choice.until,
+            None => p.until,
+        })
         .bind(list(serde_json::to_string(&p.questions))?)
         .bind(digest)
+        .bind(list(serde_json::to_string(&p.sections))?)
+        .bind(list(serde_json::to_string(&p.tags))?)
+        .bind(
+            p.goal
+                .as_ref()
+                .filter(|_| own)
+                .map(serde_json::to_string)
+                .transpose()?,
+        )
+        .bind(files)
         .execute(&mut **tx)
         .await?;
         Ok(())
     }
+}
+/// The media references of a product's files, from a row that has some.
+pub fn files_of(
+    app: &App,
+    store: &StoreId,
+    r: &sqlx::sqlite::SqliteRow,
+) -> anyhow::Result<Vec<String>> {
+    let plain = open(
+        &app.master,
+        files_aad(store, r.get("sku"), r.get("source_revision")).as_bytes(),
+        r.get("files_ciphertext"),
+    )?;
+    Ok(serde_json::from_slice(&plain)?)
 }
 pub fn delivery(
     app: &App,

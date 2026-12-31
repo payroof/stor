@@ -34,7 +34,11 @@ The key can create payment addresses and nothing more. It cannot move money.
 
 You can also create the store from the Wallet. It then fills in both values for you.
 
-## 4. Add your products
+## 4. Look around, then add your products
+
+Open your store: it has a page of every kind, filled with samples. The button beside its name switches
+between them. Keep the ones that fit in the [**Sections**](google-sheets.md#sections) tab, untick or delete the rest, and name your front
+page in **Home** of the Store tab.
 
 Replace the samples in the **Products** tab. White columns are yours, grey ones are Stor's. A first
 product needs only a SKU, a title, a price and what the buyer receives, with **Show** ticked:

@@ -31,7 +31,7 @@ export function contentsLabel({ contains = {}, words = 0 } = {}) {
   return parts.join(" · ");
 }
 
-function picture(media, eager = false) {
+export function picture(media, eager = false) {
   const image = node("img");
   image.alt = String(media.name || media.alt || "");
   image.loading = eager ? "eager" : "lazy";
@@ -137,7 +137,7 @@ export function gallery(images, layout, { full = false } = {}) {
   return frame;
 }
 // The last part of an address, read as a name.
-function fileName(url) {
+export function fileName(url) {
   const last = new URL(url).pathname.split("/").pop();
   try {
     return decodeURIComponent(last);
@@ -145,6 +145,10 @@ function fileName(url) {
     return last;
   }
 }
+/** What a file is by its name: "PDF", "ZIP", or "". */
+export const formatOf = (name) => (/\.([a-z0-9]{1,8})$/i.exec(String(name))?.[1] || "").toUpperCase();
+/** What everyone may see of a post. */
+export const previewOf = (post) => (post?.preview || []).filter(shown);
 /** A file that is not an image: a player, or a card that opens it. */
 export function fileNode(media) {
   const url = safeURL(media.url);
@@ -176,9 +180,13 @@ export function fileNode(media) {
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   const text = node("span", null, "file-text");
-  if (media.type === "file") text.append(node("strong", label || "File"), node("small", "Open the file"));
+  // A PDF opens in the browser. Anything else is saved.
+  const format = formatOf(label);
+  const saved = media.type === "file" && format !== "PDF";
+  if (media.type === "file")
+    text.append(node("strong", label || "File"), node("small", saved ? `Download${format && ` · ${format}`}` : "Open the file"));
   else text.append(node("strong", new URL(url).host), node("small", url.replace(/^https?:\/\//, "")));
-  link.append(icon(media.type === "file" ? "file" : "external"), text);
+  link.append(icon(media.type !== "file" ? "external" : saved ? "download" : "file"), text);
   return link;
 }
 /** Files in the order they are listed: images that follow one another are one gallery. */
@@ -227,7 +235,20 @@ export function placing(files = [], layout = "auto", options = {}) {
     },
   };
 }
-// What opens a locked post: a button for each offer.
+/** What opens a locked post: a button for each offer. */
+export const offerButtons = (post, unlock, own = "Buy this post") =>
+  (post.unlock || []).map((offer) => {
+    const button = node("button", null, offer.kind === "post" ? "button" : "button secondary");
+    button.type = "button";
+    const cost = [offer.price, offer.kind === "post" ? "" : priceTerm(offer.access)].filter(Boolean).join(" ");
+    button.append(
+      icon(kindOf(offer).icon),
+      node("span", offer.kind === "post" ? own : offer.title),
+      node("strong", cost),
+    );
+    button.addEventListener("click", () => unlock(offer));
+    return button;
+  });
 function lock(post, unlock) {
   const panel = node("div", null, "lock");
   const head = node("div", null, "lock-head");
@@ -236,18 +257,7 @@ function lock(post, unlock) {
   text.append(node("strong", lockLabel(post)), node("p", inside, "muted"));
   head.append(icon("lock"), text);
   const offers = node("div", null, "lock-offers");
-  for (const offer of post.unlock || []) {
-    const button = node("button", null, offer.kind === "post" ? "button" : "button secondary");
-    button.type = "button";
-    const cost = [offer.price, offer.kind === "post" ? "" : priceTerm(offer.access)].filter(Boolean).join(" ");
-    button.append(
-      icon(kindOf(offer).icon),
-      node("span", offer.kind === "post" ? "Buy this post" : offer.title),
-      node("strong", cost),
-    );
-    button.addEventListener("click", () => unlock(offer));
-    offers.append(button);
-  }
+  offers.append(...offerButtons(post, unlock));
   panel.append(head, offers);
   return panel;
 }
@@ -289,6 +299,7 @@ export function postNode(post, { full = false, unlock = () => {} } = {}) {
   }
   if (post.locked) {
     if (post.teaser) card.append(article(post.teaser, placing()));
+    card.append(...mediaNodes(previewOf(post), "auto", { full }));
     card.append(lock(post, unlock));
     return card;
   }

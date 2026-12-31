@@ -4,13 +4,14 @@
 //! the Store tab's STATUS and in full on each row's own Status.
 use super::{
     Change, Failure, File, Oversold, Plan, Source, access, codes, failure, files, posts,
-    sheet::{self, By, Cell, Deal, POSTS, PRODUCTS, Problem, Reading, Role, Tab},
+    sheet::{self, By, Cell, Deal, POSTS, PRODUCTS, Problem, Reading, Role, SECTIONS, Tab},
 };
 use crate::{
     App,
     commerce::{
         catalog::{self, Choice, Kind, Metadata, Price, Product, Tier, Token},
         posts::{MEMBERS, ORDER_PREFIX, Post, Summary, make_id},
+        sections::{self, Section},
     },
     media::{self, Reference},
     payroof::client,
@@ -198,6 +199,7 @@ struct Sold {
     quantity: Option<i64>,
     choices: Vec<Choice>,
     grid: Option<String>,
+    timed: bool,
 }
 /// What a sync found wrong, the most important first, and what it says on each row.
 #[derive(Default)]
@@ -274,6 +276,7 @@ impl Sheet<'_> {
     async fn refresh(&self, metadata: Metadata) -> anyhow::Result<String> {
         let mut report = Report::default();
         let layout = self.layout;
+        let mut home = metadata.home.clone();
         // Access first: revoking it must not wait for the rest of the sheet to be right.
         if let Some(i) = layout.access
             && let Some(grants) = report.take(sheet::access(&self.tabs[i]).map_err(Into::into))
@@ -284,6 +287,7 @@ impl Sheet<'_> {
             && let Some(metadata) =
                 report.take(sheet::store(&self.tabs[i], metadata).map_err(Into::into))
         {
+            home = metadata.home.clone();
             sqlx::query("UPDATE stores SET metadata_json=? WHERE id=?")
                 .bind(serde_json::to_string(&metadata)?)
                 .bind(&self.store.0)
@@ -322,6 +326,15 @@ impl Sheet<'_> {
                     format!("SKU {} is the ID of a post. Change one of them", row.sku),
                 ));
             }
+            let mut articles = layout
+                .posts
+                .map(|i| sheet::posts(&self.tabs[i]).map_err(Into::into));
+            let written = match &mut articles {
+                Some(Ok(articles)) => Some(articles),
+                _ => None,
+            };
+            self.sections(&mut report, &home, &mut read, written)
+                .await?;
             listed = read.rows.iter().filter(|p| p.shown).count();
             let subscriptions =
                 !read.wrong.is_empty() || read.rows.iter().any(|p| p.kind == Kind::Subscription);
@@ -340,7 +353,7 @@ impl Sheet<'_> {
                 .await;
             if let Some(i) = layout.posts {
                 let tab = &self.tabs[i];
-                if let Some(mut read) = report.take(sheet::posts(tab).map_err(Into::into)) {
+                if let Some(mut read) = articles.and_then(|read| report.take(read)) {
                     let known = Known {
                         skus: &skus,
                         subscriptions,
@@ -385,6 +398,138 @@ impl Sheet<'_> {
             status += &format!(" · not taking new orders: {reason}");
         }
         Ok(status)
+    }
+
+    /// Takes in the Sections tab (or makes the sections of a store without one) and says of
+    /// each product and post which it is in. A tab with a mistake keeps the last good
+    /// sections, and nothing is wrong with what names one of its rows.
+    async fn sections(
+        &self,
+        report: &mut Report,
+        home: &str,
+        products: &mut Reading<sheet::Row>,
+        mut posts: Option<&mut Reading<sheet::PostRow>>,
+    ) -> anyhow::Result<()> {
+        let tab = self.layout.sections.map(|i| &self.tabs[i]);
+        let mut whole = true;
+        let mut read = None;
+        let listed: Vec<Section> = match tab {
+            Some(tab) => {
+                read = report.take(sheet::sections(tab).map_err(Into::into));
+                whole = read.as_ref().is_some_and(|read| read.wrong.is_empty());
+                if whole {
+                    read.iter()
+                        .flat_map(|read| &read.rows)
+                        .map(|row| row.section.clone())
+                        .collect()
+                } else {
+                    let last: String =
+                        sqlx::query_scalar("SELECT sections_json FROM stores WHERE id=?")
+                            .bind(&self.store.0)
+                            .fetch_one(&self.app.db)
+                            .await?;
+                    serde_json::from_str(&last)?
+                }
+            }
+            None => {
+                let kinds: Vec<Kind> = products
+                    .rows
+                    .iter()
+                    .filter(|p| p.shown)
+                    .map(|p| p.kind)
+                    .collect();
+                let posts = posts.as_ref().is_some_and(|posts| !posts.rows.is_empty());
+                sections::automatic(&kinds, posts)
+            }
+        };
+        if let Some(read) = &read {
+            report.wrong.extend(lines(&read.wrong));
+        }
+        let place = |named: &mut Vec<String>, kind| match sections::place(
+            named,
+            kind,
+            &listed,
+            tab.is_some(),
+        ) {
+            Ok(found) => {
+                *named = found;
+                None
+            }
+            Err(error) => whole.then_some(error),
+        };
+        for row in products.rows.iter_mut().filter(|p| p.shown) {
+            if let Some(error) = place(&mut row.sections, row.kind) {
+                products.wrong.push(PRODUCTS.wrong_at(row.at, error));
+            }
+        }
+        if let Some(posts) = &mut posts {
+            for row in &mut posts.rows {
+                if let Some(error) = place(&mut row.sections, Kind::Post) {
+                    posts.wrong.push(POSTS.wrong_at(row.at, error));
+                }
+            }
+        }
+        if whole {
+            sqlx::query("UPDATE stores SET sections_json=?1 WHERE id=?2 AND sections_json<>?1")
+                .bind(serde_json::to_string(&listed)?)
+                .bind(&self.store.0)
+                .execute(&self.app.db)
+                .await?;
+            if !home.is_empty() && !listed.iter().any(|s| s.shown && s.slug == home) {
+                report.wrong.push(format!(
+                    "Error: {}",
+                    sheet::STORE.wrong(format!(
+                        "Home is {home}, which is not a section that is shown"
+                    ))
+                ));
+            }
+        }
+        if let (Some(tab), Some(read)) = (tab, &read) {
+            let named = |slug: &str, sections: &[String]| sections.iter().any(|s| s == slug);
+            let marks = tab
+                .table(&SECTIONS)?
+                .filled()
+                .map(|at| {
+                    let count = |n: usize, what: &str| {
+                        (n > 0).then(|| format!(" · {n} {what}{}", if n == 1 { "" } else { "s" }))
+                    };
+                    let status = match read.rows.iter().find(|row| row.at == at) {
+                        _ if read.wrong.iter().any(|w| w.row == Some(at + 1)) => {
+                            let wrong = read.wrong.iter().find(|w| w.row == Some(at + 1));
+                            format!("Fix: {}", wrong.map_or("", |w| &w.text))
+                        }
+                        Some(row) if row.section.shown => {
+                            let slug = row.section.slug.as_str();
+                            let sold = products
+                                .rows
+                                .iter()
+                                .filter(|p| p.shown && named(slug, &p.sections))
+                                .count();
+                            let written = posts.as_ref().map_or(0, |posts| {
+                                posts
+                                    .rows
+                                    .iter()
+                                    .filter(|p| named(slug, &p.sections))
+                                    .count()
+                            });
+                            let holds: String = [count(sold, "product"), count(written, "post")]
+                                .into_iter()
+                                .flatten()
+                                .collect();
+                            if holds.is_empty() {
+                                format!("Empty, so not listed: write {slug} in Section of a product or a post")
+                            } else {
+                                format!("Live{holds}")
+                            }
+                        }
+                        _ => "Hidden".into(),
+                    };
+                    (at, "Status", sheet::text(status))
+                })
+                .collect();
+            self.mark(tab, &SECTIONS, marks).await;
+        }
+        Ok(())
     }
 
     /// Takes in the payment server and the tokens it is paid in. `Ok(Err(_))` is what the
@@ -479,6 +624,7 @@ impl Sheet<'_> {
             Ok::<_, anyhow::Error>(Tier {
                 name: name.into(),
                 price: prices[0].label(),
+                amount: prices[0].amount.clone(),
                 payments: catalog::resolve(prices, &money.tokens)?,
             })
         };
@@ -495,6 +641,31 @@ impl Sheet<'_> {
             tiers.extend(priced.iter().map(|(tier, _)| tier.clone()));
             tiers
         };
+        // Times: one place each, named by the clock there.
+        if let (Some(hours), [offer]) = (&row.hours, row.offers.as_slice()) {
+            let name = offer.prices[0].label();
+            let times = hours.times(now())?;
+            return Ok(Sold {
+                tiers: from(&[(tier(&name, &offer.prices)?, offer.prices[0].clone())]),
+                quantity: None,
+                choices: times
+                    .into_iter()
+                    .map(|time| Choice {
+                        sku: catalog::choice_sku(&row.sku, &time.name),
+                        name: time.name,
+                        note: String::new(),
+                        tier: name.clone(),
+                        quantity: Some(offer.quantity.unwrap_or(1)),
+                        access: None,
+                        until: Some(time.until),
+                    })
+                    .collect(),
+                grid: Some(
+                    json!({"minutes": hours.minutes, "zone": hours.zone.name()}).to_string(),
+                ),
+                timed: true,
+            });
+        }
         let Some(title) = &row.map else {
             if let [only] = row.offers.as_slice()
                 && only.name.is_empty()
@@ -517,6 +688,7 @@ impl Sheet<'_> {
                 tier: o.name.clone(),
                 quantity: o.quantity,
                 access: o.access,
+                until: None,
             });
             return Ok(Sold {
                 tiers: from(&priced),
@@ -573,6 +745,7 @@ impl Sheet<'_> {
                 tier: tier_name,
                 quantity: Some(1),
                 access,
+                until: None,
             });
         }
         let cell = |area: &sheet::Area| json!({"r": area.row, "c": area.column, "h": area.height, "w": area.width});
@@ -597,6 +770,7 @@ impl Sheet<'_> {
             grid: Some(
                 json!({"rows": map.height, "columns": map.width, "cells": cells}).to_string(),
             ),
+            timed: false,
         })
     }
 
@@ -613,10 +787,16 @@ impl Sheet<'_> {
                     continue;
                 }
             };
-            wanted.extend(files::wanted(row.at, &row.images));
+            wanted.extend(files::wanted(row.at, &row.images, true));
+            wanted.extend(files::wanted(row.at, &row.files, false));
             products.push(Product {
                 sku: row.sku.clone(),
                 kind: row.kind,
+                sections: row.sections.clone(),
+                tags: row.tags.clone(),
+                timed: sold.timed,
+                goal: row.goal.clone(),
+                files: row.files.clone(),
                 title: row.title.clone(),
                 description: row.description.clone(),
                 tiers: sold.tiers,
@@ -686,12 +866,13 @@ impl Sheet<'_> {
                     return Ok(None);
                 }
                 let payments = catalog::resolve(&row.prices, &money.tokens)?;
-                Ok(Some((row.prices[0].label(), payments)))
+                Ok(Some((row.prices[0].clone(), payments)))
             }) {
                 Ok(sold) => entries.push((row, sold)),
                 Err(error) => read.wrong.push(POSTS.wrong_at(row.at, error)),
             }
-            wanted.extend(files::wanted(row.at, &row.media));
+            wanted.extend(files::wanted(row.at, &row.preview, true));
+            wanted.extend(files::wanted(row.at, &row.media, false));
         }
         let named = self.learn(&POSTS, &wanted, &mut read.wrong).await?;
         if !read.wrong.is_empty() {
@@ -738,11 +919,15 @@ impl Sheet<'_> {
                 posts::Entry {
                     post: Post {
                         id,
+                        section: row.sections.first().cloned().unwrap_or_default(),
+                        position: row.at as i64,
                         published: row.publish,
                         requires,
                         summary: Summary {
                             title: row.title.clone(),
                             teaser: row.teaser.clone(),
+                            chapter: row.chapter.clone(),
+                            preview: row.preview.clone(),
                             layout: row.layout,
                             media,
                             words: row.body.split_whitespace().count(),

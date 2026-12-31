@@ -40,7 +40,7 @@ pub fn atomic_amount(s: &str, decimals: u32) -> anyhow::Result<String> {
 /// Most payment options one product resolves to (one per token and network).
 pub const MAX_OPTIONS: usize = 32;
 /// A price as the merchant writes it: an amount and a unit, `25 USD` or `25 USDC`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Price {
     pub amount: String,
     /// `USD`, or a token as the Tokens tab names it.
@@ -221,36 +221,44 @@ pub enum Kind {
     Subscription,
     /// Work done for the buyer, or time with someone.
     Service,
+    /// A room, a court, a tool, an hour of someone: taken for a time of its own.
+    Booking,
     /// Entry to an event, with a seat or without.
     Ticket,
     /// A place one or a few hold for a while: an ad, a sponsor's spot, a desk.
     Slot,
     /// A gift with nothing owed.
     Donation,
+    /// A goal that many pay toward, for a reward or without one.
+    Campaign,
     /// One post of the Posts tab, bought for good. Not a Type: a post's Price makes it.
     Post,
 }
 impl Kind {
     /// What the Type column takes.
-    pub const NAMES: [&str; 8] = [
+    pub const NAMES: [&str; 10] = [
         "goods",
         "software",
         "download",
         "subscription",
         "service",
+        "booking",
         "ticket",
         "slot",
         "donation",
+        "campaign",
     ];
-    const TYPES: [Kind; 8] = [
+    const TYPES: [Kind; 10] = [
         Kind::Goods,
         Kind::Software,
         Kind::Download,
         Kind::Subscription,
         Kind::Service,
+        Kind::Booking,
         Kind::Ticket,
         Kind::Slot,
         Kind::Donation,
+        Kind::Campaign,
     ];
     pub fn name(self) -> &'static str {
         Self::TYPES
@@ -280,53 +288,17 @@ impl Kind {
         );
         Ok(kind)
     }
+    /// Whether what is paid is given, not owed for: its quantity is how much, not how many
+    /// things are delivered.
+    pub fn gift(self) -> bool {
+        matches!(self, Self::Donation | Self::Campaign)
+    }
     /// The kind a stored product has.
     pub fn stored(name: &str) -> Self {
         Self::NAMES
             .iter()
             .position(|known| *known == name)
             .map_or(Self::Post, |at| Self::TYPES[at])
-    }
-}
-/// What a store's front page is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Front {
-    /// Told by what the store has (see [`Front::of`]).
-    #[default]
-    Auto,
-    /// The products, each type laid out its own way.
-    Shop,
-    /// The posts, with what supports them beside.
-    Feed,
-}
-impl Front {
-    pub const NAMES: [&str; 3] = ["auto", "shop", "feed"];
-    fn parse(cell: &str) -> Option<Self> {
-        let all = [Self::Auto, Self::Shop, Self::Feed];
-        match cell.trim() {
-            "" => Some(Self::Auto),
-            cell => Self::NAMES
-                .iter()
-                .position(|name| cell.eq_ignore_ascii_case(name))
-                .map(|at| all[at]),
-        }
-    }
-    /// The front page of a store that lists products of these kinds, and has posts or not:
-    /// the feed when its products only support the posts, else the shop.
-    pub fn of(self, kinds: &[Kind], posts: bool) -> Self {
-        if self != Self::Auto {
-            return self;
-        }
-        if posts
-            && kinds
-                .iter()
-                .all(|k| matches!(k, Kind::Subscription | Kind::Donation))
-        {
-            Self::Feed
-        } else {
-            Self::Shop
-        }
     }
 }
 /// Store presentation, from the source's Store tab.
@@ -340,7 +312,8 @@ pub struct Metadata {
     pub style: String,
     /// `auto` (the visitor's system and toggle), or `light` or `dark` (forced).
     pub theme: String,
-    pub layout: Front,
+    /// The section that is the front page, by its slug. Empty: the first.
+    pub home: String,
 }
 /// Splits a Style cell into its theme and CSS. A first word of `light`, `dark` or
 /// `auto` (any case) is the theme and the rest is CSS. Otherwise the whole cell is CSS
@@ -364,14 +337,8 @@ impl Metadata {
             website: None,
             style: String::new(),
             theme: "auto".into(),
-            layout: Front::Auto,
+            home: String::new(),
         }
-    }
-    /// Takes the Layout setting.
-    pub fn lay_out(&mut self, cell: &str) -> anyhow::Result<()> {
-        self.layout = Front::parse(cell)
-            .ok_or_else(|| anyhow::anyhow!("Layout must be one of {}", Front::NAMES.join(", ")))?;
-        Ok(())
     }
 }
 /// One Products row, its payment options resolved against the payment server's tokens.
@@ -379,6 +346,10 @@ impl Metadata {
 pub struct Product {
     pub sku: String,
     pub kind: Kind,
+    /// The sections it is in, by slug.
+    pub sections: Vec<String>,
+    /// What it is found by within them.
+    pub tags: Vec<String>,
     pub title: String,
     pub description: String,
     /// What it costs: one tier for a product sold one way. One with choices has a tier for
@@ -389,10 +360,14 @@ pub struct Product {
     pub quantity: Option<i64>,
     /// What buying it grants the order's access key (with choices, what the first does).
     pub access: Option<super::access::Access>,
-    /// The ways it is sold: options, or places on a map.
+    /// The ways it is sold: options, places on a map, or times.
     pub choices: Vec<Choice>,
-    /// How the places are laid out (JSON), when the choices are places.
+    /// How the places are laid out, or how long the times are (JSON).
     pub grid: Option<String>,
+    /// The choices are times.
+    pub timed: bool,
+    /// How much a campaign is to raise, in the unit all its prices are in.
+    pub goal: Option<Price>,
     /// When it takes place: a wall clock's time as written, no time zone.
     pub held_at: Option<i64>,
     pub details: Vec<Detail>,
@@ -406,6 +381,8 @@ pub struct Product {
     pub questions: Vec<super::ask::Question>,
     pub images: Vec<String>,
     pub delivery: zeroize::Zeroizing<String>,
+    /// The files its buyers open or download, as media references.
+    pub files: Vec<String>,
 }
 /// A price of a product, by the name its choices refer to it by.
 #[derive(Clone, Debug, PartialEq)]
@@ -413,9 +390,11 @@ pub struct Tier {
     pub name: String,
     /// The first price as written, for display: `$25`, `25 USDC`.
     pub price: String,
+    /// The amount of that price, in its unit.
+    pub amount: String,
     pub payments: Vec<Payment>,
 }
-/// One way a product is sold: an option, or a place on its map.
+/// One way a product is sold: an option, a place on its map, or a time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Choice {
     /// Its own SKU: the product's, `~` and a code made of its name ([`choice_sku`]).
@@ -426,6 +405,8 @@ pub struct Choice {
     pub tier: String,
     pub quantity: Option<i64>,
     pub access: Option<super::access::Access>,
+    /// When it can no longer be bought (Unix seconds): a time that has come.
+    pub until: Option<i64>,
 }
 /// A line of what else is to know of a product: `Where: Main hall`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -484,6 +465,11 @@ pub fn lowest(prices: &[&Price]) -> usize {
     }
     best
 }
+/// Most files a product delivers.
+pub const FILES_MAX: usize = 30;
+/// Most tags a product has, and the longest, in characters.
+pub const TAGS_MAX: usize = 10;
+pub const TAG_MAX: usize = 30;
 pub const MAX_IMAGES: usize = crate::media::IMAGES_MAX;
 /// Product images: up to five Google Drive files or HTTPS links, separated by spaces,
 /// commas or new lines. They are kept as [`crate::media::Reference`]s.
@@ -579,6 +565,8 @@ pub fn validate_products(products: &[Product]) -> anyhow::Result<()> {
                 && p.delivery.len() <= DELIVERY_MAX
                 && count(p.quantity)
                 && p.images.len() <= MAX_IMAGES
+                && p.files.len() <= FILES_MAX
+                && p.tags.len() <= TAGS_MAX
                 && p.questions.len() <= super::ask::MAX_QUESTIONS
                 && p.from.zip(p.until).is_none_or(|(from, until)| until > from),
             "invalid product {}",
@@ -763,17 +751,6 @@ mod kind_tests {
             assert_eq!(serde_json::to_value(Kind::stored(name)).unwrap(), name);
         }
         assert_eq!(Kind::stored(Kind::Post.name()), Kind::Post);
-    }
-    #[test]
-    fn the_front_page_follows_what_is_sold() {
-        use Kind::*;
-        let auto = Front::Auto;
-        assert_eq!(auto.of(&[], true), Front::Feed);
-        assert_eq!(auto.of(&[Subscription, Donation], true), Front::Feed);
-        assert_eq!(auto.of(&[Subscription, Goods], true), Front::Shop);
-        assert_eq!(auto.of(&[Subscription, Software], false), Front::Shop);
-        assert_eq!(auto.of(&[], false), Front::Shop);
-        assert_eq!(Front::Feed.of(&[Goods], false), Front::Feed);
     }
     #[test]
     fn a_choices_sku_is_made_of_its_name() {

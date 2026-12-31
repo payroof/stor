@@ -4,7 +4,7 @@ use crate::{
     App,
     commerce::{
         access::Access,
-        catalog::{Kind, Payment, Product, Tier},
+        catalog::{Kind, Payment, Price, Product, Tier},
         posts::{self, Post},
     },
     stores::StoreId,
@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// and its payment options.
 pub struct Entry {
     pub post: Post,
-    pub sold: Option<(String, Vec<Payment>)>,
+    pub sold: Option<(Price, Vec<Payment>)>,
 }
 
 /// Replaces the store's posts with `entries` (and the Drive files they name with `named`)
@@ -42,7 +42,8 @@ pub async fn publish(
                 description: e.post.summary.teaser.clone(),
                 tiers: vec![Tier {
                     name: String::new(),
-                    price,
+                    price: price.label(),
+                    amount: price.amount,
                     payments,
                 }],
                 access: Some(Access::Lifetime),
@@ -72,17 +73,32 @@ pub async fn publish(
     for Entry { post, .. } in entries {
         let digest = posts::digest(post)?;
         if kept.get(&post.id) == Some(&digest) {
+            // Moved, it is the same post: its date of change stays.
+            sqlx::query(
+                "UPDATE posts SET section=?1,position=?2
+                 WHERE store_id=?3 AND id=?4 AND (section<>?1 OR position<>?2)",
+            )
+            .bind(&post.section)
+            .bind(post.position)
+            .bind(&store.0)
+            .bind(&post.id)
+            .execute(&mut *tx)
+            .await?;
             continue;
         }
         sqlx::query(
-            "INSERT INTO posts(store_id,id,published_at,updated_at,summary_json,sealed,digest)
-             VALUES(?,?,?,?,?,?,?)
-             ON CONFLICT(store_id,id) DO UPDATE SET published_at=excluded.published_at,
+            "INSERT INTO posts(store_id,id,section,position,published_at,updated_at,summary_json,
+                               sealed,digest)
+             VALUES(?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(store_id,id) DO UPDATE SET section=excluded.section,
+                 position=excluded.position,published_at=excluded.published_at,
                  updated_at=excluded.updated_at,summary_json=excluded.summary_json,
                  sealed=excluded.sealed,digest=excluded.digest",
         )
         .bind(&store.0)
         .bind(&post.id)
+        .bind(&post.section)
+        .bind(post.position)
         .bind(post.published)
         .bind(now())
         .bind(serde_json::to_string(&post.summary)?)

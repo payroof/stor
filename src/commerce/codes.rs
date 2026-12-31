@@ -3,6 +3,7 @@
 //! taken from the free rows (those with no order) when the payment confirms. Checkout
 //! holds the codes an order will need, as it holds stock, so a paid order finds them.
 //! Codes are sealed, and found by a keyed hash.
+use super::catalog::Kind;
 use crate::{App, stores::StoreId};
 use sqlx::Row;
 use std::collections::BTreeMap;
@@ -42,10 +43,11 @@ fn order_aad(store: &StoreId, order: &str) -> String {
     format!("stortop:v1:{}:order:{order}:codes", store.0)
 }
 
-/// How many deliveries a line makes: one per unit bought, or for a product with an
-/// access period one for the purchase, however many periods it covers.
-pub fn copies(quantity: u32, access: Option<super::access::Access>) -> usize {
-    if access.is_some_and(|a| a.is_period()) {
+/// How many deliveries a line makes: one per unit bought, or one for the purchase of a
+/// product with an access period, however many periods it covers, and of a gift, however
+/// large.
+pub fn copies(kind: Kind, quantity: u32, access: Option<super::access::Access>) -> usize {
+    if kind.gift() || access.is_some_and(|a| a.is_period()) {
         1
     } else {
         quantity as usize
@@ -190,8 +192,9 @@ mod tests {
     #[test]
     fn a_period_is_one_delivery_and_other_products_one_per_unit() {
         let month = Access::parse("1 month").unwrap();
-        assert_eq!(copies(3, month), 1);
-        assert_eq!(copies(3, None), 3);
-        assert_eq!(copies(3, Some(Access::Lifetime)), 3);
+        assert_eq!(copies(Kind::Software, 3, month), 1);
+        assert_eq!(copies(Kind::Goods, 3, None), 3);
+        assert_eq!(copies(Kind::Donation, 3, None), 1);
+        assert_eq!(copies(Kind::Software, 3, Some(Access::Lifetime)), 3);
     }
 }

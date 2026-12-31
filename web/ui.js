@@ -68,6 +68,10 @@ const symbols = {
   post: "M4 5h16M4 10h16M4 15h10M4 20h7",
   list: "M9 6h11M9 12h11M9 18h11M4 6h1M4 12h1M4 18h1",
   app: "M3 4h18v16H3ZM3 9h18M6 6.5h.01M9 6.5h.01",
+  book: "M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3V4Zm0 13a3 3 0 0 1 3-3h11M9 8h6",
+  course: "m2 9 10-5 10 5-10 5L2 9Zm4 2v5c3 3 9 3 12 0v-5M22 9v6",
+  play: "M4 5h16v14H4ZM10 9l5 3-5 3Z",
+  target: "M21 12a9 9 0 1 1-9-9M17 12a5 5 0 1 1-5-5M12 12l7-7m0-3v3h3",
   map: "M4 4h4v4H4ZM10 4h4v4h-4ZM16 4h4v4h-4ZM4 10h4v4H4ZM10 10h4v4h-4ZM16 10h4v4h-4ZM8 18h8",
 };
 export function icon(name) {
@@ -800,12 +804,16 @@ export function accessLabel(access) {
 // holds it already (renewal), and its quantity counts periods, which take one place whatever
 // their number. A bag line holds LINE_LIMIT at most.
 export const LINE_LIMIT = 100;
-export function accessLimit({ access = null, available = null, renewal = false } = {}, inBag = 0) {
+// A gift is sold by its smallest amount, so its line holds many more of them.
+export const GIFT_LIMIT = 10_000;
+export const isGift = (kind) => ["donation", "campaign"].includes(kind);
+export function accessLimit({ kind = "", access = null, available = null, renewal = false } = {}, inBag = 0) {
+  const most = isGift(kind) ? GIFT_LIMIT : LINE_LIMIT;
   const periodic = isPeriodic(access);
   const left = available == null ? Infinity : Math.max(0, Number(available) || 0);
   const renews = periodic && renewal === true;
   const buyable = left >= 1 || renews;
-  const cap = periodic ? LINE_LIMIT : Math.min(LINE_LIMIT, left);
+  const cap = periodic ? most : Math.min(most, left);
   return {
     periodic,
     buyable,

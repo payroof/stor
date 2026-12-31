@@ -1,7 +1,12 @@
 //! The storefront API: catalog, bag, checkout and orders.
 use crate::{
     App,
-    commerce::{cart::Change, catalog::Kind, posts},
+    commerce::{
+        cart::Change,
+        catalog::{Kind, Price},
+        posts,
+        sections::Section,
+    },
     stores,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,17 +87,30 @@ pub async fn theme_script(
     };
     Ok(([("content-type", "text/javascript; charset=utf-8")], script))
 }
+/// What each campaign raised, in the unit of its goal, and from how many orders.
+async fn raised(app: &App, store: &stores::StoreId) -> Result<BTreeMap<String, (f64, i64)>> {
+    Ok(sqlx::query_as::<_, (String, f64, i64)>(
+        "SELECT sku,SUM(amount),COUNT(*) FROM pledges WHERE store_id=? GROUP BY sku",
+    )
+    .bind(&store.0)
+    .fetch_all(&app.db)
+    .await?
+    .into_iter()
+    .map(|(sku, amount, orders)| (sku, (amount, orders)))
+    .collect())
+}
 pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let store = stores::from_host(&app, &h).await?;
-    let raw: String = sqlx::query_scalar("SELECT metadata_json FROM stores WHERE id=?")
-        .bind(&store.0)
-        .fetch_one(&app.db)
-        .await?;
+    let (raw, sections): (String, String) =
+        sqlx::query_as("SELECT metadata_json,sections_json FROM stores WHERE id=?")
+            .bind(&store.0)
+            .fetch_one(&app.db)
+            .await?;
     let metadata: crate::commerce::catalog::Metadata = serde_json::from_str(&raw)?;
     let now = crate::time::now();
     let rows = sqlx::query(
         "SELECT p.sku,p.kind,p.choice,p.title,p.description,p.images_json,p.access,p.held_at,
-                p.details_json,p.sale_from,p.sale_until,p.questions_json,t.price,t.payments_json,
+                p.sections_json,p.tags_json,p.goal_json,p.details_json,p.sale_from,p.sale_until,p.questions_json,t.price,t.payments_json,
                 (SELECT COUNT(DISTINCT payments_json) FROM prices v
                  WHERE v.store_id=p.store_id AND v.sku=p.sku AND v.tier IN
                    (SELECT tier FROM products c WHERE c.store_id=p.store_id AND c.parent=p.sku AND c.active=1)
@@ -103,7 +121,7 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
          JOIN prices t ON t.store_id=p.store_id AND t.sku=p.sku AND t.tier=''
          LEFT JOIN choice_stock c ON c.store_id=p.store_id AND c.sku=p.sku
          WHERE p.store_id=?1 AND p.active=1 AND p.parent IS NULL AND p.kind<>'post'
-           AND (p.sale_until IS NULL OR p.sale_until>?2)
+           AND (p.sale_until IS NULL OR p.sale_until>?2 OR p.kind='campaign')
          ORDER BY p.position",
     )
     .bind(&store.0)
@@ -114,7 +132,8 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
     let links = crate::media::Links::new(&app, &store, crate::media::origin(&app, &h)).await?;
     let held = held(&app, &store, &h).await?;
     let opened = posts::opened(&app, &store, now).await?;
-    let kinds: Vec<Kind> = rows.iter().map(|r| Kind::stored(r.get("kind"))).collect();
+    let raised = raised(&app, &store).await?;
+    let mut placed: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut options = choices(&app, &store, Which::Options, &decimals, &held).await?;
     let mut products = Vec::new();
     for row in rows {
@@ -137,8 +156,21 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
             row.get::<Option<i64>, _>("sale_until"),
         );
         let options = options.remove(&sku).unwrap_or_default();
+        for section in serde_json::from_str::<Vec<String>>(row.get("sections_json"))? {
+            placed.entry(section).or_default().push(sku.clone());
+        }
+        // A goal, and what the orders delivered so far gave toward it, in its unit.
+        let campaign = match row.get::<Option<String>, _>("goal_json") {
+            Some(goal) => {
+                let goal: Price = serde_json::from_str(&goal)?;
+                let (raised, backers) = raised.get(&sku).copied().unwrap_or_default();
+                json!({"goal": goal.amount, "unit": goal.unit, "raised": raised, "backers": backers})
+            }
+            None => Value::Null,
+        };
         products.push(json!({
-            "kind": kind, "opens": opens.len(),
+            "kind": kind, "opens": opens.len(), "campaign": campaign,
+            "tags": serde_json::from_str::<Value>(row.get("tags_json"))?,
             "choice": row.get::<String,_>("choice"), "options": options,
             // How many options or places there are, and how many can be bought now.
             "choices": row.get::<Option<i64>,_>("total"),
@@ -149,7 +181,7 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
             "price": row.get::<String,_>("price"), "price_from": row.get::<bool,_>("several"),
             "date": row.get::<Option<i64>,_>("held_at").map(crate::time::wall),
             "details": serde_json::from_str::<Value>(row.get("details_json"))?,
-            "images": links.images(&serde_json::from_str::<Vec<String>>(row.get("images_json"))?),
+            "images": links.public(&serde_json::from_str::<Vec<String>>(row.get("images_json"))?),
             "payment_options": payments, "available": row.get::<Option<i64>,_>("available"),
             "access": row.get::<Option<String>,_>("access"),
             "on_sale": crate::commerce::cart::on_sale(from, until, now),
@@ -173,10 +205,28 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
             product["free_at"] = json!(crate::time::rfc(*at));
         }
     }
-    let posts = posts::any(&app, &store, now).await?;
+    let posts = posts::counts(&app, &store, now).await?;
+    let sections: Vec<Value> = serde_json::from_str::<Vec<Section>>(&sections)?
+        .into_iter()
+        .filter(|s| s.shown)
+        .filter_map(|s| {
+            let products = placed.remove(&s.slug).unwrap_or_default();
+            let posts = posts.get(&s.slug).copied().unwrap_or_default();
+            // One with nothing in it yet is the merchant's to see, in the sheet.
+            (posts > 0 || !products.is_empty()).then(|| {
+                json!({"slug": s.slug, "title": s.title, "description": s.description,
+                       "view": s.view, "icon": s.icon, "products": products, "posts": posts})
+            })
+        })
+        .collect();
+    let home = sections
+        .iter()
+        .find(|s| s["slug"] == metadata.home.as_str())
+        .or_else(|| sections.first())
+        .map(|s| s["slug"].clone());
     Ok(Json(
         json!({"store":{"title":metadata.title,"description":metadata.description,"website":metadata.website,"theme":metadata.theme,
-            "layout":metadata.layout.of(&kinds,posts),"posts":posts},"status":stores::status(&app,&store).await?,"products":products,
+            "home":home,"sections":sections},"status":stores::status(&app,&store).await?,"products":products,
             "assets":crate::payroof::client::store_display_assets(&app,&store).await?}),
     ))
 }
@@ -195,7 +245,7 @@ async fn held(app: &App, store: &stores::StoreId, h: &HeaderMap) -> Result<BTree
     tx.commit().await?;
     Ok(held)
 }
-/// Which choices are asked for: every product's options, or one product's places.
+/// Which choices are asked for: every product's options, or one product's places or times.
 enum Which<'a> {
     Options,
     Places(&'a str),
@@ -211,20 +261,22 @@ async fn choices(
 ) -> Result<BTreeMap<String, Vec<Value>>> {
     let now = crate::time::now();
     let (choice, only) = match which {
-        Which::Options => ("options", None),
-        Which::Places(sku) => ("map", Some(sku)),
+        Which::Options => (json!(["options"]), None),
+        Which::Places(sku) => (json!(["map", "hours"]), Some(sku)),
     };
     let rows = sqlx::query(
         "SELECT c.parent,c.sku,c.name,c.note,c.tier,c.access,s.available,t.price,t.payments_json
          FROM products o JOIN products c ON c.store_id=o.store_id AND c.parent=o.sku AND c.active=1
          JOIN prices t ON t.store_id=o.store_id AND t.sku=o.sku AND t.tier=c.tier
          JOIN stock s ON s.store_id=c.store_id AND s.sku=c.sku
-         WHERE o.store_id=?1 AND o.active=1 AND o.choice=?2 AND (?3 IS NULL OR o.sku=?3)
+         WHERE o.store_id=?1 AND o.active=1 AND o.choice IN (SELECT value FROM json_each(?2))
+           AND (?3 IS NULL OR o.sku=?3) AND (c.sale_until IS NULL OR c.sale_until>?4)
          ORDER BY c.parent,c.position",
     )
     .bind(&store.0)
-    .bind(choice)
+    .bind(choice.to_string())
     .bind(only)
+    .bind(now)
     .fetch_all(&app.db)
     .await?;
     let taken: Vec<&str> = rows
@@ -259,8 +311,8 @@ async fn choices(
     }
     Ok(choices)
 }
-/// `GET /v1/products/{sku}/map`: how the places of a product are laid out, what each costs
-/// and which can be bought now.
+/// `GET /v1/products/{sku}/map`: how the places of a product are laid out (or how long its
+/// times are, and by which clock), what each costs and which can be bought now.
 pub async fn map(
     State(app): State<App>,
     Path(sku): Path<String>,
@@ -269,7 +321,7 @@ pub async fn map(
     let store = stores::from_host(&app, &h).await?;
     let grid: String = sqlx::query_scalar(
         "SELECT m.grid_json FROM maps m JOIN products p ON p.store_id=m.store_id AND p.sku=m.sku
-         WHERE m.store_id=? AND m.sku=? AND p.active=1 AND p.choice='map'
+         WHERE m.store_id=? AND m.sku=? AND p.active=1 AND p.choice IN ('map','hours')
            AND (p.sale_until IS NULL OR p.sale_until>?)",
     )
     .bind(&store.0)

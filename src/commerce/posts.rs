@@ -58,6 +58,9 @@ impl Display {
 #[derive(Clone, Debug)]
 pub struct Post {
     pub id: String,
+    /// The section it is in, by slug, and its place in the tab.
+    pub section: String,
+    pub position: i64,
     /// Unix seconds, when it appears.
     pub published: i64,
     /// What opens it. Empty: everyone.
@@ -72,6 +75,10 @@ pub struct Post {
 pub struct Summary {
     pub title: String,
     pub teaser: String,
+    /// The part of a course it belongs to.
+    pub chapter: String,
+    /// Media everyone sees, as references: a cover, a sample, a trailer.
+    pub preview: Vec<String>,
     pub layout: Display,
     /// How many files of each kind it has: `{"image": 3, "video": 1}`.
     pub media: BTreeMap<String, usize>,
@@ -96,7 +103,7 @@ pub fn seal(app: &App, store: &StoreId, post: &Post) -> anyhow::Result<String> {
     })?);
     crate::crypto::seal(&app.master, aad(store, &post.id).as_bytes(), &plain)
 }
-/// Changes when anything in the post does.
+/// Changes when anything in the post does. Where it stands isn't in it.
 pub fn digest(post: &Post) -> anyhow::Result<Vec<u8>> {
     let requires: BTreeSet<&String> = post.requires.iter().collect();
     Ok(Sha256::digest(serde_json::to_vec(&(
@@ -207,6 +214,7 @@ pub struct Offer {
 /// A post as the viewer sees it.
 pub struct Item {
     pub id: String,
+    pub section: String,
     pub published: i64,
     pub updated: i64,
     pub summary: Summary,
@@ -231,13 +239,18 @@ pub type After = (i64, String);
 pub struct Ask<'a> {
     /// Just this post.
     pub id: Option<&'a str>,
+    /// Just this section.
+    pub section: Option<&'a str>,
+    /// What is there and not what it says, in the order of the tab: a course's contents.
+    pub outline: bool,
     /// Only what the viewer can open.
     pub unlocked: bool,
     pub after: Option<&'a After>,
     pub limit: usize,
 }
 
-/// The posts published by `now`, newest first: those `viewer` can open, and the locked ones
+/// The posts published by `now`, newest first (an outline in the order of the tab, its open
+/// posts without what is in them): those `viewer` can open, and the locked ones
 /// something on sale would open. A post nothing on sale opens (an order's own, say) is
 /// not shown to anyone else. The second is whether there are more.
 pub async fn feed(
@@ -282,10 +295,11 @@ pub async fn feed(
                       AND a.requirement IN (SELECT value FROM offered)) AS offered
            FROM posts p
            WHERE p.store_id=?1 AND p.published_at<=?2 AND (?5 IS NULL OR p.id=?5)
-             AND (?6 IS NULL OR (p.published_at,p.id)<(?6,?7)))
-         SELECT id,published_at,updated_at,summary_json,sealed,free,free OR held AS open
+             AND (?6 IS NULL OR (p.published_at,p.id)<(?6,?7))
+             AND (?10 IS NULL OR p.section=?10))
+         SELECT id,section,published_at,updated_at,summary_json,sealed,free,free OR held AS open
          FROM seen WHERE free OR held OR (offered AND NOT ?8)
-         ORDER BY published_at DESC,id DESC LIMIT ?9",
+         ORDER BY CASE WHEN ?11 THEN position END,published_at DESC,id DESC LIMIT ?9",
     )
     .bind(&store.0)
     .bind(now)
@@ -296,13 +310,21 @@ pub async fn feed(
     .bind(ask.after.map(|(_, id)| id.as_str()))
     .bind(ask.unlocked)
     .bind(ask.limit as i64 + 1)
+    .bind(ask.section)
+    .bind(ask.outline)
     .fetch_all(&app.db)
     .await?;
     let more = rows.len() > ask.limit;
     let mut items = Vec::new();
     for r in rows.iter().take(ask.limit) {
         let id: String = r.get("id");
-        let content = if r.get("open") {
+        let open: bool = r.get("open");
+        let content = if open && ask.outline {
+            Content::Open {
+                body: String::new(),
+                media: Vec::new(),
+            }
+        } else if open {
             let plain =
                 crate::crypto::open(&app.master, aad(store, &id).as_bytes(), r.get("sealed"))?;
             let sealed: Sealed = serde_json::from_slice(&plain)?;
@@ -332,6 +354,7 @@ pub async fn feed(
             updated: r.get("updated_at"),
             summary: serde_json::from_str(r.get("summary_json"))?,
             free: r.get("free"),
+            section: r.get("section"),
             id,
             content,
         });
@@ -339,13 +362,17 @@ pub async fn feed(
     Ok((items, more))
 }
 
-/// Whether the store has published any post, whoever may read it.
-pub async fn any(app: &App, store: &StoreId, now: i64) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM posts WHERE store_id=? AND published_at<=?)")
-        .bind(&store.0)
-        .bind(now)
-        .fetch_one(&app.db)
-        .await
+/// How many posts each section has published, whoever may read them.
+pub async fn counts(app: &App, store: &StoreId, now: i64) -> sqlx::Result<BTreeMap<String, i64>> {
+    Ok(sqlx::query_as::<_, (String, i64)>(
+        "SELECT section,COUNT(*) FROM posts WHERE store_id=? AND published_at<=? GROUP BY section",
+    )
+    .bind(&store.0)
+    .bind(now)
+    .fetch_all(&app.db)
+    .await?
+    .into_iter()
+    .collect())
 }
 /// How many published posts each product opens, by SKU. `members` counts the ones any
 /// subscription opens.
@@ -429,6 +456,8 @@ mod tests {
     fn post(title: &str, requires: &[&str]) -> Post {
         Post {
             id: "a".into(),
+            section: "posts".into(),
+            position: 1,
             published: 100,
             requires: requires.iter().map(|r| r.to_string()).collect(),
             summary: Summary {

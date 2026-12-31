@@ -238,7 +238,7 @@ impl Source for Memory {
 const USDC: &str = "eip155:1/erc20:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
 /// The merchant's tabs in these tests stand in an order of their own, with a column Stor
 /// doesn't know: it finds its columns by name.
-const PRODUCT_HEADER: [&str; 21] = [
+const PRODUCT_HEADER: [&str; 26] = [
     "SKU",
     "Title",
     "Description",
@@ -258,11 +258,17 @@ const PRODUCT_HEADER: [&str; 21] = [
     "Date",
     "Details",
     "Address",
+    "Section",
+    "Hours",
+    "Goal",
+    "Tags",
+    "Files",
     "Left",
     "Status",
 ];
-const POST_HEADER: [&str; 10] = [
+const POST_HEADER: [&str; 13] = [
     "Publish", "Access", "Title", "Body", "Media", "ID", "Price", "Teaser", "Layout", "Status",
+    "Section", "Chapter", "Preview",
 ];
 const ACCESS_HEADER: [&str; 7] = ["Key", "SKU", "Product", "From", "Until", "Revoked", "Order"];
 
@@ -484,10 +490,11 @@ async fn one_request_maps_a_subdomain_to_a_prepared_sheet_for_good() {
         memory.titles("fresh"),
         [
             "Store",
+            "Sections",
             "Products",
             "Hall",
             "Website",
-            "Timetable",
+            "Workspace",
             "Posts",
             "Orders",
             "Access",
@@ -498,14 +505,15 @@ async fn one_request_maps_a_subdomain_to_a_prepared_sheet_for_good() {
     );
     assert_eq!(*memory.marks.lock().unwrap(), ["shop"]);
     let products = memory.tab("fresh", "Products");
-    assert_eq!(products.rows.len(), 12);
+    assert!(products.rows.len() > 30);
     assert_eq!(memory.tab("fresh", "Access").rows, [ACCESS_HEADER]);
     assert_eq!(memory.tab("fresh", "Store").rows[2][..2], ["Title", "shop"]);
     // A free post, a gallery, one for members and one sold by itself, and a draft.
     let posts = memory.tab("fresh", "Posts").rows;
     let access: Vec<(&str, &str)> = posts[1..]
         .iter()
-        .map(|r| (r[3].as_str(), r[4].as_str()))
+        .filter(|r| matches!(r[2].as_str(), "blog" | ""))
+        .map(|r| (r[5].as_str(), r[6].as_str()))
         .collect();
     assert_eq!(
         access,
@@ -659,7 +667,7 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
     stortop::source::sync(&app, &shop).await.unwrap();
     assert_eq!(
         status_line(&memory),
-        "Live · 11 products · 4 posts · no USD rate for ETH at the moment: Stor keeps trying"
+        "Live · 36 products · 18 posts · no USD rate for ETH at the moment: Stor keeps trying"
     );
     assert_eq!(
         *calls.lock().unwrap(),
@@ -683,35 +691,38 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
     )
     .unwrap();
     assert_eq!(catalog["status"]["status"], "active");
-    assert_eq!(catalog["products"].as_array().unwrap().len(), 11);
-    assert_eq!(
-        (&catalog["store"]["posts"], &catalog["store"]["layout"]),
-        (&json!(true), &json!("shop"))
-    );
-    // In the sheet's order: $10, in USDC only while ETH has no rate. It opens the posts for
+    assert_eq!(catalog["products"].as_array().unwrap().len(), 36);
+    // The samples fill a page of every view, the shop in front.
+    let sections = catalog["store"]["sections"].as_array().unwrap();
+    assert_eq!((sections.len(), &sections[0]["slug"]), (15, &json!("shop")));
+    assert_eq!(catalog["store"]["home"], "shop");
+    assert_eq!(catalog["products"][0]["sku"], "mug");
+    let member = catalog["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["sku"] == "membership")
+        .unwrap();
+    // $10, in USDC only while ETH has no rate. It opens the posts for
     // members, and anyone may hold it.
-    assert_eq!(catalog["products"][0]["sku"], "membership");
-    assert_eq!(catalog["products"][0]["kind"], "subscription");
-    assert_eq!(catalog["products"][0]["opens"], 2);
-    assert_eq!(catalog["products"][0]["available"], Value::Null);
-    assert_eq!(catalog["products"][0]["price"], "$10");
+    assert_eq!(member["kind"], "subscription");
+    assert_eq!(member["opens"], 4);
+    assert_eq!(member["available"], Value::Null);
+    assert_eq!(member["price"], "$10");
     assert_eq!(
-        catalog["products"][0]["payment_options"],
+        member["payment_options"],
         json!([{"asset": USDC, "amount": "10000000"}])
     );
     // The lower of its two prices stands for it, and each is an option to buy.
-    assert_eq!(catalog["products"][0]["price_from"], true);
-    assert_eq!(
-        catalog["products"][0]["options"][1]["sku"],
-        "membership~Yearly"
-    );
-    assert_eq!(catalog["products"][0]["options"][1]["access"], "1 year");
+    assert_eq!(member["price_from"], true);
+    assert_eq!(member["options"][1]["sku"], "membership~Yearly");
+    assert_eq!(member["options"][1]["access"], "1 year");
     // With no CoinGecko ID the rate is the merchant's, and makes ETH pay dollar prices.
     memory.set("sheet", "Tokens", 2, 3, "");
     memory.set("sheet", "Tokens", 2, 4, "3000");
     stortop::source::sync(&app, &shop).await.unwrap();
     let options: String = sqlx::query_scalar(
-        "SELECT payments_json FROM prices WHERE store_id=? AND sku='desktop-app' AND tier='Personal'",
+        "SELECT payments_json FROM prices WHERE store_id=? AND sku='notes-app' AND tier='Personal'",
     )
     .bind(&shop.0)
     .fetch_one(&app.db)
@@ -723,21 +734,21 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
     );
 
     // A mistake is reported in the sheet. The last good catalog stays live.
-    memory.set("sheet", "Products", 2, 4, "25 DAI");
+    memory.set("sheet", "Products", 1, 5, "25 DAI");
     stortop::source::sync(&app, &shop).await.unwrap();
     assert_eq!(
         status_line(&memory),
-        "Error: Products row 3: DAI is not in the Tokens tab"
+        "Error: Products row 2: DAI is not in the Tokens tab"
     );
     // On its row too, and the rows beside it say how they stand.
     let rows = memory.tab("sheet", "Products").rows;
-    let written = |row: usize| rows[row][10..13].to_vec();
-    assert_eq!(written(2), ["0", "", "Fix: DAI is not in the Tokens tab"]);
-    assert_eq!(rows[1][12], "On sale");
+    let written = |row: usize| rows[row][13..16].to_vec();
+    assert_eq!(written(1), ["0", "40", "Fix: DAI is not in the Tokens tab"]);
     assert_eq!(written(4), ["0", "200", "On sale"]);
     // What is left of options and places is told together: 50 shirts, 84 seats.
-    assert_eq!(written(5), ["0", "50", "On sale"]);
-    assert_eq!(written(7), ["0", "84", "On sale"]);
+    assert_eq!(written(2), ["0", "50", "On sale"]);
+    let show = rows.iter().position(|r| r[0] == "evening-show").unwrap();
+    assert_eq!(written(show), ["0", "84", "On sale"]);
     let live: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM products WHERE store_id=? AND active=1 AND kind<>'post' AND parent IS NULL",
     )
@@ -745,11 +756,11 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
     .fetch_one(&app.db)
     .await
     .unwrap();
-    assert_eq!(live, 11);
+    assert_eq!(live, 36);
     // An unchanged key is not connected again.
-    memory.set("sheet", "Products", 2, 4, "25 usdc\n0.01 ETH");
+    memory.set("sheet", "Products", 1, 5, "25 usdc\n0.01 ETH");
     stortop::source::sync(&app, &shop).await.unwrap();
-    assert_eq!(status_line(&memory), "Live · 11 products · 4 posts");
+    assert_eq!(status_line(&memory), "Live · 36 products · 18 posts");
     assert_eq!(
         calls
             .lock()
@@ -766,7 +777,7 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
     stortop::source::sync(&app, &shop).await.unwrap();
     assert_eq!(
         status_line(&memory),
-        "Live · 11 products · 4 posts · no USD rate for ETH at the moment: Stor keeps trying"
+        "Live · 36 products · 18 posts · no USD rate for ETH at the moment: Stor keeps trying"
     );
     let options: String = sqlx::query_scalar(
         "SELECT payments_json FROM prices WHERE store_id=? AND sku='starter-guide' AND tier=''",
@@ -778,7 +789,7 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
     assert_eq!(options, format!(r#"[{{"asset":"{USDC}","amount":"12"}}]"#));
     memory.set("sheet", "Tokens", 2, 5, &day(3600));
     stortop::source::sync(&app, &shop).await.unwrap();
-    assert_eq!(status_line(&memory), "Live · 11 products · 4 posts");
+    assert_eq!(status_line(&memory), "Live · 36 products · 18 posts");
     // A deleted Orders tab comes back, and so does the Store page, as it was.
     memory
         .sheets
@@ -789,7 +800,7 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
         .retain(|t| t.title != "Orders" && t.title != "Store");
     stortop::source::sync(&app, &shop).await.unwrap();
     assert!(memory.titles("sheet").contains(&"Orders".to_string()));
-    assert_eq!(status_line(&memory), "Live · 11 products · 4 posts");
+    assert_eq!(status_line(&memory), "Live · 36 products · 18 posts");
     assert_eq!(memory.tab("sheet", "Store").rows[2][1], "shop");
 }
 
@@ -1457,7 +1468,8 @@ impl Memory {
             .iter()
             .map(|r| {
                 let mut row = r.to_vec();
-                row.extend(["mine", "true", "", "", "", "", "", "", "", ""]);
+                row.extend(["mine", "true"]);
+                row.resize(PRODUCT_HEADER.len(), "");
                 if !matches!(r[5], "" | "lifetime") {
                     row.swap(4, 14);
                 }
@@ -1581,14 +1593,21 @@ async fn a_wrong_post_names_its_row_and_the_last_good_reading_stays() {
     let (app, memory, shop) = live(products, &[welcome]).await;
     assert_eq!(status_line(&memory), "Live · 2 products · 1 post");
     let (_, catalog, _) = call(&app, "GET", SHOP, "/v1/catalog", None, &[]).await;
-    assert_eq!(catalog["store"]["posts"], true);
+    let sections: Vec<(&str, i64)> = catalog["store"]["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["slug"].as_str().unwrap(), s["posts"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(sections, [("shop", 0), ("blog", 1), ("membership", 0)]);
+    assert_eq!(catalog["store"]["home"], "shop");
     assert_eq!(open_posts(&app, ANYONE).await, ["Welcome"]);
     // The post had no ID: Stor made one of its title and wrote it into the sheet.
     assert_eq!(memory.tab("sheet", "Posts").rows[1][5], "welcome");
     stortop::source::sync(&app, &shop).await.unwrap();
     assert_eq!(memory.tab("sheet", "Posts").rows[1][9], "Live");
     // The body is kept sealed, bound to its post: it can't be swapped between posts.
-    sqlx::query("INSERT INTO posts(store_id,id,published_at,updated_at,summary_json,sealed,digest) SELECT store_id,'copy',0,0,summary_json,sealed,digest FROM posts")
+    sqlx::query("INSERT INTO posts(store_id,id,section,position,published_at,updated_at,summary_json,sealed,digest) SELECT store_id,'copy',section,9,0,0,summary_json,sealed,digest FROM posts")
         .execute(&app.db)
         .await
         .unwrap();
@@ -1726,7 +1745,8 @@ async fn a_wrong_post_names_its_row_and_the_last_good_reading_stays() {
     assert_eq!(status_line(&memory), "Live · 2 products");
     assert!(open_posts(&app, ANYONE).await.is_empty());
     let (_, catalog, _) = call(&app, "GET", SHOP, "/v1/catalog", None, &[]).await;
-    assert_eq!(catalog["store"]["posts"], false);
+    let sections = catalog["store"]["sections"].as_array().unwrap();
+    assert!(sections.iter().all(|s| s["posts"] == 0));
 }
 
 /// One feed: a locked post shows what it is and what opens it, never what is inside, and a
@@ -1973,7 +1993,7 @@ async fn marks_follow_the_row_they_were_made_for() {
     let marks = || -> Vec<(String, String)> {
         memory.tab("sheet", "Products").rows[1..]
             .iter()
-            .map(|r| (r[19].clone(), r[20].clone()))
+            .map(|r| (r[24].clone(), r[25].clone()))
             .collect()
     };
     let on = |left: &str| (left.to_string(), "On sale".to_string());
@@ -2000,10 +2020,10 @@ async fn marks_follow_the_row_they_were_made_for() {
     assert!(!*memory.shuffle.lock().unwrap());
     let rows = memory.tab("sheet", "Products").rows;
     assert_eq!(
-        (rows[1][0].as_str(), rows[1][20].as_str()),
+        (rows[1][0].as_str(), rows[1][25].as_str()),
         ("c", "On sale")
     );
-    assert!(rows[3][20].starts_with("Fix: Stock"), "{:?}", rows[3]);
+    assert!(rows[3][25].starts_with("Fix: Stock"), "{:?}", rows[3]);
     stortop::source::sync(&app, &shop).await.unwrap();
     assert_eq!(marks(), [on("2"), on(""), on("4")]);
 }
@@ -2514,7 +2534,7 @@ async fn drive_files_are_streamed_through_capability_links_and_nothing_else_is()
     assert_eq!(headers["content-type"], "application/pdf");
 
     // Every other link is a plain 404: tampered, expired, for another store, for a file no
-    // tab names, for a type that isn't served, or on a host that isn't a store's.
+    // tab names, for a Google Doc (it has no file), or on a host that isn't a store's.
     let now = stortop::time::now();
     let (head, tag) = token.split_once('.').unwrap();
     let mut flipped = tag.to_string();
@@ -2522,7 +2542,7 @@ async fn drive_files_are_streamed_through_capability_links_and_nothing_else_is()
     let elsewhere = StoreId("sto_other".into());
     let unnamed = "1AbCdEfGhIjKlMnOpQrSt999";
     memory.share(unnamed, "image/png", "stray.png", b"x");
-    sqlx::query("INSERT INTO media(store_id,file_id,tab,mime_type,name) VALUES(?,?,'products','text/html','page.html')")
+    sqlx::query("INSERT INTO media(store_id,file_id,tab,mime_type,name) VALUES(?,?,'products','text/html','Стр 1.html')")
         .bind(&shop.0)
         .bind(unnamed.replace("999", "888"))
         .execute(&app.db)
@@ -2543,7 +2563,6 @@ async fn drive_files_are_streamed_through_capability_links_and_nothing_else_is()
         stortop::media::link_token(&app, &shop, PNG, now),
         stortop::media::link_token(&app, &elsewhere, PNG, now + 600),
         stortop::media::link_token(&app, &shop, unnamed, now + 600),
-        stortop::media::link_token(&app, &shop, &unnamed.replace("999", "888"), now + 600),
         stortop::media::link_token(&app, &shop, "1AbCdEfGhIjKlMnOpQrSt777", now + 600),
     ];
     for bad in &bad_links {
@@ -2562,9 +2581,26 @@ async fn drive_files_are_streamed_through_capability_links_and_nothing_else_is()
         fetch(&app, SHOP, &format!("/media/{valid}"), &[]).await.0,
         StatusCode::OK
     );
-    // A file Drive now says is another type isn't passed on either.
+    // What a browser could run is only ever saved, as bytes: a page, and a picture Drive now
+    // says is one.
     memory.share(PNG, "text/html", "photo.png", b"<script>alert(1)</script>");
-    assert_eq!(fetch(&app, SHOP, &path, &[]).await.0, StatusCode::NOT_FOUND);
+    let page = stortop::media::link_token(&app, &shop, &unnamed.replace("999", "888"), now + 600);
+    for (path, name) in [
+        (path.clone(), "photo.png"),
+        (format!("/media/{page}"), "%D0%A1%D1%82%D1%80%201.html"),
+    ] {
+        let (status, headers, _) = fetch(&app, SHOP, &path, &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["content-type"], "application/octet-stream");
+        assert_eq!(
+            headers["content-disposition"],
+            format!("attachment; filename*=UTF-8''{name}")
+        );
+        assert_eq!(
+            headers["content-security-policy"],
+            "default-src 'none'; sandbox"
+        );
+    }
     memory.share(PNG, "image/png", "photo.png", &pixels);
     // Not shared with Stor (any more): the same answer.
     memory.files.lock().unwrap().remove(PNG);
@@ -2587,7 +2623,7 @@ async fn drive_files_are_streamed_through_capability_links_and_nothing_else_is()
         ),
         (
             "drive:1AbCdEfGhIjKlMnOpQrSt444",
-            "Error: Posts row 2: Drive file 1AbCdEfGhIjKlMnOpQrSt444 is application/vnd.google-apps.document. Use an image, a video, an audio file or a PDF",
+            "Error: Posts row 2: Drive file 1AbCdEfGhIjKlMnOpQrSt444 is application/vnd.google-apps.document. It has no file to download: save it as one first (File → Download)",
         ),
     ] {
         memory.share(
@@ -4867,4 +4903,522 @@ async fn options_draw_from_their_products_codes() {
     let more = json!({"quantity": 2});
     let (status, _) = ann.send(&app, "PUT", "/v1/cart/key~Pro", Some(more)).await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+/// A row of a tab by the names of its columns.
+fn named<'a>(header: &[&str], cells: &[(&str, &'a str)]) -> Vec<&'a str> {
+    for (name, _) in cells {
+        assert!(header.contains(name), "{name}");
+    }
+    header
+        .iter()
+        .map(|column| {
+            cells
+                .iter()
+                .find(|(name, _)| name == column)
+                .map_or("", |(_, cell)| cell)
+        })
+        .collect()
+}
+/// A store whose products and posts are given by column.
+async fn live_named(
+    products: &[&[(&str, &str)]],
+    posts: &[&[(&str, &str)]],
+) -> (App, Arc<Memory>, StoreId) {
+    let (app, memory, shop) = live(&[], &[]).await;
+    let rows = |header: &[&str], rows: &[&[(&str, &str)]]| {
+        let rows: Vec<Vec<String>> = rows
+            .iter()
+            .map(|cells| named(header, cells).iter().map(|c| c.to_string()).collect())
+            .collect();
+        rows
+    };
+    for (title, header, filled) in [
+        (
+            "Products",
+            PRODUCT_HEADER.as_slice(),
+            rows(&PRODUCT_HEADER, products),
+        ),
+        ("Posts", POST_HEADER.as_slice(), rows(&POST_HEADER, posts)),
+    ] {
+        let filled: Vec<Vec<&str>> = filled
+            .iter()
+            .map(|r| r.iter().map(String::as_str).collect())
+            .collect();
+        let filled: Vec<&[&str]> = filled.iter().map(Vec::as_slice).collect();
+        memory.fill("sheet", title, header, &filled);
+    }
+    stortop::source::sync(&app, &shop).await.unwrap();
+    (app, memory, shop)
+}
+const SECTION_HEADER: [&str; 7] = [
+    "Section",
+    "Show",
+    "Title",
+    "View",
+    "Icon",
+    "Description",
+    "Status",
+];
+/// The sections the storefront lists: slug, view, products and number of posts.
+async fn pages(app: &App) -> Vec<(String, String, Vec<String>, i64)> {
+    let (_, catalog, _) = call(app, "GET", SHOP, "/v1/catalog", None, &[]).await;
+    let sections = catalog["store"]["sections"].as_array().unwrap();
+    sections
+        .iter()
+        .map(|s| {
+            let products = s["products"].as_array().unwrap();
+            (
+                s["slug"].as_str().unwrap().to_string(),
+                s["view"].as_str().unwrap().to_string(),
+                products
+                    .iter()
+                    .map(|p| p.as_str().unwrap().to_string())
+                    .collect(),
+                s["posts"].as_i64().unwrap(),
+            )
+        })
+        .collect()
+}
+fn page(
+    slug: &str,
+    view: &str,
+    products: &[&str],
+    posts: i64,
+) -> (String, String, Vec<String>, i64) {
+    let products = products.iter().map(|p| p.to_string()).collect();
+    (slug.into(), view.into(), products, posts)
+}
+
+#[tokio::test]
+async fn sections_are_the_merchants_or_made_of_what_is_sold() {
+    let (app, memory, shop) = live_named(
+        &[
+            &[
+                ("SKU", "mug"),
+                ("Show", "true"),
+                ("Title", "Mug"),
+                ("Price", "5 USDC"),
+                ("Section", "store"),
+            ],
+            &[
+                ("SKU", "pro"),
+                ("Show", "true"),
+                ("Title", "Pro"),
+                ("Price", "5 USDC"),
+                ("Duration", "1 month"),
+                ("Section", "store, news"),
+            ],
+            &[
+                ("SKU", "show"),
+                ("Show", "true"),
+                ("Title", "Show"),
+                ("Price", "5 USDC"),
+                ("Type", "ticket"),
+            ],
+        ],
+        &[
+            &[
+                ("ID", "b"),
+                ("Publish", "2020-01-02"),
+                ("Title", "Second"),
+                ("Access", "pro"),
+                ("Section", "learn"),
+                ("Chapter", "One"),
+                ("Teaser", "About it"),
+                ("Preview", "https://a.example/cover.png"),
+            ],
+            &[
+                ("ID", "a"),
+                ("Publish", "2020-01-03"),
+                ("Title", "First"),
+                ("Body", "Secret words"),
+                ("Section", "learn"),
+                ("Chapter", "Two"),
+            ],
+            &[
+                ("ID", "n"),
+                ("Publish", "2020-01-01"),
+                ("Title", "News"),
+                ("Body", "Hello"),
+            ],
+        ],
+    )
+    .await;
+    // The products name sections that aren't there yet: each says so, and nothing goes live.
+    assert!(
+        status_line(&memory).contains("store is not in the Sections tab"),
+        "{}",
+        status_line(&memory)
+    );
+    let sections = |rows: &[&[&str]]| memory.fill("sheet", "Sections", &SECTION_HEADER, rows);
+    sections(&[
+        &["store", "true", "Our store", "grid", "", "All of it"],
+        &["news", "true", "News", "feed", "sun", ""],
+        &["learn", "true", "Learn", "course", "", ""],
+        &["empty", "true", "Empty", "list", "", ""],
+        &["hidden", "false", "Hidden", "agenda", "", ""],
+    ]);
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert_eq!(status_line(&memory), "Live · 3 products · 3 posts");
+    // What names no section is where its type is shown, else in the first that takes it. An
+    // empty one isn't listed, and its row says why.
+    assert_eq!(
+        pages(&app).await,
+        [
+            page("store", "grid", &["mug", "pro", "show"], 0),
+            page("news", "feed", &["pro"], 1),
+            page("learn", "course", &[], 2),
+        ]
+    );
+    let marks: Vec<String> = memory.tab("sheet", "Sections").rows[1..]
+        .iter()
+        .map(|r| r[6].clone())
+        .collect();
+    assert_eq!(marks[0], "Live · 3 products");
+    assert_eq!(marks[1], "Live · 1 product · 1 post");
+    assert!(marks[3].starts_with("Empty"), "{marks:?}");
+    assert_eq!(marks[4], "Hidden");
+    // The front page is the first, or the one Home names.
+    let home = async || {
+        let (_, catalog, _) = call(&app, "GET", SHOP, "/v1/catalog", None, &[]).await;
+        catalog["store"]["home"].clone()
+    };
+    assert_eq!(home().await, "store");
+    let at = memory
+        .tab("sheet", "Store")
+        .rows
+        .iter()
+        .position(|r| r[0] == "Home")
+        .unwrap();
+    memory.set("sheet", "Store", at, 1, "news");
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert_eq!(home().await, "news");
+    memory.set("sheet", "Store", at, 1, "hidden");
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert!(
+        status_line(&memory).contains("Home is hidden"),
+        "{}",
+        status_line(&memory)
+    );
+    memory.set("sheet", "Store", at, 1, "");
+
+    // A course is read in the order of the sheet; its outline says what is in each lesson
+    // and nothing of what it says. The preview is for everyone.
+    let (status, outline, _) =
+        feed(&app, (Some(ANYONE), None), "?section=learn&outline=true").await;
+    assert_eq!(status, StatusCode::OK, "{outline}");
+    let posts = outline["posts"].as_array().unwrap();
+    assert_eq!(
+        (posts[0]["id"].as_str(), posts[1]["id"].as_str()),
+        (Some("b"), Some("a"))
+    );
+    assert_eq!(
+        (&posts[0]["locked"], &posts[0]["chapter"]),
+        (&json!(true), &json!("One"))
+    );
+    assert_eq!(posts[0]["preview"][0]["url"], "https://a.example/cover.png");
+    assert_eq!(posts[1]["words"], 2);
+    assert!(!outline.to_string().contains("Secret"));
+    let (_, newest, _) = feed(&app, (Some(ANYONE), None), "?section=learn").await;
+    assert_eq!(newest["posts"][0]["id"], "a");
+    assert_eq!(newest["posts"][0]["body"], "Secret words");
+    let (_, other, _) = feed(&app, (Some(ANYONE), None), "?section=news").await;
+    assert_eq!(titles(&other), ["News"]);
+    let (status, _, _) = feed(&app, (Some(ANYONE), None), "?outline=true&limit=5").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // A post goes nowhere in a section of products.
+    memory.set("sheet", "Posts", 3, 10, "store");
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert!(status_line(&memory).contains("Posts row 4: Section: store shows products"));
+    memory.set("sheet", "Posts", 3, 10, "");
+    // A mistake in the tab is said once, on its row, and the last good sections stay.
+    memory.set("sheet", "Sections", 1, 3, "carousel");
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert!(status_line(&memory).starts_with("Error: Sections row 2: View must be one of"));
+    assert!(
+        !status_line(&memory).contains("more)"),
+        "{}",
+        status_line(&memory)
+    );
+    assert_eq!(pages(&app).await.len(), 3);
+    // Without the tab, each type of product has a page, and so do the posts.
+    memory.delete("Sections");
+    let section = PRODUCT_HEADER.iter().position(|c| *c == "Section").unwrap();
+    for row in 1..=2 {
+        memory.set("sheet", "Products", row, section, "");
+    }
+    for row in 1..=3 {
+        memory.set("sheet", "Posts", row, 10, "");
+    }
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert_eq!(status_line(&memory), "Live · 3 products · 3 posts");
+    assert_eq!(
+        pages(&app).await,
+        [
+            page("goods", "grid", &["mug"], 0),
+            page("membership", "plans", &["pro"], 0),
+            page("events", "agenda", &["show"], 0),
+            page("posts", "feed", &["pro"], 3),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_time_is_booked_once_and_not_after_it_has_come() {
+    let (app, memory, shop) = live_named(
+        &[&[
+            ("SKU", "room"),
+            ("Show", "true"),
+            ("Title", "Room"),
+            ("Type", "booking"),
+            ("Price", "2.5 USDC"),
+            ("Hours", "Daily: 00:00-24:00\nLength: 1 hour\nAhead: 3 days"),
+            ("Delivery", "The key is under the mat"),
+        ]],
+        &[],
+    )
+    .await;
+    assert_eq!(status_line(&memory), "Live · 1 product");
+    let buyer = Buyer::visit(&app, "shop").await;
+    assert_eq!(buyer.product(&app, "room").await["choice"], "hours");
+    let (_, map) = buyer.send(&app, "GET", "/v1/products/room/map", None).await;
+    assert_eq!((&map["minutes"], &map["zone"]), (&json!(60), &json!("UTC")));
+    let places = map["places"].as_array().unwrap();
+    assert!((47..=72).contains(&places.len()), "{}", places.len());
+    let (first, second) = (
+        places[5]["sku"].as_str().unwrap(),
+        places[6]["sku"].as_str().unwrap(),
+    );
+    let (status, bag) = buyer
+        .send(
+            &app,
+            "POST",
+            "/v1/cart",
+            Some(json!({"skus": [first, second]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{bag}");
+    let (status, order) = buyer.checkout(&app, &shop).await;
+    assert_eq!(
+        (status, &order["amount"]),
+        (StatusCode::OK, &json!("5000000")),
+        "{order}"
+    );
+    confirm(&app, &shop, &order).await;
+    // Sold, it stays sold whatever the sheet says, for everyone else.
+    stortop::source::sync(&app, &shop).await.unwrap();
+    let other = Buyer::visit(&app, "shop").await;
+    let put = |sku: String| {
+        let (app, other) = (&app, &other);
+        async move {
+            other
+                .send(app, "POST", "/v1/cart", Some(json!({"skus": [sku]})))
+                .await
+        }
+    };
+    let (status, error) = put(first.to_string()).await;
+    assert_eq!(
+        (status, &error["error"]),
+        (StatusCode::CONFLICT, &json!("inventory_unavailable"))
+    );
+    // One that has come is neither shown nor sold, even before the sheet is read again.
+    let third = places[7]["sku"].as_str().unwrap().to_string();
+    sqlx::query("UPDATE products SET sale_until=? WHERE sku=?")
+        .bind(stortop::time::now() - 1)
+        .bind(&third)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let (_, map) = other.send(&app, "GET", "/v1/products/room/map", None).await;
+    assert!(
+        map["places"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["sku"] != third.as_str())
+    );
+    let (status, error) = put(third.clone()).await;
+    assert_eq!(
+        (status, &error["error"]),
+        (StatusCode::CONFLICT, &json!("not_on_sale"))
+    );
+    // Long past and never bought, it is forgotten. One that was bought is a record.
+    sqlx::query("UPDATE products SET active=0,sale_until=1 WHERE sku IN (?,?)")
+        .bind(&third)
+        .bind(first)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    stortop::retention::tick(&app).await.unwrap();
+    let left: Vec<String> = sqlx::query_scalar("SELECT sku FROM products WHERE sale_until=1")
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(left, [first]);
+}
+
+#[tokio::test]
+async fn a_campaign_counts_what_is_paid_and_ends_in_view() {
+    let (app, memory, shop) = live_named(
+        &[&[
+            ("SKU", "film"),
+            ("Show", "true"),
+            ("Title", "Film"),
+            ("Type", "campaign"),
+            ("Price", "Credit: 10 USDC\nAny amount: 0.5 USDC"),
+            ("Goal", "2000 USDC"),
+            ("Delivery", "Thank you"),
+        ]],
+        &[],
+    )
+    .await;
+    assert_eq!(status_line(&memory), "Live · 1 product");
+    let buyer = Buyer::visit(&app, "shop").await;
+    let campaign = async || buyer.product(&app, "film").await["campaign"].clone();
+    assert_eq!(
+        campaign().await,
+        json!({"goal": "2000", "unit": "USDC", "raised": 0.0, "backers": 0})
+    );
+    // A gift is as large as one likes, and thanked for once.
+    let give = async |sku: &str, quantity: u32| {
+        buyer
+            .send(
+                &app,
+                "PUT",
+                &format!("/v1/cart/{sku}"),
+                Some(json!({"quantity": quantity})),
+            )
+            .await
+            .0
+    };
+    assert_eq!(
+        give("film~Any-amount", 10_001).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(give("film~Any-amount", 301).await, StatusCode::OK);
+    assert_eq!(give("film~Credit", 2).await, StatusCode::OK);
+    let (status, order) = buyer.checkout(&app, &shop).await;
+    assert_eq!(
+        (status, &order["amount"]),
+        (StatusCode::OK, &json!("170500000")),
+        "{order}"
+    );
+    assert_eq!(campaign().await["raised"], 0.0);
+    confirm(&app, &shop, &order).await;
+    let order = order_view(&app, &buyer, &order).await;
+    assert_eq!(order["delivery"], json!(["Thank you", "Thank you"]));
+    assert_eq!(
+        campaign().await,
+        json!({"goal": "2000", "unit": "USDC", "raised": 170.5, "backers": 1})
+    );
+    // Over, it is still there to be seen, and takes nothing more.
+    let until = PRODUCT_HEADER.iter().position(|c| *c == "Until").unwrap();
+    memory.set("sheet", "Products", 1, until, "2020-01-01");
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert_eq!(buyer.product(&app, "film").await["on_sale"], false);
+    assert_eq!(give("film~Credit", 1).await, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn the_files_of_a_product_open_for_its_buyers_while_they_hold_it() {
+    const ZIP: &str = "1AbCdEfGhIjKlMnOpQrSt004";
+    const DOC: &str = "1AbCdEfGhIjKlMnOpQrSt005";
+    let files = format!("drive:{ZIP}\nhttps://a.example/app.dmg");
+    let app_row =
+        |sku: &'static str, duration: &'static str, files: &str| -> Vec<(&'static str, String)> {
+            [
+                ("SKU", sku),
+                ("Show", "true"),
+                ("Title", sku),
+                ("Price", "1 USDC"),
+                ("Duration", duration),
+                ("Files", files),
+                ("Section", "apps"),
+            ]
+            .map(|(name, cell)| (name, cell.to_string()))
+            .to_vec()
+        };
+    let rows = [
+        app_row("tool", "", &files),
+        app_row("pro", "1 month", &files),
+        app_row("doc", "", &format!("drive:{DOC}")),
+    ];
+    let rows: Vec<Vec<(&str, &str)>> = rows
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(|(name, cell)| (*name, cell.as_str()))
+                .collect()
+        })
+        .collect();
+    let rows: Vec<&[(&str, &str)]> = rows.iter().map(Vec::as_slice).collect();
+    let (app, memory, shop) = live_named(&rows, &[]).await;
+    // Neither is shared yet, and a Google Doc has no file to give.
+    assert!(
+        status_line(&memory).contains("is not shared with Stor"),
+        "{}",
+        status_line(&memory)
+    );
+    memory.share(ZIP, "application/zip", "tool 1.0.zip", b"PK");
+    memory.share(DOC, "application/vnd.google-apps.document", "Doc", b"");
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert!(
+        status_line(&memory).contains("It has no file to download"),
+        "{}",
+        status_line(&memory)
+    );
+    memory.set(
+        "sheet",
+        "Products",
+        3,
+        PRODUCT_HEADER.iter().position(|c| *c == "Files").unwrap(),
+        "",
+    );
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert_eq!(status_line(&memory), "Live · 3 products");
+    // The catalog says nothing of them.
+    let (_, catalog, _) = call(&app, "GET", SHOP, "/v1/catalog", None, &[]).await;
+    assert!(!catalog.to_string().contains("app.dmg") && !catalog.to_string().contains("1.0.zip"));
+
+    let buyer = Buyer::visit(&app, "shop").await;
+    for sku in ["tool", "pro"] {
+        let order = buy(&app, &shop, &buyer, sku).await;
+        assert!(order["items"][0]["files"].is_null());
+        confirm(&app, &shop, &order).await;
+        let order = order_view(&app, &buyer, &order).await;
+        let files = order["items"][0]["files"].as_array().unwrap().clone();
+        assert_eq!(
+            (&files[0]["type"], &files[0]["name"]),
+            (&json!("file"), &json!("tool 1.0.zip"))
+        );
+        assert_eq!(
+            files[1],
+            json!({"type": "file", "url": "https://a.example/app.dmg"})
+        );
+        let (status, headers, body) = fetch(&app, SHOP, &media_path(&files[0]), &[]).await;
+        assert_eq!(
+            (status, body.as_slice()),
+            (StatusCode::OK, b"PK".as_slice())
+        );
+        assert_eq!(
+            headers["content-disposition"],
+            "attachment; filename*=UTF-8''tool%201.0.zip"
+        );
+        if sku == "pro" {
+            // Revoked in the sheet: the order is still theirs to see, its files are not.
+            stortop::source::access::tick(&app).await.unwrap();
+            let row = memory.tab("sheet", "Access").rows.len() - 1;
+            memory.set("sheet", "Access", row, 5, "true");
+            sqlx::query("UPDATE access_outbox SET appended_at=0")
+                .execute(&app.db)
+                .await
+                .unwrap();
+            stortop::source::sync(&app, &shop).await.unwrap();
+            let order = order_view(&app, &buyer, &order).await;
+            assert_eq!(order["status"], "delivered");
+            assert!(order["items"][0]["files"].is_null(), "{order}");
+        }
+    }
 }

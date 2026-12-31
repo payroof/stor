@@ -175,7 +175,7 @@ pub async fn checkout(
         for _ in 0..copies {
             deliveries.push(secret.to_string());
         }
-        items.push(json!({"sku":line.sku,"parent":line.parent,"title":line.title,"kind":line.kind,"quantity":line.quantity,"access":line.access,"unit_amount":line.payments.iter().find(|p|p.asset==asset).map(|p|&p.amount)}));
+        items.push(json!({"sku":line.sku,"parent":line.parent,"title":line.title,"kind":line.kind,"quantity":line.quantity,"listed":line.listed,"access":line.access,"unit_amount":line.payments.iter().find(|p|p.asset==asset).map(|p|&p.amount)}));
     }
     let plaintext = Zeroizing::new(serde_json::to_string(&*deliveries)?);
     let sealed = crate::crypto::seal(
@@ -580,7 +580,7 @@ pub async fn view(
                 .and_then(|p| serde_json::from_str::<Vec<String>>(p.get("images_json")).ok())
                 .and_then(|images| {
                     links
-                        .images(&images)
+                        .public(&images)
                         .into_iter()
                         .find(|m| m["type"] == "image")
                 });
@@ -620,7 +620,8 @@ pub async fn view(
                     .transpose()?;
                 let quantity = u32::try_from(item["quantity"].as_u64().unwrap_or(0))
                     .map_err(|_| Error::internal())?;
-                let copies = super::codes::copies(quantity, access);
+                let kind = super::catalog::Kind::stored(item["kind"].as_str().unwrap_or_default());
+                let copies = super::codes::copies(kind, quantity, access);
                 if let Some(given) = item["sku"].as_str().and_then(|sku| codes.get(sku)) {
                     if given.len() != copies || at + copies > delivery.len() {
                         return Err(Error::internal());
@@ -634,6 +635,10 @@ pub async fn view(
             }
         }
         value["delivery"] = serde_json::to_value(delivery)?;
+        if let Some(items) = value["items"].as_array_mut() {
+            let key = r.get::<Option<Vec<u8>>, _>("access_hash");
+            files(app, store, key.as_deref(), items, origin).await?;
+        }
         // The key the order granted access to: what an app or site checks.
         if let Some(sealed) = r.get::<Option<String>, _>("access_ciphertext") {
             let key = access::open(app, store, &access::order_purpose(id), &sealed)?;
@@ -641,4 +646,50 @@ pub async fn view(
         }
     }
     Ok(value)
+}
+/// Adds to each delivered item the files of its product, as links that last a while. They
+/// are the ones the product has now, so whoever bought it gets its new versions too. What
+/// gives access for a time, or was revoked, opens its files only while the key holds it.
+async fn files(
+    app: &App,
+    store: &StoreId,
+    key: Option<&[u8]>,
+    items: &mut [Value],
+    origin: &str,
+) -> Result<()> {
+    let now = crate::time::now();
+    let expires = now + app.config.content_link_seconds;
+    let held = match key {
+        Some(key) => {
+            let mut tx = app.db.begin().await?;
+            access::held(&mut tx, store, key, now).await?
+        }
+        None => Default::default(),
+    };
+    let links = crate::media::Links::new(app, store, origin.into()).await?;
+    for item in items {
+        let Some(sku) = item["sku"].as_str() else {
+            continue;
+        };
+        if item["access"].is_string() && !held.contains(sku) {
+            continue;
+        }
+        let product = item["parent"].as_str().unwrap_or(sku);
+        let Some(row) = sqlx::query(
+            "SELECT sku,source_revision,files_ciphertext FROM products
+             WHERE store_id=? AND sku=? AND files_ciphertext IS NOT NULL",
+        )
+        .bind(&store.0)
+        .bind(product)
+        .fetch_optional(&app.db)
+        .await?
+        else {
+            continue;
+        };
+        item["files"] = crate::source::files_of(app, store, &row)?
+            .iter()
+            .filter_map(|reference| links.view(reference, expires))
+            .collect();
+    }
+    Ok(())
 }

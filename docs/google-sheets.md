@@ -23,7 +23,7 @@ Columns are found by name too: move them, or add your own.
 
 **White columns are yours, grey ones are Stor's.** Stor writes only into its own columns, into
 an empty post `ID` and into a code's `Order`. Every column header has a note that says what goes in it. Lists
-(Type, Layout) and checkboxes (Show, Revoked) are set up for you.
+(Type, View, Icon, Layout) and checkboxes (Show, Revoked) are set up for you.
 
 **Mistakes stay where they are.** The `Status` of each product and post says what became of
 that row: `On sale`, `Sold out`, `Live`, `Scheduled for …`, `Draft`, or `Fix: …` with what to
@@ -58,19 +58,8 @@ API. Give it these rules:
 | **Title** | Required |
 | **Description** | Shown under the name |
 | **Website** | Optional `https://` link |
-| **Layout** | The front page, see below |
+| **Home** | The front page: the name of a [section](#sections). Empty: the first one |
 | **Style** | The theme, then optional CSS |
-
-**Layout** decides what visitors see first:
-
-| Value | Front page | Fits |
-|---|---|---|
-| `auto` | Picks one of the below from what you have | Most stores |
-| `shop` | Your products, a section for each type, laid out its own way | Anything sold, one kind or a mix |
-| `feed` | Your posts, with subscriptions and donations beside them | A blog, a studio, a newsletter |
-
-`auto` is `feed` when there are posts and everything you sell is a subscription or a donation,
-else `shop`. A store that has both posts and products always has a tab for each.
 
 **Style** starts with a theme:
 
@@ -83,6 +72,52 @@ CSS may follow the theme word, for example `dark .store { --store-accent: #c2410
 Colours, classes and per-theme rules are listed under Store theme and CSS in
 [http-api.md](http-api.md).
 
+## Sections
+
+A store is made of **sections**: pages with an address of their own (`/photos`), a title, an icon and a
+**View**, the way what is in them is laid out. The front page `/` is one of them. When there are
+several, the button beside the store's name opens a menu of them all.
+
+A new sheet has a section for every View, filled with samples, so that you can walk through them in your
+own store, keep the ones that fit and untick or delete the rest.
+
+| Column | Who | |
+|---|---|---|
+| **Section** | You | Its address and the name products and posts use for it: up to 40 lowercase letters, digits and inner hyphens |
+| **Show** | You | Ticked: visitors can switch to it. Unticked: it is not listed, nor is what is only in it. Such a product still opens by its own link |
+| **Title** | You | What visitors read |
+| **View** | You | How it looks, see below |
+| **Icon** | You | From the list. Empty: the one of its View |
+| **Description** | You | A line under the title |
+| **Status** | Stor | `Live · 4 products`, `Empty, …` or what to fix |
+
+| View | Shows | Good for |
+|---|---|---|
+| `grid` | Cards, or a compact list | Goods, rooms to book, anything mixed |
+| `list` | Rows with a short text and a price | Services, a long catalog |
+| `shelf` | Upright covers | Books, templates, fonts, models |
+| `gallery` | Pictures of any proportion, whole. Products, posts or both | Photos, art, wallpapers, a portfolio |
+| `showcase` | One wide presentation under another | Apps, plugins, games, a launch |
+| `plans` | Offers side by side, with all each gives | Memberships, editions, licences |
+| `agenda` | Rows by date, the nearest first | Concerts, workshops, webinars |
+| `places` | Cards with how many are free | Ads, sponsors' spots, desks |
+| `support` | A line with the amounts | Donations |
+| `campaigns` | A goal, what is raised and how long is left | Crowdfunding |
+| `feed` | Posts, the newest first | A blog, news, a diary, a newsletter's archive |
+| `library` | Posts as files to take, in rows | Free and paid downloads, a directory of links |
+| `media` | Posts with a player | Music, podcasts, audiobooks, video |
+| `course` | Posts by chapter, in the order of the rows, with the way from one to the next | Courses, documentation, serials, comics |
+
+**What goes where.** Write a section's name in the *Section* of a product or a post. Left empty, a
+product is in the first section whose View is made for its Type, else the first that shows products, and a
+post in the first that shows posts. A product may be in up to five sections, with commas:
+`membership, blog`. In a section of posts it stands beside them, as what opens or supports them. A post
+is in one, and its View must be `feed`, `gallery`, `library`, `media` or `course`.
+
+A section with nothing in it is not listed. **Without the Sections tab** (delete it if you don't need
+one) a store has a section for each Type it sells and one for its posts. A product and a post keep
+their addresses (`/p/<SKU>`, `/post/<ID>`) whatever section they are moved to.
+
 ## Products
 
 Products are listed in the order of the rows.
@@ -93,38 +128,45 @@ Products are listed in the order of the rows.
 | **Show** | You | Ticked: in the store. Unticked: hidden, and not checked for mistakes |
 | **Title** | You | What buyers read |
 | **Type** | You | What you sell, see below |
+| **Section** | You | The [sections](#sections) it is in. Empty: where its Type is shown |
 | **Price** | You | An amount and a unit. Sold in several ways, a line for each: `VIP: 50 USD`. See [Options](#options) |
 | **Duration** | You | How long the buyer's access lasts: `1 month`, `30 days`, `1 year` or `lifetime`. May differ by option. Empty: it gives no access, only the Delivery. See [Access](access.md) |
 | **Stock** | You | How many you sell in all. Add to it to restock. Empty: no limit. With options, how many of each, or a line for each |
 | **Seats** | You | Only with a Duration that ends: how many buyers may hold it at the same time. Empty: no limit. With options, like Stock |
 | **Map** | You | The name of a tab that draws the places to choose from. See [Maps](#maps) |
+| **Hours** | You | When it can be booked. See [Hours](#hours) |
 | **Date** | You | When it takes place, by the clock there: no time zone is applied. Tickets are listed by it. It ends no sale, Until does |
+| **Goal** | You | What a campaign is to raise. See [Campaigns](#campaigns) |
 | **Sold** | Stor | Units sold, or with a Duration that ends, the buyers who hold it now |
 | **Left** | Stor | How many can be bought now: less what is in checkout, and no more than the free [codes](#codes). Empty: no limit |
 | **Status** | Stor | Whether it is on sale, or what to fix |
 | **Details** | You | Facts in short, `Where: Main hall`, one per line, at most 20. The first ones show in the list too |
+| **Tags** | You | Words buyers narrow a section down by, with commas: `Nature, Wide`. At most 10 |
 | **Description** | You | [Markdown](#writing), for the product's page. Its first sentence shows in the list |
-| **Images** | You | Up to 5 [files or links](#media-references), the first is the cover |
+| **Images** | You | Up to 5 [files or links](#media-references), the first image is the cover. A video or audio sample plays on the page |
 | **Delivery** | You | What the buyer gets once the payment confirms: a link, instructions. Kept encrypted. Shown as plain text with clickable links |
+| **Files** | You | Up to 30 [files](#media-references) the buyer downloads once the payment confirms. See [Files](#files) |
 | **Ask** | You | Questions for the buyer |
 | **From**, **Until** | You | The sale window |
 | **Address** | You | `product`: paid to one address of its own. `order`: a new address for each order. Empty: as the store says. See [Addresses](#addresses) |
 
 At most 1000 rows, and 5000 options and places in all of them.
 
-**Type** decides how the store lays the product out, in the list and on its page, and the words it
-uses. It changes nothing about how it is paid or delivered, so use whichever fits:
+**Type** decides how the product's page looks, the words it uses, and which section it goes to when it
+names none. It changes nothing about how it is paid or delivered, so use whichever fits:
 
-| Type | For | In the list | Its page |
+| Type | For | Its section's View | Its page |
 |---|---|---|---|
-| `goods` | Anything counted in units | Cards, or a compact list | Photos beside the price |
-| `software` | An app, a plugin, a game | A wide card that presents it | A landing page: name, one line, a large picture, your text beside the price |
-| `download` | A file to keep: a book, music, a template | Upright covers on a shelf | The cover beside the price |
-| `subscription` | A membership or a plan. Needs a Duration that ends | Plans side by side with all they include | What it gives beside its periods |
-| `service` | Work done for the buyer, or time with someone | Rows with what is done and for how much | Your text, or a timetable to pick from |
-| `ticket` | Entry to an event, with a seat or without | Rows by date, the nearest first | The date, then the seats or the kinds of ticket |
-| `slot` | A place held for a while: an ad, a sponsor's spot, a desk. Needs a Duration that ends | Cards with how many are free, and when the next one is | The places drawn where they are |
-| `donation` | A gift with nothing owed | A line with the amounts | One column with the amounts |
+| `goods` | Anything counted in units | `grid` | Photos beside the price |
+| `software` | An app, a plugin, a game | `showcase` | A landing page: name, one line, a large picture, your text beside the price |
+| `download` | A file to keep: a book, music, a template | `shelf` | The cover beside the price |
+| `subscription` | A membership or a plan. Needs a Duration that ends | `plans` | What it gives beside its periods |
+| `service` | Work done for the buyer, or time with someone | `list` | Your text beside the price |
+| `booking` | A room, a court, a tool, an hour of someone. Needs [Hours](#hours) or a Map | `grid` | A calendar: a day, then its times |
+| `ticket` | Entry to an event, with a seat or without | `agenda` | The date, then the seats or the kinds of ticket |
+| `slot` | A place held for a while: an ad, a sponsor's spot, a desk. Needs a Duration that ends | `places` | The places drawn where they are |
+| `donation` | A gift with nothing owed | `support` | One column with the amounts, and how many of them |
+| `campaign` | A goal that many pay toward. Needs a [Goal](#campaigns) | `campaigns` | How far it is, then the rewards |
 
 Left empty, it is `subscription` when Duration ends, `software` when it is `lifetime`, else `goods`.
 
@@ -159,7 +201,7 @@ Don't rename an option once sold. The product's [codes](#codes) are shared by it
 
 When buyers choose a place, draw the places in a tab of their own and write the tab's name in the
 product's **Map**. It can be a cinema or a stadium, the ads on a page, a README or a video's timeline,
-the hours of a week, tables in a café: whatever stands in a grid.
+desks in a room, tables in a café: whatever stands in a grid.
 
 - **A cell that says a price is a place**: `25 USD`, or a name from the product's Price (`VIP`), or `*`
   for a Price without names. Anything else written there is a label (`STAGE`, `Menu`, `Monday`), and
@@ -168,7 +210,7 @@ the hours of a week, tables in a café: whatever stands in a grid.
 - **Say more of a place** beside its price, with `|` or on lines of its own: `VIP | Table 4 | By the
   window` is the place *Table 4* with a note.
 - A place without a name is called by where it stands: the label its row begins with and its number
-  (`A` and the 5th place: `A5`), or both labels when a row of them heads the columns (`10:00 Mon`).
+  (`A` and the 5th place: `A5`), or both labels when a row of them heads the columns (`Left 2`).
 - Each place is sold to one buyer. With a Duration that ends it is held for that long, the map says
   when it is free again, and its holder renews it.
 
@@ -181,10 +223,60 @@ evening: a row for each, the same Map, its own Date and Price. What is sold is c
 | `hamlet-sunday` | `Hall` | `2027-01-17 15:00` | `Standard: 15 USD` ⏎ `Front: 25 USD` |
 
 A new sheet has three maps to copy: **Hall** (rows of seats and boxes), **Website** (ads on a page) and
-**Timetable** (the hours of a week). To hold a place back, empty its price. A place that was sold stays
+**Workspace** (desks in a room). To hold a place back, empty its price. A place that was sold stays
 sold wherever its cell is moved, since it is known by its name: the SKU of seat A5 is
 `hamlet-friday~A5`. A map has at most 2000 places, 300 rows and 104 columns: split a stadium into its
 stands, a product for each.
+
+### Hours
+
+What is taken for a time of its own is booked by its **Hours**: when it is open, once for every week.
+Stor makes the times of the days ahead, and buyers pick a day and one or several of its times.
+
+```text
+Mon-Fri: 10:00-13:00, 14:00-18:00
+Sat: 11:00-15:00
+Length: 1 hour
+Zone: Europe/Berlin
+Ahead: 30 days
+Notice: 2 hours
+Closed: 2026-12-31, 2027-01-01
+```
+
+| Line | |
+|---|---|
+| Days | `Mon`, `Mon-Fri`, `Sat, Sun` or `Daily`, and when it is open. Until `24:00` at most |
+| `Length` | How long each time is: `45 min`, `2 hours`, `1 day`. Without it, 1 hour |
+| `Zone` | Whose clock it is, by its [name](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones). Summer time is taken care of. Without it, UTC |
+| `Ahead` | How many days can be booked, today included. Without it, 30 |
+| `Notice` | The least time before one begins. Without it, none |
+| `Closed` | Dates it is not open |
+
+The Price is for each time, and there is one. **Stock** is how many buyers each time takes: empty, one
+(two courts: `2`). Duration and Map stay empty. A time in checkout is held, one that is paid is taken for good, and
+one that has come can't be booked. Each is known by its name, `photo-studio~2027-01-15-14-00`, which is what Orders show, so it
+stays taken when you change the Hours. At most 2000 times for each product.
+
+### Campaigns
+
+A product of the Type `campaign` has a **Goal**, `6500 USD`, and shows how much of it is raised, by how
+many and how long is left (**Until** ends it, and it stays in view). Its Price names the rewards, or is one small amount of
+which buyers take as many as they like: up to 10,000, for a donation too.
+
+Stor counts what confirmed payments bought, at the prices you wrote. That is why every price must begin
+with one in the unit of the Goal: a hundred payments in five tokens add up without a rate. The money goes to your address as it
+is sent, whether the goal is met or not: Stor holds none, so it can't return any.
+
+### Files
+
+**Files** are what the buyer downloads once the payment confirms: programs, archives, books, pictures in
+full size. They are Google Drive files of any kind, [shared](#media-references) with Stor's account, or links.
+They stand in the buyer's order, never in the catalog. Images, video, audio and PDF may open in the
+browser; anything else is only ever saved.
+
+An order gives the files its product has **now**: replace one with a new version, and whoever bought it
+gets that. With a Duration they open for as long as the access lasts, and not once it is revoked. Show a
+smaller picture or a sample in *Images*, which everyone sees.
 
 ### Addresses
 
@@ -211,22 +303,25 @@ kept sealed with the order, shown to the buyer and added to the [Orders](#orders
 Changing the questions voids the answers in open bags.
 
 **From** and **Until**: before From the product is listed with when it goes on sale and can't be
-bought. From Until on it is not listed. An order made inside the window and paid later still
+bought. From Until on it is not listed (a campaign is, as ended). An order made inside the window and paid later still
 completes. A renewal obeys the window like any other purchase.
 
 ## Posts
 
 A post is any mix of text, images, video, audio and files, from one line to a long article. The
-newest is first. Each has its own page, `/post/<ID>`.
+newest is first (in a course, the order of the rows). Each has its own page, `/post/<ID>`.
 
 | Column | Who | |
 |---|---|---|
 | **ID** | You or Stor | The post's address. Leave it empty and Stor makes one from the title. Don't change it once published |
 | **Publish** | You | When it appears (UTC). A later date schedules it. Empty: a draft nobody sees |
+| **Section** | You | The [section](#sections) it is in. Empty: the first that shows posts |
+| **Chapter** | You | For a course: the part this lesson belongs to. Rows with the same chapter in a row are one |
 | **Title** | You | Optional, at most 200 characters. Required with a Price |
 | **Access** | You | Who may read it, see below |
 | **Price** | You | Buys this one post for good |
 | **Teaser** | You | Shown to everyone above a locked post. At most 2,000 characters |
+| **Preview** | You | Up to 3 [files or links](#media-references) everyone sees, locked or not: a cover, and if you like a sample or a trailer |
 | **Body** | You | [Markdown](#writing), up to 45,000 characters |
 | **Media** | You | Up to 30 [files or links](#media-references), each on its own line |
 | **Layout** | You | How several images are shown |
@@ -259,7 +354,7 @@ thing that opens it. Its body and media are kept sealed and never sent to who ca
 | `stack` | One under another |
 
 Any image opens full screen. Files other than images keep their place in the list: a player for
-video and audio, a card for a PDF or a link.
+video and audio, a card for a link or a file to open or download.
 
 ## Writing
 
@@ -328,24 +423,26 @@ the header row is back. The product's *Left* column counts the free codes.
 
 ## Media references
 
-An `Images` or `Media` cell lists files and links separated by spaces, commas or new
+An `Images`, `Files`, `Preview` or `Media` cell lists files and links separated by spaces, commas or new
 lines:
 
 - **A Google Drive file**: its sharing link (`https://drive.google.com/file/d/<ID>/view`,
   `…/open?id=<ID>`, `…/uc?export=view&id=<ID>`) or `drive:<ID>`.
 - **Any other `https://` link** (up to 2048 characters, no credentials), used as it is.
   Its extension tells what it is: `.png .jpg .gif .webp .avif .svg` an image,
-  `.mp4 .webm .mov` video, `.mp3 .wav .ogg .m4a` audio, else a link.
+  `.mp4 .webm .mov` video, `.mp3 .wav .ogg .m4a` audio, `.pdf .zip .dmg .exe .epub .stl` and the
+  like a file, else a link.
 
 Stor never copies or keeps a Drive file. It streams it from Drive when someone opens it,
 through short-lived links of its own, so **share the file with Stor's account**: in
 Drive, Share → add `share_with` from `GET /v1/info` as **Viewer**. Sharing a folder
-shares every file in it, including those added later. The file must be an image, a
-video, an audio file or a PDF (not a Google Doc, Sheet or Slide: export it first). A
+shares every file in it, including those added later. In `Images` and `Preview` the file must be an
+image, a video, an audio file or a PDF. In `Files` and `Media` it may be of any kind, but not a Google Doc,
+Sheet or Slide, which is no file yet (File → Download makes one). A
 file Stor can't see is named in the row's Status (`Fix: Drive file … is not shared with
 Stor`). Stor learns a file's type and name the first time a
 row names it, and serves it only while a row still does. Product images use
-links valid until the end of the next UTC day; those of posts last
+links valid until the end of the next UTC day, as Previews do; those of posts and Files last
 [`content_link_seconds`](configuration.md).
 
 ## Tokens

@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 /// Posts in a page when the client doesn't say, and the most it may ask for.
 const PAGE: usize = 20;
 const PAGE_MAX: usize = 100;
+/// Posts in an outline: all a store can have.
+const OUTLINE_MAX: usize = crate::source::sheet::ROWS;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +32,11 @@ pub struct Page {
     limit: Option<usize>,
     /// The `next` of the page before.
     cursor: Option<String>,
+    /// Only this section's.
+    section: Option<String>,
+    /// All of them at once in the order of the sheet, without what is in them.
+    #[serde(default)]
+    outline: bool,
     /// Only the posts the reader can open.
     #[serde(default)]
     unlocked: bool,
@@ -45,13 +52,17 @@ async fn viewer(app: &App, store: &StoreId, h: &HeaderMap) -> Result<Viewer> {
     })
 }
 
-fn view(item: &Item, links: &Links<'_>, expires: i64) -> Value {
+fn view(item: &Item, links: &Links<'_>, expires: i64, outline: bool) -> Value {
     let mut post = json!({
         "id": item.id,
+        "section": item.section,
+        "chapter": item.summary.chapter,
         "published_at": crate::time::rfc(item.published),
         "updated_at": crate::time::rfc(item.updated),
         "title": item.summary.title,
         "teaser": item.summary.teaser,
+        // For everyone, so its links are those of the public files.
+        "preview": links.public(&item.summary.preview),
         "layout": item.summary.layout,
         "contains": item.summary.media,
         "words": item.summary.words,
@@ -59,6 +70,7 @@ fn view(item: &Item, links: &Links<'_>, expires: i64) -> Value {
         "locked": matches!(item.content, Content::Locked(_)),
     });
     match &item.content {
+        Content::Open { .. } if outline => {}
         Content::Open { body, media } => {
             post["body"] = json!(body);
             // One entry per file listed, in its place: the body names them by number.
@@ -79,8 +91,11 @@ pub async fn list(
 ) -> Result<Json<Value>> {
     let store = stores::from_host(&app, &h).await?;
     let limit = q.limit.unwrap_or(PAGE);
-    if !(1..=PAGE_MAX).contains(&limit) {
+    if !(1..=PAGE_MAX).contains(&limit) || q.outline && q.limit.is_some() {
         return Err(Error::bad("invalid_limit"));
+    }
+    if q.outline && q.cursor.is_some() {
+        return Err(Error::bad("invalid_cursor"));
     }
     let after = match &q.cursor {
         Some(cursor) => {
@@ -92,9 +107,11 @@ pub async fn list(
     let now = crate::time::now();
     let ask = Ask {
         id: None,
+        section: q.section.as_deref(),
+        outline: q.outline,
         unlocked: q.unlocked,
         after: after.as_ref(),
-        limit,
+        limit: if q.outline { OUTLINE_MAX } else { limit },
     };
     let (items, more) = posts::feed(&app, &store, &viewer, now, &ask).await?;
     let links = Links::new(&app, &store, media::origin(&app, &h)).await?;
@@ -102,7 +119,7 @@ pub async fn list(
     let expires = now + app.config.content_link_seconds;
     Ok(Json(json!({
         "checked_at": crate::time::rfc(now),
-        "posts": items.iter().map(|item| view(item, &links, expires)).collect::<Vec<_>>(),
+        "posts": items.iter().map(|item| view(item, &links, expires, q.outline)).collect::<Vec<_>>(),
         "next": items.last().filter(|_| more).map(|item| posts::cursor(&app, &store, item)),
     })))
 }
@@ -127,5 +144,6 @@ pub async fn one(
         item,
         &links,
         now + app.config.content_link_seconds,
+        false,
     )))
 }

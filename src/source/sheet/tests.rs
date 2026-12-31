@@ -59,6 +59,11 @@ fn roles_and_columns_are_found_by_name_wherever_they_are() {
                 "From",
                 "Until",
                 "Address",
+                "Section",
+                "Hours",
+                "Goal",
+                "Tags",
+                "Files",
             ],
             vec!["code", "x", "5 USDC", "a", "A", "TRUE"],
         ]),
@@ -338,29 +343,23 @@ fn every_wrong_post_names_its_row() {
 }
 #[test]
 fn the_store_tab_sets_the_presentation() {
-    let rows = |layout: &'static str| {
+    let rows = |home: &'static str| {
         tab(&[
             vec!["Setting", "Value", "Notes"],
             vec!["STATUS", "Live"],
             vec!["Title", "Shop"],
             vec!["Website", ""],
-            vec!["Layout", layout],
+            vec!["Home", home],
             vec!["Style", "Dark .store { --store-accent: red; }"],
         ])
     };
-    let read = store(&rows("Feed"), Metadata::new("x")).unwrap();
+    let read = store(&rows("/Blog"), Metadata::new("x")).unwrap();
     assert_eq!(
         (read.title.as_str(), read.theme.as_str(), read.website),
         ("Shop", "dark", None)
     );
     assert_eq!(read.style, ".store { --store-accent: red; }");
-    assert_eq!(read.layout, catalog::Front::Feed);
-    assert_eq!(
-        store(&rows("wide"), Metadata::new("x"))
-            .unwrap_err()
-            .to_string(),
-        "Store row 5: Layout must be one of auto, shop, feed"
-    );
+    assert_eq!(read.home, "blog");
     assert_eq!(status_place(&rows("")), Some((1, 1)));
     let odd = tab(&[vec!["Setting", "Value"], vec!["Titel", "x"]]);
     assert!(store(&odd, Metadata::new("x")).is_err());
@@ -368,7 +367,7 @@ fn the_store_tab_sets_the_presentation() {
     let again = Tab::of(
         1,
         render(&store_template(
-            &store(&rows("Feed"), Metadata::new("x")).unwrap(),
+            &store(&rows("/Blog"), Metadata::new("x")).unwrap(),
         )),
     );
     let twice = store(&again, Metadata::new("y")).unwrap();
@@ -441,6 +440,147 @@ fn tokens_keep_a_missing_rate_out_of_dollar_prices_only() {
             .starts_with("Tokens row 3: ")
     );
     assert!(tokens_empty(&table(&TOKENS, &[])));
+}
+/// The samples' pictures and recordings are files of the documentation site.
+#[test]
+fn every_sample_file_is_published() {
+    let published = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/public/demo");
+    let base = concat!(env!("CARGO_PKG_HOMEPAGE"), "demo/");
+    let mut found = 0;
+    for rows in [
+        products_template(None, true),
+        posts_template(crate::time::now(), true, true),
+    ] {
+        for cell in render(&rows).into_iter().flatten() {
+            for name in cell.lines().filter_map(|line| line.strip_prefix(base)) {
+                assert!(published.join(name).is_file(), "{name}");
+                found += 1;
+            }
+        }
+    }
+    assert!(found > 50);
+}
+#[test]
+fn sections_have_an_address_a_view_and_an_icon() {
+    let read = |cells: &[(&str, &str)]| sections(&table(&SECTIONS, &[cells])).unwrap();
+    let good = read(&[
+        ("Section", "Photos"),
+        ("Show", "TRUE"),
+        ("Title", "Our photos"),
+        ("View", "gallery"),
+    ]);
+    let section = &good.rows[0].section;
+    assert_eq!(
+        (
+            section.slug.as_str(),
+            section.view,
+            section.icon.as_str(),
+            section.shown
+        ),
+        ("photos", View::Gallery, "image", true)
+    );
+    for (cells, expected) in [
+        (
+            vec![("Section", "a b"), ("Title", "A"), ("View", "grid")],
+            "Section must be",
+        ),
+        (
+            vec![("Section", "a"), ("Title", "A")],
+            "View must be one of grid",
+        ),
+        (vec![("Section", "a"), ("View", "grid")], "add a Title"),
+        (
+            vec![
+                ("Section", "a"),
+                ("Title", "A"),
+                ("View", "grid"),
+                ("Icon", "x"),
+            ],
+            "Icon must be one of",
+        ),
+    ] {
+        let error = read(&cells).wrong[0].to_string();
+        assert!(
+            error.starts_with("Sections row 2: ") && error.contains(expected),
+            "{error}"
+        );
+    }
+    let twice = table(
+        &SECTIONS,
+        &[
+            &[("Section", "a"), ("Title", "A"), ("View", "grid")],
+            &[("Section", "A"), ("Title", "B"), ("View", "list")],
+        ],
+    );
+    assert_eq!(
+        sections(&twice).unwrap().wrong[0].to_string(),
+        "Sections row 3: Section a is already in row 2"
+    );
+}
+#[test]
+fn a_product_says_its_sections_tags_files_hours_and_goal() {
+    let read = |cells: &[(&str, &str)]| {
+        let mut all = vec![("SKU", "a"), ("Show", "TRUE"), ("Title", "A")];
+        all.extend(cells);
+        products(&table(&PRODUCTS, &[&all])).unwrap()
+    };
+    let booking = read(&[
+        ("Type", "booking"),
+        ("Section", "Rooms, blog rooms"),
+        ("Tags", "Nature, Wide,\nnature"),
+        ("Price", "20 USD"),
+        ("Stock", "2"),
+        ("Hours", "Daily: 10:00-12:00"),
+        ("Files", "https://x.example/a.zip"),
+    ]);
+    let row = &booking.rows[0];
+    assert_eq!(row.sections, ["rooms", "blog"]);
+    assert_eq!(row.tags, ["Nature", "Wide"]);
+    assert_eq!(row.files, ["https://x.example/a.zip"]);
+    assert!(row.hours.is_some() && row.offers[0].quantity == Some(2));
+    let campaign = read(&[
+        ("Type", "campaign"),
+        ("Price", "Small: 5 USD\nBig: 50 usd"),
+        ("Goal", "500 USD"),
+    ]);
+    assert_eq!(campaign.rows[0].goal.as_ref().unwrap().amount, "500");
+    for (cells, expected) in [
+        (
+            vec![("Type", "booking"), ("Price", "5 USD")],
+            "a booking needs Hours",
+        ),
+        (
+            vec![
+                ("Price", "A: 5 USD\nB: 6 USD"),
+                ("Hours", "Daily: 10:00-12:00"),
+            ],
+            "with Hours, write one Price",
+        ),
+        (
+            vec![("Price", "5 USD"), ("Goal", "5 USD")],
+            "Goal is only for a campaign",
+        ),
+        (
+            vec![("Type", "campaign"), ("Price", "5 USD")],
+            "needs a Goal",
+        ),
+        (
+            vec![
+                ("Type", "campaign"),
+                ("Price", "5 USDC"),
+                ("Goal", "50 USD"),
+            ],
+            "every price of the campaign must begin with one in USD",
+        ),
+        (vec![("Price", "5 USD"), ("Files", "nothing")], "Files: "),
+        (
+            vec![("Price", "5 USD"), ("Section", "a b c d e f")],
+            "Section names more than 5",
+        ),
+    ] {
+        let error = read(&cells).wrong[0].to_string();
+        assert!(error.contains(expected), "{error}");
+    }
 }
 /// The first of these products, read right, and what each of its offers is.
 fn offers(cells: &[(&str, &str)]) -> Vec<(String, String, Option<i64>, Option<String>)> {
@@ -701,20 +841,35 @@ fn row_values() -> Vec<Cell> {
     )
 }
 /// What Stor writes in a new source is read back without a word to fix, whatever tokens
-/// the payment server has.
+/// the payment server has, and shows a store of every kind.
 #[test]
 fn the_templates_read_back() {
     let read = |rows: &[Vec<Cell>]| Tab::of(1, render(rows));
+    let listed = sections(&read(&sections_template())).unwrap();
+    assert!(listed.wrong.is_empty(), "{:?}", listed.wrong);
+    let listed: Vec<Section> = listed.rows.into_iter().map(|r| r.section).collect();
+    for name in View::NAMES {
+        let view = View::parse(name).unwrap();
+        assert!(listed.iter().any(|s| s.view == view && s.shown), "{name}");
+    }
+    let mut filled = std::collections::BTreeSet::new();
     for symbol in [None, Some("USDC")] {
-        let tab = read(&products_template(symbol));
+        let tab = read(&products_template(symbol, true));
         let products = products(&tab).unwrap();
         assert!(products.wrong.is_empty(), "{:?}", products.wrong);
-        // One product of each Type at least.
+        // One product of each Type at least, all in sections that are there.
         for name in Kind::NAMES {
             assert!(
                 products.rows.iter().any(|p| p.kind.name() == name),
                 "{name}"
             );
+        }
+        for product in &products.rows {
+            assert!(!product.sections.is_empty(), "{}", product.sku);
+            filled.extend(sections::place(&product.sections, product.kind, &listed, true).unwrap());
+            if let Some(hours) = &product.hours {
+                assert!(!hours.times(crate::time::now()).unwrap().is_empty());
+            }
         }
         // Every map a sample names is drawn, and each of its places reads.
         for product in products.rows.iter().filter(|p| p.map.is_some()) {
@@ -740,12 +895,30 @@ fn the_templates_read_back() {
             );
         }
     }
+    let now = 1_767_225_600;
+    let all = posts(&read(&posts_template(now, true, true))).unwrap();
+    assert!(all.wrong.is_empty(), "{:?}", all.wrong);
+    for post in &all.rows {
+        filled.extend(sections::place(&post.sections, Kind::Post, &listed, true).unwrap());
+    }
+    // No sample section is empty.
+    assert_eq!(filled.len(), listed.len());
+    // Beside a merchant's own products and sections, only what names neither.
     for members in [true, false] {
-        let posts = posts(&read(&posts_template(1_767_225_600, members))).unwrap();
+        let posts = posts(&read(&posts_template(now, members, false))).unwrap();
         assert!(posts.wrong.is_empty(), "{:?}", posts.wrong);
         assert_eq!(posts.rows.len(), if members { 4 } else { 3 });
         assert_eq!(posts.rows.iter().any(|p| p.requires == [MEMBERS]), members);
+        assert!(posts.rows.iter().all(|p| p.sections.is_empty()));
     }
+    let alone = read(&products_template(None, false));
+    assert!(
+        products(&alone)
+            .unwrap()
+            .rows
+            .iter()
+            .all(|p| p.sections.is_empty())
+    );
     // Each tab a merchant can download plays its role.
     let tabs: Vec<Tab> = SAMPLE_TABLES
         .iter()
@@ -756,6 +929,7 @@ fn the_templates_read_back() {
         layout.store,
         layout.products,
         layout.posts,
+        layout.sections,
         layout.payments,
         layout.orders,
         layout.access,
@@ -765,7 +939,7 @@ fn the_templates_read_back() {
         assert!(found.is_some(), "{layout:?}");
     }
     assert!(
-        csv(&products_template(None))
+        csv(&products_template(None, true))
             .unwrap()
             .starts_with("SKU,Show,Title")
     );

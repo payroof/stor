@@ -15,6 +15,9 @@
     <link rel="modulepreload" href="/ui.js" />
     <link rel="modulepreload" href="/markdown.js" />
     <link rel="modulepreload" href="/posts.js" />
+    <link rel="modulepreload" href="/collections.js" />
+    <link rel="modulepreload" href="/sections.js" />
+    <link rel="modulepreload" href="/booking.js" />
     <link rel="modulepreload" href="/products.js" />
     <link rel="modulepreload" href="/layouts.js" />
     <link rel="modulepreload" href="/map.js" />
@@ -34,6 +37,11 @@
           </svg>
           <span id="brand-name">Stor</span>
         </a>
+        <button id="sections-open" class="section-switch" type="button" aria-haspopup="dialog" hidden>
+          <span id="sections-icon" class="section-switch-icon" aria-hidden="true"></span>
+          <span id="sections-current" class="section-switch-name">Sections</span>
+          <span class="section-switch-more" data-icon="chevron" aria-hidden="true"></span>
+        </button>
         <div class="row" data-theme-slot>
           <button
             id="access-open"
@@ -91,9 +99,13 @@
         <p id="store-status" class="note warning" hidden>
           <span data-icon="alert" aria-hidden="true"></span><span>Not taking orders</span>
         </p>
-        <nav id="tabs" class="tabs" aria-label="Store" hidden></nav>
+        <header id="section-head" class="section-title" hidden>
+          <h2 id="section-name" tabindex="-1"></h2>
+          <p id="section-about" class="muted"></p>
+        </header>
+        <div id="section-missing" hidden></div>
         <div id="shop-view">
-          <div id="kinds" class="kinds" role="group" aria-label="Type" hidden></div>
+          <div id="tags" class="kinds" role="group" aria-label="Tags" hidden></div>
           <div id="shop-tools" class="catalog-tools" hidden>
             <label id="search-field" class="search-field">
               <span class="sr-only">Search products</span>
@@ -101,8 +113,9 @@
               <input id="search" type="search" placeholder="Search" autocomplete="off" />
             </label>
             <p id="catalog-count" class="catalog-count" aria-live="polite"></p>
+            <div id="view-switch"></div>
           </div>
-          <div id="catalog" class="shop-sections"></div>
+          <div id="catalog"></div>
         </div>
         <div id="posts-view" class="feed" hidden>
           <aside id="feed-offers" class="feed-offers" aria-label="Support this store" hidden></aside>
@@ -117,13 +130,14 @@
         </div>
       </div>
       <div id="post-view" class="post-page" hidden>
-        <a id="post-back" class="back-link" href="/" data-nav data-icon="back">All posts</a>
+        <a id="post-back" class="back-link" href="/" data-nav data-icon="back"><span id="post-back-label"></span></a>
         <div id="post"></div>
+        <div id="post-lessons"></div>
       </div>
       <article id="product-view" class="product-page" hidden>
         <div id="product-missing" hidden></div>
         <div id="product-found" class="product-layout">
-          <a id="product-back" class="back-link" href="/" data-nav data-icon="back">All products</a>
+          <a id="product-back" class="back-link" href="/" data-nav data-icon="back"><span id="product-back-label"></span></a>
           <header class="product-head">
             <div id="product-date" hidden></div>
             <div class="product-names">
@@ -138,6 +152,7 @@
           <div id="product-gallery" class="gallery">
             <div id="product-image" class="gallery-main" role="group" aria-label="Photos"></div>
             <div id="product-thumbs" class="gallery-thumbs"></div>
+            <div id="product-samples" class="gallery-samples"></div>
           </div>
           <section id="product-map" class="product-map" aria-label="Map" hidden></section>
           <section id="product-about" class="product-about" aria-labelledby="about-heading">
@@ -146,6 +161,7 @@
             <dl id="product-facts" class="facts"></dl>
           </section>
           <div id="product-buybox" class="product-buybox">
+            <div id="product-goal" class="product-goal" hidden></div>
             <section id="product-options" class="product-options" aria-label="Options" hidden></section>
             <section id="product-picked" class="product-picked" aria-label="Your places" aria-live="polite" hidden></section>
             <section class="price-panel" aria-labelledby="price-heading">
@@ -160,6 +176,7 @@
               <div id="product-quantity" class="quantity-control" role="group" aria-label="Quantity">
                 <button id="qty-minus" class="icon-button" type="button" data-icon="minus" data-icon-only>Decrease quantity</button>
                 <output id="qty-value" aria-live="polite">1</output>
+                <input id="qty-input" class="quantity-input" type="number" min="1" step="1" inputmode="numeric" aria-label="Quantity" />
                 <button id="qty-plus" class="icon-button" type="button" data-icon="plus" data-icon-only>Increase quantity</button>
               </div>
               <p id="product-total" class="buy-total"></p>
@@ -287,6 +304,17 @@
         </ol>
         <div id="cart" class="cart-list"></div>
         <div id="cart-summary" class="cart-summary"></div>
+      </div>
+    </dialog>
+    <dialog id="sections-dialog" class="wide sections-dialog" aria-labelledby="sections-title">
+      <div class="dialog-body stack">
+        <div class="dialog-heading">
+          <h2 id="sections-title">Sections</h2>
+          <button class="icon-button" type="button" data-close="sections-dialog" data-icon="close" data-icon-only>
+            Close sections
+          </button>
+        </div>
+        <div id="sections-list"></div>
       </div>
     </dialog>
     <dialog id="access-dialog" class="wide" aria-labelledby="access-title">

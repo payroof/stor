@@ -59,5 +59,5 @@ export function pageSkeleton({ pathname = "/", hash = "" } = {}) {
   if (hash.startsWith("#order/")) return orderSkeleton();
   if (pathname.startsWith("/p/")) return productSkeleton();
   if (pathname.startsWith("/post/")) return postsSkeleton(1);
-  return pathname === "/posts" ? postsSkeleton() : shopSkeleton();
+  return shopSkeleton();
 }

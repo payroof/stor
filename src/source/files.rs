@@ -7,12 +7,18 @@ use crate::{App, media, stores::StoreId};
 use sqlx::{Row, SqliteConnection};
 use std::collections::{HashMap, HashSet};
 
-/// A Drive file a row names: the row's index and the file's ID.
-pub type Wanted = (usize, String);
+/// A Drive file a row names.
+pub struct Wanted {
+    /// The row's index.
+    pub at: usize,
+    pub id: String,
+    /// It is shown on a page, not only downloaded.
+    pub shown: bool,
+}
 
 /// What the tab's rows name, each file once: the type and name already known from an
-/// earlier read, else what the source says. A file the source can't show, or one Stor
-/// would not serve, is a problem of the first row that has it.
+/// earlier read, else what the source says. A file the source can't show, one that isn't of
+/// a kind to be shown where it is named, or one with nothing to download, is a problem of the first row that has it.
 pub async fn learn(
     app: &App,
     source: &dyn Source,
@@ -37,8 +43,8 @@ pub async fn learn(
             .collect();
     let mut asked = HashSet::new();
     let (mut files, mut wrong) = (Vec::new(), Vec::new());
-    for (row, id) in wanted {
-        if !asked.insert(id) {
+    for Wanted { at: row, id, shown } in wanted {
+        if !asked.insert((id, shown)) {
             continue;
         }
         let file = match known.get(id) {
@@ -59,18 +65,26 @@ pub async fn learn(
                 }
             },
         };
-        if !media::servable(&file.mime) {
+        if *shown && !media::servable(&file.mime) || !media::downloadable(&file.mime) {
             wrong.push((
                 *row,
                 format!(
-                    "Drive file {id} is {}. Use an image, a video, an audio file or a PDF",
+                    "Drive file {id} is {}. {}",
                     if file.mime.is_empty() {
                         "of unknown type"
                     } else {
                         &file.mime
+                    },
+                    if *shown {
+                        "Use an image, a video, an audio file or a PDF"
+                    } else {
+                        "It has no file to download: save it as one first (File → Download)"
                     }
                 ),
             ));
+            continue;
+        }
+        if files.iter().any(|(known, _)| known == id) {
             continue;
         }
         files.push((
@@ -110,12 +124,17 @@ pub async fn keep(
     Ok(())
 }
 
-/// The Drive files among `references` (as stored), for the row `at`.
-pub fn wanted<'a>(at: usize, references: impl IntoIterator<Item = &'a String>) -> Vec<Wanted> {
+/// The Drive files among `references` (as stored), for the row `at`: `shown` on a page, or
+/// only downloaded.
+pub fn wanted<'a>(
+    at: usize,
+    references: impl IntoIterator<Item = &'a String>,
+    shown: bool,
+) -> Vec<Wanted> {
     references
         .into_iter()
         .filter_map(|r| match media::Reference::parse(r) {
-            Ok(media::Reference::Drive(id)) => Some((at, id)),
+            Ok(media::Reference::Drive(id)) => Some(Wanted { at, id, shown }),
             _ => None,
         })
         .collect()

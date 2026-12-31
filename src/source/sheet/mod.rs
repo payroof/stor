@@ -6,7 +6,9 @@ use crate::commerce::{
     access::{self, Access},
     ask::{self, Question},
     catalog::{self, Detail, Kind, Metadata, Price},
+    hours::Hours,
     posts::{Display, MEMBERS},
+    sections::{self, ICONS, Section, View},
 };
 use zeroize::Zeroizing;
 
@@ -105,7 +107,14 @@ pub static PRODUCTS: Role = Role {
             By::You,
             Input::List(&Kind::NAMES),
             110,
-            "What you sell. It decides how the store lays it out. Empty: subscription when Duration is a period, software when it is lifetime, else goods.",
+            "What you sell. It decides how its page looks and what its button says. Empty: subscription when Duration is a period, software when it is lifetime, else goods.",
+        ),
+        column(
+            "Section",
+            By::You,
+            Input::Text,
+            110,
+            "Which page of the store it is on: a name from the Sections tab, or several with commas. Empty: the first section that shows its Type.",
         ),
         column(
             "Price",
@@ -140,7 +149,14 @@ pub static PRODUCTS: Role = Role {
             By::You,
             Input::Text,
             110,
-            "The name of a tab that draws the places to choose from: seats in a hall, ads on a page, hours of a week. Each cell there that says a price, or a name from Price, is one place. Several products may use one map.",
+            "The name of a tab that draws the places to choose from: seats in a hall, ads on a page, desks in a room. Each cell there that says a price, or a name from Price, is one place. Several products may use one map.",
+        ),
+        column(
+            "Hours",
+            By::You,
+            Input::Long,
+            170,
+            "When it can be booked, for buyers to pick a time in a calendar. A line for each: Mon-Fri: 10:00-18:00. Then, if you like: Length: 1 hour, Zone: Europe/Berlin, Ahead: 30 days, Notice: 2 hours, Closed: 2026-12-31. One buyer has each time, or as many as Stock says.",
         ),
         column(
             "Date",
@@ -148,6 +164,13 @@ pub static PRODUCTS: Role = Role {
             Input::Date,
             130,
             "When it takes place, by the clock there. Tickets are listed by it. It doesn't end the sale: Until does.",
+        ),
+        column(
+            "Goal",
+            By::You,
+            Input::Text,
+            90,
+            "Only for a campaign: what it is to raise, in the unit of its prices, like 5000 USD. Stor counts what is paid. Until ends it.",
         ),
         column(
             "Sold",
@@ -178,6 +201,13 @@ pub static PRODUCTS: Role = Role {
             "Facts in short, one per line: Where: Main hall, or Platforms: macOS, Windows. The first ones show in the list too.",
         ),
         column(
+            "Tags",
+            By::You,
+            Input::Text,
+            140,
+            "Words buyers narrow a section down by, with commas: Nature, Wide. At most 10.",
+        ),
+        column(
             "Description",
             By::You,
             Input::Long,
@@ -189,7 +219,7 @@ pub static PRODUCTS: Role = Role {
             By::You,
             Input::Long,
             180,
-            "Up to 5 links or Google Drive files, each on its own line. The first is the cover.",
+            "What everyone sees: up to 5 links or Google Drive files, each on its own line. The first image is the cover. A video or audio sample plays on the product's page.",
         ),
         column(
             "Delivery",
@@ -197,6 +227,13 @@ pub static PRODUCTS: Role = Role {
             Input::Long,
             220,
             "What the buyer gets once the payment confirms: a link, a code, instructions. Kept encrypted, never shown before.",
+        ),
+        column(
+            "Files",
+            By::You,
+            Input::Long,
+            200,
+            "Files the buyer downloads once the payment confirms: up to 30 Google Drive files of any kind (shared with Stor's account), or links, each on its own line. Replace one with a new version, and those who bought it get that.",
         ),
         column(
             "Ask",
@@ -247,6 +284,20 @@ pub static POSTS: Role = Role {
             130,
             "When the post appears (UTC). A later date schedules it. Empty: a draft nobody sees.",
         ),
+        column(
+            "Section",
+            By::You,
+            Input::Text,
+            110,
+            "Which page of the store it is on: a name from the Sections tab whose View is feed, gallery, library, media or course. Empty: the first of them.",
+        ),
+        column(
+            "Chapter",
+            By::You,
+            Input::Text,
+            130,
+            "Only for a course: the part this lesson belongs to. Lessons follow the order of the rows.",
+        ),
         column("Title", By::You, Input::Text, 220, "Optional headline."),
         column(
             "Access",
@@ -270,6 +321,13 @@ pub static POSTS: Role = Role {
             "Shown to everyone above a locked post. Never put paid content here.",
         ),
         column(
+            "Preview",
+            By::You,
+            Input::Long,
+            180,
+            "Shown to everyone, whether the post is locked or not: a cover image, and if you like an audio sample or a trailer. Up to 3 links or Google Drive files.",
+        ),
+        column(
             "Body",
             By::You,
             Input::Long,
@@ -281,7 +339,7 @@ pub static POSTS: Role = Role {
             By::You,
             Input::Long,
             220,
-            "Up to 30 links or Google Drive files, each on its own line: images, video, audio, PDF.",
+            "Up to 30 links or Google Drive files, each on its own line: images, video and audio are shown and played, any other file is downloaded.",
         ),
         column(
             "Layout",
@@ -296,6 +354,56 @@ pub static POSTS: Role = Role {
             Input::Text,
             200,
             "Written by Stor: whether the post is live, or what to fix in this row.",
+        ),
+    ],
+};
+/// The pages of the store, one per row.
+pub static SECTIONS: Role = Role {
+    title: "Sections",
+    signature: &["Section", "View"],
+    columns: &[
+        column(
+            "Section",
+            By::You,
+            Input::Text,
+            130,
+            "The page's address (/photos) and the name products and posts use for it: lowercase letters, digits and hyphens.",
+        ),
+        column(
+            "Show",
+            By::You,
+            Input::Check,
+            55,
+            "Ticked: visitors can switch to it. Unticked: it is not listed, nor is what is only in it.",
+        ),
+        column("Title", By::You, Input::Text, 180, "What visitors read."),
+        column(
+            "View",
+            By::You,
+            Input::List(&View::NAMES),
+            110,
+            "How it looks. Products: grid, list, shelf (covers), gallery (pictures), showcase (one by one), plans (compared), agenda (by date), places, support, campaigns. Posts: feed, gallery, library (files), media (audio and video), course (chapters).",
+        ),
+        column(
+            "Icon",
+            By::You,
+            Input::List(&ICONS),
+            90,
+            "Shown beside its title. Empty: the one of its View.",
+        ),
+        column(
+            "Description",
+            By::You,
+            Input::Long,
+            360,
+            "A line under its title.",
+        ),
+        column(
+            "Status",
+            By::Stor,
+            Input::Text,
+            200,
+            "Written by Stor: what is in it, or what to fix in this row.",
         ),
     ],
 };
@@ -485,14 +593,7 @@ pub static PAYMENTS: Role = Role {
     signature: &["Setting", "Value"],
     columns: &SETTINGS,
 };
-const STORE_KEYS: [&str; 6] = [
-    "status",
-    "title",
-    "description",
-    "website",
-    "layout",
-    "style",
-];
+const STORE_KEYS: [&str; 6] = ["status", "title", "description", "website", "home", "style"];
 const PAYMENTS_KEYS: [&str; 5] = ["url", "key", "address", "events", "events secret"];
 
 /// Most SKUs and orders one post's Access may list.
@@ -726,6 +827,7 @@ pub struct Layout {
     pub store: Option<usize>,
     pub products: Option<usize>,
     pub posts: Option<usize>,
+    pub sections: Option<usize>,
     pub orders: Option<usize>,
     pub access: Option<usize>,
     pub codes: Option<usize>,
@@ -743,6 +845,8 @@ pub fn classify(tabs: &[Tab]) -> anyhow::Result<Layout> {
             (&mut layout.products, &PRODUCTS)
         } else if tab.plays(&POSTS) {
             (&mut layout.posts, &POSTS)
+        } else if tab.plays(&SECTIONS) {
+            (&mut layout.sections, &SECTIONS)
         } else if tab.plays(&ORDERS) {
             (&mut layout.orders, &ORDERS)
         } else if tab.plays(&ACCESS) {

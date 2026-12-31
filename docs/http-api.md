@@ -17,13 +17,13 @@ isolation.
 | Auth | Method · route | Body / result |
 |---|---|---|
 | Public | `GET /v1/info` | `share_with` (the account to share a sheet with), `store_suffix` |
-| Public | `GET /v1/templates/{Tab}.csv` | A new store's tab as Stor would add it, for making it by hand: `Store`, `Products`, `Posts`, `Payments`, `Orders`, `Access`, `Tokens`, `Codes`, or an example of a map: `Hall`, `Website`, `Timetable` (Stor's own host only. Else `404`) |
+| Public | `GET /v1/templates/{Tab}.csv` | A new store's tab as Stor would add it, for making it by hand: `Store`, `Sections`, `Products`, `Posts`, `Payments`, `Orders`, `Access`, `Tokens`, `Codes`, or an example of a map: `Hall`, `Website`, `Workspace` (Stor's own host only. Else `404`) |
 | Public | `GET /v1/altcha?purpose=store` | Store-creation proof challenge |
 | Proof | `POST /v1/stores` | `subdomain`, `source`, optional `payments`, `altcha` → `201` |
 | Public | `GET /v1/altcha?purpose=checkout` | Store-bound checkout challenge |
-| Public | `GET /` · `/shop` · `/posts` · `/p/{sku}` · `/post/{id}` | Storefront page, one document for all (store hosts only). A malformed `sku` or `id` is `404` |
+| Public | `GET /` · `/{section}` · `/p/{sku}` · `/post/{id}` | Storefront page, one document for all (store hosts only). A malformed `section`, `sku` or `id` is `404` |
 | Cookie | `GET /v1/catalog` · `GET /v1/cart` | Catalog / current cart |
-| Cookie | `GET /v1/products/{sku}/map` | The [places](#options-and-places) of a product sold by them |
+| Cookie | `GET /v1/products/{sku}/map` | The [places or times](#options-and-places) of a product sold by them |
 | Cookie | `POST /v1/cart` | `{"skus":["show~A5","show~A6"],"answers":["Ada"]}`: one of each, all of them or none |
 | Cookie | `PUT /v1/cart/{sku}` | `{"quantity":2}` → **set**, not increment. With questions: `{"quantity":2,"answers":["Ada",""]}` ([answers](#questions-and-sale-windows)) |
 | Cookie | `DELETE /v1/cart/{sku}` · `DELETE /v1/cart` | Remove item / clear cart |
@@ -94,11 +94,11 @@ each product's and post's Status and sums it up in the Store tab's STATUS (`Live
 
 ## Storefront
 
-The front page is what the store's `layout` says: the shop, a section for each type of product laid
-out its own way, or the feed of posts. The other view, when there is one, is at `/shop` or
-`/posts`. A card opens the product's page at `/p/{sku}`, a post its own at `/post/{id}` (History API
+A store is made of [sections](google-sheets.md#sections), each at `/{section}` and laid out by its
+`view`. One of them, `store.home`, is the front page `/`. With several, a button in the header opens a
+menu of them. A card opens the product's page at `/p/{sku}`, a post its own at `/post/{id}` (History API
 navigation: Back/Forward, reloads and shared links work, an unknown one shows a not-found
-state). A product's `kind` decides how it is laid out in the list and on its page, its button, how
+state). A product's `kind` decides how its page looks, its button, how
 its stock is worded and whether a quantity is asked. While a page is on its way its shape is shown. The product page has a gallery of up to 5
 photos, payment options, the product's questions (if it asks any), quantity and add to
 bag, a sold-out state, "On sale from …" before a sale window opens, and the
@@ -151,8 +151,8 @@ the Wallet.
 | `--store-font` | Local/system font stack |
 
 Stable classes: `.store`, `.store-header`, `.store-brand`, `.store-hero` (title intro),
-`.shop-section` (with `data-kind`), `.product-grid`, `.product-card`, `.showcase`, `.book`, `.row-card`,
-`.board`, `.support`, `.option`, `.map-grid`, `.map-place`, `.product-title`, `.product-description`,
+`.section-switch`, `.section-tile`, `.section-title`, `.product-grid`, `.product-card`, `.showcase`, `.book`, `.row-card`,
+`.board`, `.support`, `.campaign`, `.wall-tile`, `.library-row`, `.media-card`, `.lesson`, `.times`, `.option`, `.map-grid`, `.map-place`, `.product-title`, `.product-description`,
 `.product-price`, `.product-action`, `.plan`, `.post`, `.post-title`, `.lock`, `.cart`, `.cart-item`, `.cart-summary`,
 `.checkout`, `.payment`, `.delivery`. Other DOM details are internal.
 
@@ -171,7 +171,7 @@ Written in the cell as `dark` followed by the CSS, the first rule fixes the dark
 
 Health endpoints accept no body: `/healthz` returns `{"alive":true}`.
 `/readyz` returns `{"ready":true}`, or an error when the database can't answer. Static browser resources are `/`,
-`/app.js`, `/proof.js`, `/ui.js`, `/markdown.js`, `/posts.js`, `/products.js`, `/layouts.js`, `/map.js`, `/skeleton.js`, `/layouts.css`, `/qr.js`, `/theme.js`, `/style.css` and `/favicon.svg`. `/store.css` and `/store-theme.js` are a store's own style and theme. They contain no credentials.
+`/app.js`, `/proof.js`, `/ui.js`, `/markdown.js`, `/posts.js`, `/collections.js`, `/sections.js`, `/booking.js`, `/products.js`, `/layouts.js`, `/map.js`, `/skeleton.js`, `/layouts.css`, `/qr.js`, `/theme.js`, `/style.css` and `/favicon.svg`. `/store.css` and `/store-theme.js` are a store's own style and theme. They contain no credentials.
 ALTCHA returns the challenge object. Solve it and submit
 `{"challenge":{…},"solution":{…}}` with the purpose-bound operation.
 
@@ -184,8 +184,18 @@ On the tenant host, GET catalog establishes a host-only customer cookie:
     "description": "Digital goods",
     "website": null,
     "theme": "auto",
-    "layout": "shop",
-    "posts": true
+    "home": "books",
+    "sections": [
+      {
+        "slug": "books",
+        "title": "Books",
+        "description": "",
+        "view": "shelf",
+        "icon": "book",
+        "products": ["guide"],
+        "posts": 0
+      }
+    ]
   },
   "status": {
     "status": "active"
@@ -195,6 +205,8 @@ On the tenant host, GET catalog establishes a host-only customer cookie:
       "sku": "guide",
       "kind": "download",
       "opens": 0,
+      "tags": ["Books"],
+      "campaign": null,
       "title": "Guide",
       "description": "Download",
       "price": "$12",
@@ -275,7 +287,8 @@ DELETE cart all return the resulting cart (200):
 }
 ```
 
-An empty cart is `{"items":[],"groups":[]}`. Quantities are 1–100. Any products can
+An empty cart is `{"items":[],"groups":[]}`. Quantities are 1–100, of a `donation` or a `campaign`
+1–10,000. Any products can
 share a cart. An order is paid with one asset, so `groups` splits the cart into as
 few payments as a greedy cover finds: each group takes the asset most remaining
 items accept (ties: first asset in order) and lists every asset its items share,
@@ -302,7 +315,7 @@ to the questions they answer: when the `Ask` changes they are void, and
 
 A catalog product carries its window: `on_sale` (open now, by the server's clock),
 `on_sale_from` and `on_sale_until` (RFC 3339, or `null`). A product before its `From` is
-listed with `on_sale: false`; from its `Until` on it is not listed. A bag line outside
+listed with `on_sale: false`; from its `Until` on it is not listed, except a campaign. A bag line outside
 its window stays in the bag, marked `on_sale: false` (with `on_sale_from` while it has
 not opened), and joins no payment `group`.
 
@@ -411,17 +424,26 @@ device finds what they bought. Each has `id`, `status`, `created_at`, `expires_a
 Through a key, an order's `answers` are left out. There is no cross-tenant order lookup.
 
 
-`kind` is the product's Type (`goods`, `software`, `download`, `subscription`, `service`, `ticket`,
-`slot`, `donation`), or `post` for a post sold by itself, which is in carts and orders and never
+`kind` is the product's Type (`goods`, `software`, `download`, `subscription`, `service`, `booking`,
+`ticket`, `slot`, `donation`, `campaign`), or `post` for a post sold by itself, which is in carts and orders and never
 in the catalog: put it in the cart by the post's ID. `opens` is how many posts a product opens.
 `available` is how many can be bought now, `null` when there is no limit. `description` is
 Markdown, `date` a wall clock's time (`2027-01-15T19:00`, no time zone, or `null`) and `details` a list
 of `{"name","value"}`. `price_from` says that `price` is the lowest of several. `free_at` is when a
-product that is taken for a while is free again. `store.layout` is `shop` or `feed`, already chosen when the sheet says `auto`.
+product that is taken for a while is free again.
+
+`store.sections` are the pages of the store in order, those with something in them: `view` is one of `grid`,
+`list`, `shelf`, `gallery`, `showcase`, `plans`, `agenda`, `places`, `support`, `campaigns`, `feed`, `library`, `media`
+and `course`, `products` the SKUs in it and `posts` how many posts it has. `store.home` is the slug of the front page, or `null` in
+an empty store. A `campaign` is `{"goal":"6500","unit":"USD","raised":3050,"backers":12}`: what its delivered
+orders bought at the listed prices, in the unit of its goal, and how many orders those are.
+
+An item of a delivered order carries the `files` of its product, as [media](#media-objects), while the key
+holds what gives access to them. They are the product's current ones.
 
 ### Options and places
 
-`choice` is `""` for a product sold one way, `options` or `map`. One with choices is bought by the SKU
+`choice` is `""` for a product sold one way, `options`, `map` or `hours`. One with choices is bought by the SKU
 of one of them, never by its own (`400 choice_required`). `choices` counts them, `open_choices` those
 that can be bought now, and `available` what they have left together.
 
@@ -437,7 +459,9 @@ that can be bought now, and `available` what they have left together.
 ```
 
 A cell is a label (`text`) or a place (`sku`), `r` and `c` where it begins and `h` and `w` how far it
-reaches. A bag line and an order's item name their product in `parent`.
+reaches. A product booked by its [hours](google-sheets.md#hours) answers the same with `minutes` (how long each
+time is) and `zone` in place of `rows`, `columns` and `cells`: its places are times by the clock there, named
+`2027-01-15 14:00`, and those that have come are left out. A bag line and an order's item name their product in `parent`.
 
 Catalog products and cart items carry `access` and `renewal` (the bag's key holds the
 product already, so buying it again extends it and takes no stock). The cart carries
@@ -494,15 +518,14 @@ fields are ignored.
   recorded. A body that can never be valid is a 4xx.
 - Received events are remembered for `received_events_days` (30 at least).
 
-`store.posts` tells whether the store has any post, so a client can offer the feed only when
-it makes sense. `images` (and an order item's `image`, its first
+`images` (and an order item's `image`, its first
 image, or `null`) are [media](#media-objects).
 
 ## Media objects
 
 Every response that holds media gives each one as `{"url", "type", "name"?}`. `type` is
 `image`, `video`, `audio`, `file` or `link`. For a Google Drive file the type comes from
-its MIME type (`file` for a PDF), `name` is its name in Drive and `url` is a link on the
+its MIME type (`file` for a PDF, an archive, a program and the like), `name` is its name in Drive and `url` is a link on the
 store's own host (`https://shop.example.com/media/<token>`). For any other link, `url` is the
 link as written and `type` comes from its extension (`link` otherwise).
 
@@ -516,10 +539,13 @@ link as written and `type` comes from its extension (`link` otherwise).
   "posts": [
     {
       "id": "episode-3",
+      "section": "blog",
+      "chapter": "",
       "published_at": "2026-10-30T00:00:00Z",
       "updated_at": "2026-10-30T00:01:12Z",
       "title": "Episode 3",
       "teaser": "",
+      "preview": [],
       "layout": "auto",
       "contains": {"video": 1},
       "words": 4,
@@ -532,10 +558,13 @@ link as written and `type` comes from its extension (`link` otherwise).
     },
     {
       "id": "field-notes",
+      "section": "blog",
+      "chapter": "",
       "published_at": "2026-10-28T00:00:00Z",
       "updated_at": "2026-10-28T00:00:40Z",
       "title": "Field notes",
       "teaser": "How it was made.",
+      "preview": [{"url": "https://cdn.example/cover.jpg", "type": "image"}],
       "layout": "slider",
       "contains": {"image": 3},
       "words": 850,
@@ -553,7 +582,7 @@ link as written and `type` comes from its extension (`link` otherwise).
 
 A post the reader can open has `body` (Markdown) and `media`, one entry per file in the order
 of the sheet: `![](2)` in the body is the second (`null` for a file that is gone). A **locked** one
-has neither, only what is inside (`contains`, `words`) and `unlock`, the products on sale that
+has neither, only what everyone sees (`teaser`, `preview`), what is inside (`contains`, `words`) and `unlock`, the products on sale that
 open it. A post that nothing on sale would open is not listed to who can't read it.
 
 Who is the reader:
@@ -565,7 +594,9 @@ Who is the reader:
   customer's own orders, and those orders.
 
 `limit` is 1–100 (default 20), `cursor` the `next` of the page before (opaque, signed by Stor: an
-edited or foreign one is `400 invalid_cursor`), and `unlocked=true` leaves out what is locked.
+edited or foreign one is `400 invalid_cursor`), `section` keeps to one section, and `unlocked=true` leaves out what is locked.
+`outline=true` answers all of them at once in the order of the sheet and without `body` and `media`: the contents of
+a course. It takes no `limit` and no `cursor`.
 `next` is `null` on the last page. Media links last `content_link_seconds` (default 1 hour): read
 the post again for fresh ones. `GET /v1/posts/{id}` returns one post in the same shape, or `404`.
 
@@ -576,19 +607,20 @@ with Stor. Stor keeps no copy: the file comes from Drive as it is read, with `Ra
 passed through (`206` with `Content-Range`, `416` when the range lies outside the file), so
 video seeks and resumes. The token is an HMAC capability for one file of one store until
 a time, made under a key derived from the master key for this purpose alone. Links to
-product images last until the end of the next UTC day (the same all day, so
-browsers keep the file), those of posts for `content_link_seconds`. It is `404
+product images and previews last until the end of the next UTC day (the same all day, so
+browsers keep the file), those of posts and bought files for `content_link_seconds`. It is `404
 not_found`, whatever the reason, when the signature or the host's store doesn't match, the
-link has ended, no tab names the file any more, the type is not `image/*`, `video/*`,
-`audio/*` or `application/pdf`, or Drive no longer shows it. A `502 media_unavailable` is
+link has ended, no tab names the file any more, it is a Google Doc (which has no bytes), or Drive no longer shows it. A `502 media_unavailable` is
 Drive failing.
 
 The response carries `Accept-Ranges: bytes`, `Content-Length`, `Cache-Control: private,
 max-age=<seconds the link has left>`, `X-Content-Type-Options: nosniff`,
 `Content-Security-Policy: default-src 'none'; sandbox` (video and audio may load themselves
-instead, so that their link opens in a tab), `Content-Disposition: inline` and
+instead, so that their link opens in a tab), `Content-Disposition: inline` for `image/*`, `video/*`, `audio/*` and
+PDF, and
 `Cross-Origin-Resource-Policy: cross-origin` (the link is the credential, and sellers'
-sites and apps embed it). Media has its own rate limit (`media_per_minute`), and the
+sites and apps embed it). Any other type is never shown: it is sent as `application/octet-stream` with
+`Content-Disposition: attachment` and its name. Media has its own rate limit (`media_per_minute`), and the
 request deadline covers the headers only: the body is streamed for as long as it is read.
 
 ## Errors

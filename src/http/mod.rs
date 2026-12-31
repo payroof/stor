@@ -69,6 +69,17 @@ async fn storefront_page(
     crate::stores::from_host(&app, &h).await?;
     Ok(Html(include_str!("../../web/storefront/index.html")))
 }
+/// The page of a section (`/{section}`).
+async fn section_page(
+    state: State<App>,
+    Path(slug): Path<String>,
+    h: axum::http::HeaderMap,
+) -> error::Result<Html<&'static str>> {
+    if !crate::commerce::sections::valid_slug(&slug) {
+        return Err(error::Error::not_found());
+    }
+    storefront_page(state, h).await
+}
 /// The page of one product (`/p/{sku}`) or post (`/post/{id}`).
 async fn named_page(
     state: State<App>,
@@ -328,8 +339,7 @@ pub fn router(app: App) -> Router {
     Router::new()
         .merge(assets::routes())
         .route("/", get(index))
-        .route("/shop", get(storefront_page))
-        .route("/posts", get(storefront_page))
+        .route("/{section}", get(section_page))
         .route("/p/{sku}", get(named_page))
         .route("/post/{id}", get(named_page))
         .route("/store.css", get(storefront::stylesheet))

@@ -3224,32 +3224,7 @@ progress::-moz-progress-bar {
   padding: var(--space-4);
   border: 1px solid color-mix(in srgb, var(--color-success) 40%, var(--store-border));
 }
-/* The tabs of a store with both posts and products, and the chips that narrow a list. */
-.tabs {
-  display: flex;
-  gap: var(--space-1);
-  margin-bottom: var(--space-4);
-  border-bottom: 1px solid var(--store-border);
-}
-.tab {
-  display: inline-flex;
-  align-items: center;
-  min-height: 40px;
-  padding: 0 var(--space-4);
-  border: 1px solid transparent;
-  border-bottom: 0;
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-  color: var(--store-muted);
-  font-weight: 500;
-  text-decoration: none;
-}
-.tab[aria-current] {
-  margin-bottom: -1px;
-  border-color: var(--store-border);
-  background: var(--store-surface);
-  color: var(--store-accent);
-  box-shadow: inset 0 2px var(--store-accent);
-}
+/* The chips that narrow a list. */
 .kinds {
   display: flex;
   gap: var(--space-2);

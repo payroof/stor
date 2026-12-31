@@ -233,6 +233,43 @@ fn details(cell: &str) -> anyhow::Result<Vec<Detail>> {
     anyhow::ensure!(details.len() <= MOST, "Details has more than {MOST} lines");
     Ok(details)
 }
+/// Several words or phrases in a cell, with commas or on lines of their own, each once.
+fn tags(cell: &str) -> anyhow::Result<Vec<String>> {
+    let mut tags: Vec<String> = Vec::new();
+    for tag in cell
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        if !tags.iter().any(|known| same(known, tag)) {
+            tags.push(short(tag, "a tag", catalog::TAG_MAX)?);
+        }
+    }
+    anyhow::ensure!(
+        tags.len() <= catalog::TAGS_MAX,
+        "Tags has more than {} words",
+        catalog::TAGS_MAX
+    );
+    Ok(tags)
+}
+/// The sections a cell names, at most `most`.
+fn in_sections(cell: &str, most: usize) -> anyhow::Result<Vec<String>> {
+    let mut named: Vec<String> = Vec::new();
+    for slug in cell
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+    {
+        if !named.contains(&slug) {
+            named.push(slug);
+        }
+    }
+    anyhow::ensure!(
+        named.len() <= most,
+        "Section names more than {most}. Write names from the Sections tab, with commas between them"
+    );
+    Ok(named)
+}
 /// A cell that picks between one address for a product and one for each order: whether it
 /// is one for each order. None when empty.
 fn own_addresses(cell: &str) -> anyhow::Result<Option<bool>> {
@@ -262,6 +299,9 @@ pub struct Row {
     /// Show is ticked. A hidden product is not checked: only its SKU and kind are read.
     pub shown: bool,
     pub kind: Kind,
+    /// The sections it names, then (see [`sections::place`]) the ones it is in.
+    pub sections: Vec<String>,
+    pub tags: Vec<String>,
     pub title: String,
     pub description: String,
     /// None only when the prices are all in the map's cells.
@@ -270,6 +310,10 @@ pub struct Row {
     pub access: Option<Access>,
     /// The title of the tab that draws its places.
     pub map: Option<String>,
+    /// When it can be booked, when it is sold by time.
+    pub hours: Option<Hours>,
+    /// What a campaign is to raise.
+    pub goal: Option<Price>,
     pub held_at: Option<i64>,
     pub details: Vec<Detail>,
     /// Paid to an address for each order, or the product's. None: as the store says.
@@ -279,6 +323,7 @@ pub struct Row {
     pub questions: Vec<Question>,
     pub images: Vec<String>,
     pub delivery: Zeroizing<String>,
+    pub files: Vec<String>,
 }
 /// The Products tab's rows, the hidden ones too.
 pub fn products(tab: &Tab) -> Result<Reading<Row>, Problem> {
@@ -308,11 +353,15 @@ pub fn products(tab: &Tab) -> Result<Reading<Row>, Problem> {
                 sku,
                 shown,
                 kind: Kind::parse(cell("Type"), access).unwrap_or(Kind::Goods),
+                sections: Vec::new(),
+                tags: Vec::new(),
                 title: cell("Title").into(),
                 description: String::new(),
                 offers: Vec::new(),
                 access,
                 map: None,
+                hours: None,
+                goal: None,
                 held_at: None,
                 details: Vec::new(),
                 own_addresses: None,
@@ -321,6 +370,7 @@ pub fn products(tab: &Tab) -> Result<Reading<Row>, Problem> {
                 questions: Vec::new(),
                 images: Vec::new(),
                 delivery: Zeroizing::default(),
+                files: Vec::new(),
             }));
         }
         anyhow::ensure!(!cell("Title").is_empty(), "add a Title");
@@ -338,10 +388,23 @@ pub fn products(tab: &Tab) -> Result<Reading<Row>, Problem> {
             "Price has more than {} names",
             catalog::OPTIONS_MAX
         );
-        let several = map.is_some() || prices.iter().any(|(name, _)| !name.is_empty());
+        let hours = Some(cell("Hours"))
+            .filter(|h| !h.is_empty())
+            .map(Hours::parse)
+            .transpose()?;
+        anyhow::ensure!(
+            hours.is_none()
+                || (map.is_none()
+                    && cell("Duration").is_empty()
+                    && prices.len() == 1
+                    && prices[0].0.is_empty()),
+            "with Hours, write one Price, for each time, and leave Map and Duration empty"
+        );
+        let several =
+            map.is_some() || hours.is_some() || prices.iter().any(|(name, _)| !name.is_empty());
         anyhow::ensure!(
             !several || sku.len() <= catalog::PARENT_SKU_MAX,
-            "the SKU of a product with several prices or a Map has at most {} characters",
+            "the SKU of a product with several prices, a Map or Hours has at most {} characters",
             catalog::PARENT_SKU_MAX
         );
         let access = each_of(cell("Duration"), "Duration", &prices, Access::parse)?;
@@ -368,6 +431,11 @@ pub fn products(tab: &Tab) -> Result<Reading<Row>, Problem> {
             .iter()
             .map(|access| Kind::parse(cell("Type"), *access))
             .collect::<anyhow::Result<Vec<_>>>()?;
+        anyhow::ensure!(
+            kinds[0] != Kind::Booking || hours.is_some() || map.is_some(),
+            "a booking needs Hours, like Mon-Fri: 10:00-18:00, or a Map"
+        );
+        let goal = goal(cell("Goal"), kinds[0], &prices)?;
         let (from, until) = (day(cell("From"), "From")?, day(cell("Until"), "Until")?);
         anyhow::ensure!(
             from.zip(until).is_none_or(|(from, until)| until > from),
@@ -382,6 +450,8 @@ pub fn products(tab: &Tab) -> Result<Reading<Row>, Problem> {
             at: r,
             shown,
             kind: kinds[0],
+            sections: in_sections(cell("Section"), sections::PER_PRODUCT_MAX)?,
+            tags: tags(cell("Tags"))?,
             title: short(cell("Title"), "Title", catalog::TITLE_MAX)?,
             description: short(cell("Description"), "Description", catalog::DESCRIPTION_MAX)?,
             access: access[0],
@@ -396,6 +466,8 @@ pub fn products(tab: &Tab) -> Result<Reading<Row>, Problem> {
                 })
                 .collect(),
             map: map.map(str::to_string),
+            hours,
+            goal,
             held_at: day(cell("Date"), "Date")?,
             details: details(cell("Details"))?,
             own_addresses: own_addresses(cell("Address"))?,
@@ -404,9 +476,94 @@ pub fn products(tab: &Tab) -> Result<Reading<Row>, Problem> {
             questions: ask::parse(cell("Ask"))?,
             images: catalog::images(cell("Images")).map_err(|e| anyhow::anyhow!("Images: {e}"))?,
             delivery: Zeroizing::new(delivery.into()),
+            files: references(cell("Files"), "Files", catalog::FILES_MAX)?,
             sku,
         }))
     }))
+}
+
+/// A Goal cell. A campaign has one, in the unit that all of its prices begin with: that is
+/// what lets Stor add them up. Nothing else does.
+fn goal(cell: &str, kind: Kind, prices: &[(String, Vec<Price>)]) -> anyhow::Result<Option<Price>> {
+    if kind != Kind::Campaign {
+        anyhow::ensure!(cell.is_empty(), "Goal is only for a campaign");
+        return Ok(None);
+    }
+    anyhow::ensure!(!cell.is_empty(), "a campaign needs a Goal, like 5000 USD");
+    let goal = catalog::prices(cell)
+        .map_err(|e| anyhow::anyhow!("Goal: {e}"))?
+        .remove(0);
+    anyhow::ensure!(
+        !prices.is_empty()
+            && prices
+                .iter()
+                .all(|(_, prices)| prices[0].unit.eq_ignore_ascii_case(&goal.unit)),
+        "Goal is in {}, so every price of the campaign must begin with one in {} too",
+        goal.unit,
+        goal.unit
+    );
+    Ok(Some(goal))
+}
+/// The media a cell names, as stored.
+fn references(cell: &str, name: &str, most: usize) -> anyhow::Result<Vec<String>> {
+    Ok(crate::media::parse(cell, most)
+        .map_err(|e| anyhow::anyhow!("{name}: {e}"))?
+        .iter()
+        .map(ToString::to_string)
+        .collect())
+}
+
+/// A row of the Sections tab, by its index there.
+pub struct SectionRow {
+    pub at: usize,
+    pub section: Section,
+}
+/// The Sections tab's rows, the hidden ones too.
+pub fn sections(tab: &Tab) -> Result<Reading<SectionRow>, Problem> {
+    let table = tab.table(&SECTIONS)?;
+    let mut seen = std::collections::HashMap::new();
+    let mut read = each(&table, |r| {
+        let cell = |name: &str| table.get(r, name);
+        let slug = cell("Section").to_ascii_lowercase();
+        anyhow::ensure!(
+            sections::valid_slug(&slug),
+            "Section must be a short name for its address, like photos or e-books: lowercase letters, digits and hyphens"
+        );
+        if let Some(first) = seen.insert(slug.clone(), r + 1) {
+            anyhow::bail!("Section {slug} is already in row {first}");
+        }
+        let view = View::parse(cell("View"))?;
+        let icon = match cell("Icon") {
+            "" => view.icon(),
+            name => ICONS
+                .iter()
+                .find(|icon| icon.eq_ignore_ascii_case(name))
+                .ok_or_else(|| anyhow::anyhow!("Icon must be one of {}", ICONS.join(", ")))?,
+        };
+        anyhow::ensure!(!cell("Title").is_empty(), "add a Title");
+        Ok(Some(SectionRow {
+            at: r,
+            section: Section {
+                title: short(cell("Title"), "Title", sections::TITLE_MAX)?,
+                description: short(
+                    cell("Description"),
+                    "Description",
+                    sections::DESCRIPTION_MAX,
+                )?,
+                view,
+                icon: icon.into(),
+                shown: check(cell("Show"), "Show")?,
+                slug,
+            },
+        }))
+    });
+    if let Some(row) = read.rows.get(sections::SECTIONS_MAX) {
+        read.wrong.push(SECTIONS.wrong_at(
+            row.at,
+            format!("a store has at most {} sections", sections::SECTIONS_MAX),
+        ));
+    }
+    Ok(read)
 }
 
 /// A Posts row that has a Publish date.
@@ -417,8 +574,13 @@ pub struct PostRow {
     pub id: String,
     /// Unix seconds, when it appears.
     pub publish: i64,
+    /// The section it names, then (see [`sections::place`]) the one it is in.
+    pub sections: Vec<String>,
+    pub chapter: String,
     pub title: String,
     pub teaser: String,
+    /// Media everyone sees.
+    pub preview: Vec<String>,
     pub body: String,
     /// What opens it besides its own price: SKUs, orders and `members`. With none and no
     /// price, it is for everyone.
@@ -484,8 +646,7 @@ pub fn posts(tab: &Tab) -> Result<Reading<PostRow>, Problem> {
             !free || prices.is_empty(),
             "a post with a Price is not free. Empty one of the two"
         );
-        let media = crate::media::parse(cell("Media"), crate::media::POST_MAX)
-            .map_err(|e| anyhow::anyhow!("Media: {e}"))?;
+        let media = references(cell("Media"), "Media", crate::media::POST_MAX)?;
         let (title, body) = (cell("Title"), cell("Body"));
         anyhow::ensure!(
             !(title.is_empty() && body.is_empty() && media.is_empty()),
@@ -499,12 +660,15 @@ pub fn posts(tab: &Tab) -> Result<Reading<PostRow>, Problem> {
             at: r,
             id: id.into(),
             publish,
+            sections: in_sections(cell("Section"), 1)?,
+            chapter: short(cell("Chapter"), "Chapter", TITLE_MAX)?,
             title: short(title, "Title", TITLE_MAX)?,
             teaser: short(cell("Teaser"), "Teaser", TEASER_MAX)?,
+            preview: references(cell("Preview"), "Preview", crate::media::PREVIEW_MAX)?,
             body: short(body, "Body", BODY_MAX)?,
             requires,
             prices,
-            media: media.iter().map(ToString::to_string).collect(),
+            media,
             layout: Display::parse(cell("Layout"))?,
         }))
     }))
@@ -548,9 +712,7 @@ pub fn store(tab: &Tab, mut metadata: Metadata) -> Result<Metadata, Problem> {
             "title" => metadata.title = value.into(),
             "description" => metadata.description = value.into(),
             "website" => metadata.website = Some(value.to_string()).filter(|w| !w.is_empty()),
-            "layout" => metadata
-                .lay_out(value)
-                .map_err(|e| STORE.wrong_at(row, e))?,
+            "home" => metadata.home = value.trim_start_matches('/').to_ascii_lowercase(),
             "style" => {
                 let (theme, css) = catalog::split_style(value);
                 metadata.theme = theme.into();

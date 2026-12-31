@@ -15,7 +15,7 @@ async fn storefront_styles_are_host_isolated_and_keep_the_csp() {
     let css = ".product-card { border-radius: 4px; }";
     sqlx::query("UPDATE stores SET metadata_json=? WHERE id='a'")
         .bind(
-            json!({"title":"Styled store","description":"","website":null,"style":css,"theme":"auto","layout":"auto"}).to_string(),
+            json!({"title":"Styled store","description":"","website":null,"style":css,"theme":"auto","home":""}).to_string(),
         )
         .execute(&app.db)
         .await
@@ -70,7 +70,7 @@ async fn the_merchants_theme_locks_the_page_before_it_paints() {
     ] {
         sqlx::query("UPDATE stores SET metadata_json=? WHERE id='a'")
             .bind(
-                json!({"title":"Themed","description":"","website":null,"style":"","theme":theme,"layout":"auto"})
+                json!({"title":"Themed","description":"","website":null,"style":"","theme":theme,"home":""})
                     .to_string(),
             )
             .execute(&app.db)
@@ -254,7 +254,9 @@ async fn product_pages_serve_the_storefront_with_the_same_csp_and_host_rules() {
         (store, too_long),
         (store, "/p/"),
         (store, "/post/bad%20id"),
-        (store, "/library"),
+        (store, "/Library"),
+        (store, "/a.b"),
+        ("stor:8081", "/library"),
         ("stor:8081", "/p/guide"),
         ("unknown.stor.localhost:8081", "/p/guide"),
     ] {
@@ -275,7 +277,7 @@ fn metadata_is_exactly_six_bounded_fields_titled_by_address() {
     let mut metadata = Metadata::new("shop");
     assert_eq!(
         serde_json::to_value(&metadata).unwrap(),
-        json!({"title":"shop","description":"","website":null,"style":"","theme":"auto","layout":"auto"})
+        json!({"title":"shop","description":"","website":null,"style":"","theme":"auto","home":""})
     );
     assert!(serde_json::from_str::<Metadata>(r#"{"title":"Store"}"#).is_err());
     metadata.style = "a".repeat(65536);
@@ -425,9 +427,12 @@ development=true
     }
     app
 }
+/// The block every event of these tests is in: one time, so an event sent again is the same.
+static MINED: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| stortop::time::rfc(stortop::time::now() - 7300));
 fn event() -> Value {
     json!({"id":"evt-1","event":"confirmed","project_id":"project","reference":"ref","chain":"eip155:1","asset":"eip155:1/slip44:60","address":"0xabc","transfer":"t1","transaction":"tx","amount":"10","index":0,
-        "block":{"height": 1,"hash":"hash","time":stortop::time::rfc(stortop::time::now() - 7300)}})
+        "block":{"height": 1,"hash":"hash","time":*MINED}})
 }
 async fn send(
     app: &App,
@@ -584,7 +589,7 @@ async fn expiry_with_a_confirmed_partial_payment_needs_review() {
 }
 /// What a product put straight into the database costs.
 async fn price(app: &App, sku: &str, payments: &str) {
-    sqlx::query("INSERT INTO prices(store_id,sku,tier,price,payments_json) VALUES('a',?,'','',?)")
+    sqlx::query("INSERT INTO prices(store_id,sku,tier,price,amount,payments_json) VALUES('a',?,'','','1',?)")
         .bind(sku)
         .bind(payments)
         .execute(&app.db)
@@ -1033,6 +1038,7 @@ async fn sample_tables_download_as_csv_that_stor_recognises_as_its_tabs() {
     assert_eq!(
         [
             layout.store,
+            layout.sections,
             layout.products,
             layout.posts,
             layout.payments,
@@ -1044,28 +1050,29 @@ async fn sample_tables_download_as_csv_that_stor_recognises_as_its_tabs() {
         std::array::from_fn(Some)
     );
     // The tabs Stor keeps, and Codes, which it never makes itself, are their headers only.
-    assert!(sheet::access(&tabs[5]).unwrap().is_empty());
-    assert!(sheet::codes(&tabs[7]).unwrap().is_empty());
-    assert_eq!(tabs[7].rows, [["Code", "SKU", "Order"]]);
-    // One sample of every type, each right as it is, and none with a window to hide it.
-    let samples = sheet::products(&tabs[1]).unwrap();
+    assert!(sheet::access(&tabs[6]).unwrap().is_empty());
+    assert!(sheet::codes(&tabs[8]).unwrap().is_empty());
+    assert_eq!(tabs[8].rows, [["Code", "SKU", "Order"]]);
+    // One sample of every type, each right as it is, and none with a window to hide it (a campaign
+    // that ends stays in view).
+    let samples = sheet::products(&tabs[2]).unwrap();
     assert!(samples.wrong.is_empty(), "{:?}", samples.wrong);
     let kinds: std::collections::BTreeSet<String> = samples
         .rows
         .iter()
         .map(|p| format!("{:?}", p.kind))
         .collect();
-    assert_eq!(kinds.len(), 8, "{kinds:?}");
+    assert_eq!(kinds.len(), 10, "{kinds:?}");
     let questions = || samples.rows.iter().flat_map(|p| &p.questions);
     assert!(questions().any(|q| q.required) && questions().any(|q| !q.required));
     assert!(
         samples
             .rows
             .iter()
-            .all(|p| p.shown && p.from.is_none() && p.until.is_none())
+            .all(|p| p.shown && p.from.is_none() && (p.until.is_none() || p.goal.is_some()))
     );
     // A post for everyone, and posts for whoever pays.
-    let posts = sheet::posts(&tabs[2]).unwrap();
+    let posts = sheet::posts(&tabs[3]).unwrap();
     assert!(posts.wrong.is_empty(), "{:?}", posts.wrong);
     let free = |p: &sheet::PostRow| p.requires.is_empty() && p.prices.is_empty();
     assert!(posts.rows.iter().any(free) && !posts.rows.iter().all(free));

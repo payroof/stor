@@ -6,7 +6,6 @@ import { contentsLabel, layoutOf, lockLabel, mediaNodes, postNode } from "../web
 import {
   actionLabel,
   countable,
-  kindsOf,
   priceTerm,
   stockLabel,
 } from "../web/products.js";
@@ -309,5 +308,4 @@ test("a product is spoken of as what it is", () => {
   assert.equal(countable({ kind: "software", access: "lifetime" }), false);
   assert.equal(countable({ kind: "download", access: "1 month" }), true);
   assert.equal(countable({ kind: "goods" }), true);
-  assert.deepEqual(kindsOf([{ kind: "goods" }, { kind: "ticket" }, { kind: "goods" }]), ["goods", "ticket"]);
 });

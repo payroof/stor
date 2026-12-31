@@ -27,10 +27,13 @@ lives at a subdomain of yours, such as `your-name.example.com`.
 | Price exactly | `25 USDC`, `0.01 ETH`: exact integer amounts per network, a QR code and a payment window |
 | Deliver instantly | Codes, links or instructions appear only after the payment confirms |
 | Sell access | Software, subscriptions and places your app checks with `GET /v1/access`; revoke or extend in the sheet |
-| Sell anything | Goods, software, downloads, subscriptions, services, tickets, ad places, donations: each is laid out its own way |
+| Sell anything | Goods, software, downloads, subscriptions, services, bookings, tickets, ad places, donations, campaigns: each has a page of its own kind |
+| Lay it out as it should be | Fourteen views, from cards, a gallery and plans to a media library and a course. Each is a section with its own address, switched in the header. A new store shows all of them, filled with samples |
+| Take bookings | Write the opening hours once. Buyers pick a day and a time in a calendar |
+| Deliver files | Any Google Drive file, downloaded by its buyers only, always in its latest version |
 | Sell by the place | Draw a hall, a page or a week in a tab, cell by cell. Buyers choose on it. One map serves any number of events |
 | Sell for cents | A product's orders share one address and are told apart by their exact amount: a hundred small payments are collected for one fee |
-| Publish | A feed of posts mixing text, images, video, audio and files: free, for subscribers, or sold one by one |
+| Publish | Posts mixing text, images, video, audio and files, as a feed, a library, a player or a course: free, for subscribers, or sold one by one |
 | Keep buyers without accounts | A buyer's access key brings their purchases back on another device |
 | Give every unit a code | A Codes tab pools license keys or vouchers: held at checkout, handed out on payment, written back to the sheet |
 | Ask and schedule | Questions before the bag, a sale window (`From`, `Until`) |
@@ -41,8 +44,8 @@ lives at a subdomain of yours, such as `your-name.example.com`.
 
 ```text
   Google Sheet ──► Stor ──► Storefront ──► Bag ──► Order ──► Payroof address ──► Buyer pays
-  Store  Products   │       you.example.com         │            (one per product       │
-  Posts             │                               ▼             and network)          ▼
+  Store  Sections   │       you.example.com         │            (one per product       │
+  Products  Posts   │                               ▼             and network)          ▼
   Payments          │                       stock, codes held             Payroof sees the transfer
   Access            │                                                                   │
   Codes   Orders    │                                           signed webhook ◄────────┘
@@ -98,12 +101,13 @@ whatever they are named.
 
 | Tab | You write | Stor writes |
 |---|---|---|
-| **Store** | Title, description, website, layout, theme and CSS | `STATUS` |
-| **Products** | What you sell: type, prices, options, duration, stock or seats, map, date, images, delivery, questions, sale window | Sold, left, and what to fix |
+| **Store** | Title, description, website, front page, theme and CSS | `STATUS` |
+| **Sections** (optional) | The pages of the store: address, title, view, icon | What is in each, and what to fix |
+| **Products** | What you sell: type, prices, options, duration, stock or seats, map, hours, goal, date, images, files, delivery, questions, sale window | Sold, left, and what to fix |
 | **Posts** | Text, media, who may read it and its price | The ID, and what to fix |
 | **Payments** | The Payroof `URL` and `KEY`, optionally `EVENTS` | `EVENTS SECRET` |
 | **Tokens** | Which tokens prices use | The offered tokens, their dollar rates |
-| **Maps** (optional) | A tab for each: seats, ad places, hours | |
+| **Maps** (optional) | A tab for each: seats, ad places, desks | |
 | **Access** | Revoke, extend or add keys | Each paid grant |
 | **Codes** (optional) | A pool of codes per SKU | The order of each code handed out |
 | **Orders** | | One row per product line of each paid order |

@@ -27,6 +27,19 @@ fn range(h: &HeaderMap) -> Option<&str> {
     (digits(from) && digits(to) && !(from.is_empty() && to.is_empty())).then_some(value)
 }
 
+/// A file to save under its own name, in any alphabet (RFC 6266).
+fn attachment(name: &str) -> String {
+    let mut encoded = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    format!("attachment; filename*=UTF-8''{encoded}")
+}
+
 pub async fn serve(
     State(app): State<App>,
     Path(token): Path<String>,
@@ -40,18 +53,18 @@ pub async fn serve(
     if owner != store.0 {
         return Err(Error::not_found());
     }
-    // Only a file a tab still names, and of a type Stor serves.
-    let named: Option<(String, String)> = sqlx::query_as(
-        "SELECT s.source_kind,m.mime_type FROM media m JOIN stores s ON s.id=m.store_id
+    // Only a file a tab still names.
+    let named: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT s.source_kind,m.mime_type,m.name FROM media m JOIN stores s ON s.id=m.store_id
          WHERE m.store_id=? AND m.file_id=? LIMIT 1",
     )
     .bind(&store.0)
     .bind(&file)
     .fetch_optional(&app.db)
     .await?;
-    let source = named
-        .filter(|(_, mime)| media::servable(mime))
-        .and_then(|(kind, _)| app.source(&kind))
+    let (source, name) = named
+        .filter(|(_, mime, _)| media::downloadable(mime))
+        .and_then(|(kind, _, name)| Some((app.source(&kind)?, name)))
         .ok_or_else(Error::not_found)?;
     let download = source.download(&file, range(&h)).await.map_err(|error| {
         match crate::source::failure(&error) {
@@ -59,9 +72,13 @@ pub async fn serve(
             _ => Error::not_found(),
         }
     })?;
-    if !media::servable(&download.content_type) {
-        return Err(Error::not_found());
-    }
+    // What a browser could run or misread is saved as bytes, whatever it calls itself.
+    let shown = media::servable(&download.content_type);
+    let content_type = if shown {
+        download.content_type.as_str()
+    } else {
+        "application/octet-stream"
+    };
     if download.status == 416 {
         return Err(Error(
             StatusCode::RANGE_NOT_SATISFIABLE,
@@ -73,7 +90,7 @@ pub async fn serve(
         StatusCode::from_u16(download.status).map_err(|_| Error::internal())?;
     let headers = response.headers_mut();
     let header = |value: &str| HeaderValue::from_str(value).map_err(|_| Error::internal());
-    headers.insert("content-type", header(&download.content_type)?);
+    headers.insert("content-type", header(content_type)?);
     if let Some(length) = download.length {
         headers.insert("content-length", HeaderValue::from(length));
     }
@@ -89,11 +106,18 @@ pub async fn serve(
     // A file is shown as what it is and does nothing else, wherever it is embedded.
     for (k, v) in [
         ("x-content-type-options", "nosniff"),
-        ("content-security-policy", policy(&download.content_type)),
-        ("content-disposition", "inline"),
+        ("content-security-policy", policy(content_type)),
         ("cross-origin-resource-policy", "cross-origin"),
     ] {
         headers.insert(k, HeaderValue::from_static(v));
     }
+    headers.insert(
+        "content-disposition",
+        header(&if shown {
+            "inline".to_string()
+        } else {
+            attachment(&name)
+        })?,
+    );
     Ok(response)
 }

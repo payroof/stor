@@ -47,22 +47,173 @@ pub fn empty_template(role: &Role) -> Vec<Vec<Cell>> {
     vec![header(role)]
 }
 
+/// Where the samples' pictures and recordings are: this project's own site.
+const ART: &str = concat!(env!("CARGO_PKG_HOMEPAGE"), "demo/");
+/// Files of [`ART`], a line for each.
+fn art(names: &[&str]) -> String {
+    names
+        .iter()
+        .map(|name| {
+            if name.contains('.') {
+                format!("{ART}{name}")
+            } else {
+                format!("{ART}{name}.svg")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A new Sections tab: a page of every View, to see them all in one store and keep the ones
+/// that fit. Slug, title, view, icon (empty: the view's) and description.
+const SAMPLE_SECTIONS: [[&str; 5]; 15] = [
+    [
+        "shop",
+        "Shop",
+        "grid",
+        "bag",
+        "Things to hold: cards with sizes, stock and tags.",
+    ],
+    [
+        "apps",
+        "Apps",
+        "showcase",
+        "",
+        "Software, plugins and games, presented one by one.",
+    ],
+    [
+        "books",
+        "Books and templates",
+        "shelf",
+        "",
+        "Files to keep, by their covers. They are downloaded once paid.",
+    ],
+    [
+        "photos",
+        "Photos",
+        "gallery",
+        "",
+        "Pictures of any proportion, each with its licences.",
+    ],
+    [
+        "listen",
+        "Listen and watch",
+        "media",
+        "play",
+        "Music, podcasts and video: a sample for everyone, the rest when it is unlocked.",
+    ],
+    [
+        "blog",
+        "Blog",
+        "feed",
+        "",
+        "Posts: free, for members, or sold one by one.",
+    ],
+    [
+        "library",
+        "Library",
+        "library",
+        "",
+        "Files and links to open or download, free or paid.",
+    ],
+    [
+        "course",
+        "Photo course",
+        "course",
+        "",
+        "Lessons in order, by chapter. The first ones are free.",
+    ],
+    [
+        "membership",
+        "Membership",
+        "plans",
+        "",
+        "Plans side by side. A plan opens the members' posts for as long as it lasts.",
+    ],
+    [
+        "services",
+        "Services",
+        "list",
+        "chat",
+        "Work for hire, with packages and questions before it starts.",
+    ],
+    [
+        "booking",
+        "Booking",
+        "grid",
+        "calendar",
+        "Rooms, courts and hours: pick a day and a time.",
+    ],
+    [
+        "events",
+        "Events",
+        "agenda",
+        "",
+        "Tickets by date, with numbered seats or without.",
+    ],
+    [
+        "advertise",
+        "Advertise",
+        "places",
+        "",
+        "Places held for a while: ads on a page, a mention in a video, a desk.",
+    ],
+    [
+        "projects",
+        "Projects",
+        "campaigns",
+        "",
+        "Goals to reach together. Stor counts every confirmed payment.",
+    ],
+    [
+        "support",
+        "Support",
+        "support",
+        "",
+        "A thank-you of any size.",
+    ],
+];
+pub fn sections_template() -> Vec<Vec<Cell>> {
+    let mut rows = vec![header(&SECTIONS)];
+    rows.extend(
+        SAMPLE_SECTIONS.map(|[slug, title, view, icon, description]| {
+            row_of(
+                &SECTIONS,
+                &[
+                    ("Section", text(slug)),
+                    ("Show", Cell::Check(true)),
+                    ("Title", text(title)),
+                    ("View", text(view)),
+                    ("Icon", text(icon)),
+                    ("Description", text(description)),
+                ],
+            )
+        }),
+    );
+    rows
+}
+
 struct Sample {
     sku: &'static str,
     title: &'static str,
     kind: &'static str,
+    section: &'static str,
     price: &'static str,
     duration: &'static str,
     /// Stock, or Seats with a Duration that ends.
     quantity: &'static str,
     /// The title of one of [`SAMPLE_MAPS`].
     map: &'static str,
-    /// Days from now it takes place in, at seven in the evening.
+    hours: &'static str,
+    goal: &'static str,
+    /// Days from now it takes place in, at seven in the evening, or a campaign ends.
     in_days: Option<i64>,
     details: &'static str,
+    tags: &'static str,
     description: &'static str,
-    /// Picsum seeds.
-    photos: &'static [&'static str],
+    /// Names of [`ART`].
+    images: &'static [&'static str],
+    files: &'static [&'static str],
     delivery: &'static str,
     ask: &'static str,
 }
@@ -70,101 +221,422 @@ const SAMPLE: Sample = Sample {
     sku: "",
     title: "",
     kind: "",
+    section: "",
     price: "",
     duration: "",
     quantity: "",
     map: "",
+    hours: "",
+    goal: "",
     in_days: None,
     details: "",
+    tags: "",
     description: "",
-    photos: &[],
+    images: &[],
+    files: &[],
     delivery: "",
     ask: "",
 };
 /// Products of each Type, to show what a store looks like and how each is filled in.
-const SAMPLES: [Sample; 11] = [
+const SAMPLES: [Sample; 36] = [
     Sample {
-        sku: "membership",
-        title: "Membership",
-        kind: "subscription",
-        price: "Monthly: 10 USD\nYearly: 100 USD",
-        duration: "Monthly: 1 month\nYearly: 1 year",
-        description: "Every members-only post, the archive, and a monthly live session.\n\n- New posts every week\n- The whole archive\n- Renew when you like, nothing is charged by itself",
-        photos: &["community-1"],
-        delivery: "Welcome! The members' posts are open now.",
-        ..SAMPLE
-    },
-    Sample {
-        sku: "desktop-app",
-        title: "Desktop app",
-        kind: "software",
-        price: "Personal: 45 USD\nTeam: 149 USD",
-        duration: "lifetime",
-        details: "Platforms: macOS, Windows, Linux\nVersion: 2.4\nUpdates: Free for life",
-        description: "Notes that stay on your computer, and are found in a blink.\n\n## Fast\nOpens at once and works offline. A library of a hundred thousand notes is searched as you type.\n\n## Yours\nPlain files in a folder of your own. No account, no cloud, nothing to cancel.\n\n## What you get\n- **Personal**: two computers\n- **Team**: ten computers and priority support",
-        photos: &["app-1", "app-2", "app-3"],
-        delivery: "Download: https://example.com/app (sample)\nYour access key is the license: paste it into the app.",
-        ..SAMPLE
-    },
-    Sample {
-        sku: "starter-guide",
-        title: "Crypto payments starter guide",
-        kind: "download",
-        price: "12 USD",
-        details: "Format: PDF, EPUB\nPages: 60\nLanguage: English",
-        description: "Wallets, networks, fees and confirmations, explained without jargon.\n\n1. Your first wallet\n2. Choosing a network\n3. Getting paid",
-        photos: &["guide-1", "guide-2"],
-        delivery: "Download: https://example.com/guide (sample)",
-        ..SAMPLE
-    },
-    Sample {
-        sku: "sticker-pack",
-        title: "Sticker pack",
+        sku: "mug",
+        title: "Enamel mug",
         kind: "goods",
-        price: "3 TOKEN",
-        quantity: "200",
-        description: "Twelve vinyl stickers, posted anywhere.",
-        photos: &["stickers-1", "stickers-2"],
-        delivery: "Thank you! Your stickers are posted within two days.",
+        section: "shop",
+        price: "18 USD",
+        quantity: "40",
+        details: "Volume: 350 ml\nMaterial: Enamelled steel",
+        tags: "Kitchen, Gifts",
+        description: "Light, hard to break, and good by a fire.",
+        images: &["mug"],
+        delivery: "Thank you! Your mug is posted within two days (sample).",
         ask: "Name and postal address\nNote for us (optional)",
         ..SAMPLE
     },
     Sample {
         sku: "t-shirt",
-        title: "T-shirt",
+        title: "Sunset T-shirt",
         kind: "goods",
+        section: "shop",
         price: "S: 25 USD\nM: 25 USD\nL: 25 USD\nXL: 28 USD",
         quantity: "S: 10\nM: 20\nL: 20\nXL: 0",
         details: "Material: Organic cotton\nFit: Regular",
+        tags: "Clothes",
         description: "Heavy cotton, printed by hand. Each size has its own Stock: XL is sold out.",
-        photos: &["shirt-1", "shirt-2"],
+        images: &["tee-back", "tee-front"],
         delivery: "Thank you! Your T-shirt is on its way (sample).",
         ask: "Name and postal address",
         ..SAMPLE
     },
     Sample {
+        sku: "tote-bag",
+        title: "Tote bag",
+        kind: "goods",
+        section: "shop",
+        price: "15 USD",
+        quantity: "8",
+        details: "Size: 38 × 42 cm\nMaterial: Canvas",
+        tags: "Clothes, Gifts",
+        description: "Carries the shopping, or twelve records.",
+        images: &["tote"],
+        delivery: "Thank you! Your bag is on its way (sample).",
+        ask: "Name and postal address",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "stickers",
+        title: "Sticker pack",
+        kind: "goods",
+        section: "shop",
+        price: "3 TOKEN",
+        quantity: "200",
+        details: "In a pack: 5",
+        tags: "Gifts",
+        description: "Five vinyl stickers, posted anywhere. This one is priced in a token.",
+        images: &["stickers"],
+        delivery: "Thank you! Your stickers are posted within two days (sample).",
+        ask: "Name and postal address",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "poster",
+        title: "Mountain poster",
+        kind: "goods",
+        section: "shop",
+        price: "A3: 20 USD\nA2: 32 USD",
+        details: "Paper: 200 g, matt\nFrame: Not included",
+        tags: "Home, Gifts",
+        description: "Printed when you order it, so there is no Stock to run out of.",
+        images: &["poster"],
+        delivery: "Thank you! Your poster is being printed (sample).",
+        ask: "Name and postal address",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "notes-app",
+        title: "Super Notes",
+        kind: "software",
+        section: "apps",
+        price: "Personal: 45 USD\nTeam: 149 USD",
+        duration: "lifetime",
+        details: "Platforms: macOS, Windows, Linux\nVersion: 2.4\nUpdates: Free for life",
+        tags: "macOS, Windows, Linux",
+        description: "Notes that stay on your computer, and are found in a blink.\n\n## Fast\nOpens at once and works offline. A library of a hundred thousand notes is searched as you type.\n\n## Yours\nPlain files in a folder of your own. No account, no cloud, nothing to cancel.\n\n## What you get\n- **Personal**: two computers\n- **Team**: ten computers and priority support",
+        images: &["app-notes", "app-search", "app-boards"],
+        files: &["icons.zip"],
+        delivery: "Your access key is the license: paste it into the app (sample).",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "boards-pro",
+        title: "Boards Pro",
+        kind: "software",
+        section: "apps",
+        price: "Monthly: 8 USD\nYearly: 80 USD",
+        duration: "Monthly: 1 month\nYearly: 1 year",
+        details: "Platforms: Web, macOS\nTeam: Up to 5 people",
+        tags: "macOS, Web",
+        description: "Plan a project on a board that keeps up with you.\n\n- As many boards as you like\n- Works offline\n- Your app checks the key with `GET /v1/access`",
+        images: &["app-boards", "app-search"],
+        delivery: "Your access key signs you in (sample).",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "puzzle-plugin",
+        title: "Puzzle plugin",
+        kind: "software",
+        section: "apps",
+        price: "19 USD",
+        duration: "lifetime",
+        details: "Works with: Super Notes\nLicense: One person",
+        tags: "Plugins",
+        description: "Links your notes into a map, piece by piece.",
+        images: &["plugin"],
+        files: &["icons.zip"],
+        delivery: "Unpack the archive into the plugins folder (sample).",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "starter-guide",
+        title: "Crypto payments guide",
+        kind: "download",
+        section: "books",
+        price: "12 USD",
+        details: "Format: PDF\nPages: 60\nLanguage: English",
+        tags: "Books",
+        description: "Wallets, networks, fees and confirmations, explained without jargon.\n\n1. Your first wallet\n2. Choosing a network\n3. Getting paid",
+        images: &["book-guide"],
+        files: &["checklist.pdf"],
+        delivery: "Happy reading! Your file is below.",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "sheet-templates",
+        title: "Sheet templates",
+        kind: "download",
+        section: "books",
+        price: "9 USD",
+        details: "Format: Google Sheets, XLSX\nIn the set: 12",
+        tags: "Templates",
+        description: "Budgets, calendars and trackers to copy and change.",
+        images: &["book-templates"],
+        files: &["checklist.pdf"],
+        delivery: "Make a copy of each sheet before you change it (sample).",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "grotesk-font",
+        title: "Alpine Grotesk",
+        kind: "download",
+        section: "books",
+        price: "Desktop: 29 USD\nWeb: 49 USD",
+        details: "Format: OTF, WOFF2\nStyles: 8",
+        tags: "Fonts, Design",
+        description: "A plain, friendly typeface with eight weights.",
+        images: &["book-font"],
+        files: &["icons.zip"],
+        delivery: "The archive holds the font files and the license (sample).",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "print-models",
+        title: "Models to print",
+        kind: "download",
+        section: "books",
+        price: "14 USD",
+        details: "Format: STL, 3MF\nIn the set: 20",
+        tags: "3D, Design",
+        description: "Boxes, hooks and hinges that print without supports.",
+        images: &["book-models"],
+        files: &["icons.zip"],
+        delivery: "Print the calibration cube first (sample).",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "misty-ridges",
+        title: "Misty ridges",
+        kind: "download",
+        section: "photos",
+        price: "Personal: 6 USD\nCommercial: 25 USD",
+        details: "Size: 4000 × 5300\nFormat: JPEG",
+        tags: "Nature, Mountains",
+        description: "The preview is for everyone. The original in full size is among the Files: only its buyers get it.",
+        images: &["photo-mountains"],
+        files: &["photo-mountains"],
+        delivery: "Thank you! Your license is this order.",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "low-sun",
+        title: "Low sun",
+        kind: "download",
+        section: "photos",
+        price: "Personal: 6 USD\nCommercial: 25 USD",
+        details: "Size: 6000 × 3750\nFormat: JPEG",
+        tags: "Nature, Sea",
+        description: "The original in full size, without a watermark.",
+        images: &["photo-sea"],
+        files: &["photo-sea"],
+        delivery: "Thank you! Your license is this order.",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "pine-forest",
+        title: "Pine forest",
+        kind: "download",
+        section: "photos",
+        price: "Personal: 6 USD\nCommercial: 25 USD",
+        details: "Size: 5000 × 5000\nFormat: JPEG",
+        tags: "Nature, Forest",
+        description: "The original in full size, without a watermark.",
+        images: &["photo-forest"],
+        files: &["photo-forest"],
+        delivery: "Thank you! Your license is this order.",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "late-lights",
+        title: "Late lights",
+        kind: "download",
+        section: "photos",
+        price: "Personal: 6 USD\nCommercial: 25 USD",
+        details: "Size: 4000 × 4900\nFormat: JPEG",
+        tags: "City, Night",
+        description: "The original in full size, without a watermark.",
+        images: &["photo-city"],
+        files: &["photo-city"],
+        delivery: "Thank you! Your license is this order.",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "warm-dunes",
+        title: "Warm dunes",
+        kind: "download",
+        section: "photos",
+        price: "Personal: 6 USD\nCommercial: 25 USD",
+        details: "Size: 6000 × 3500\nFormat: JPEG",
+        tags: "Nature, Desert",
+        description: "The original in full size, without a watermark.",
+        images: &["photo-desert"],
+        files: &["photo-desert"],
+        delivery: "Thank you! Your license is this order.",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "northern-lights",
+        title: "Northern lights",
+        kind: "download",
+        section: "photos",
+        price: "Personal: 6 USD\nCommercial: 25 USD",
+        details: "Size: 5000 × 5000\nFormat: JPEG",
+        tags: "Nature, Night",
+        description: "The original in full size, without a watermark.",
+        images: &["photo-aurora"],
+        files: &["photo-aurora"],
+        delivery: "Thank you! Your license is this order.",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "photo-course",
+        title: "Photo course",
+        kind: "download",
+        section: "course, books",
+        price: "49 USD",
+        duration: "lifetime",
+        details: "Lessons: 5\nLevel: Beginner",
+        tags: "Courses",
+        description: "From the first frame to a finished picture, in five short lessons. Buying it opens every lesson in the Photo course section for good.",
+        images: &["lesson-start"],
+        delivery: "Welcome! The lessons are open now.",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "membership",
+        title: "Member",
+        kind: "subscription",
+        section: "membership, blog, listen",
+        price: "Monthly: 10 USD\nYearly: 100 USD",
+        duration: "Monthly: 1 month\nYearly: 1 year",
+        description: "Every members' post and recording.\n\n- New posts every week\n- The whole archive\n- Renew when you like, nothing is charged by itself",
+        images: &["members"],
+        delivery: "Welcome! The members' posts are open now.",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "patron",
+        title: "Patron",
+        kind: "subscription",
+        section: "membership",
+        price: "25 USD",
+        duration: "1 month",
+        quantity: "30",
+        description: "All a member has, and more.\n\n- A monthly live session\n- Your name in the credits\n- Thirty seats, so there is time for everyone",
+        images: &["members"],
+        delivery: "Welcome! The next live session: https://example.com/live (sample)",
+        ask: "Your name for the credits (optional)",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "logo-design",
+        title: "Logo design",
+        kind: "service",
+        section: "services",
+        price: "Basic: 150 USD\nStandard: 300 USD\nPremium: 600 USD",
+        quantity: "Basic: 5\nStandard: 3\nPremium: 1",
+        details: "Ready in: 7 days\nRevisions: 2 to 5",
+        description: "A mark that works on a sign and on a phone.\n\n- **Basic**: one idea, two revisions\n- **Standard**: three ideas and a colour palette\n- **Premium**: all of that and a brand book",
+        images: &["service-design", "sketch-3"],
+        delivery: "Thank you! The first ideas come within three days (sample).",
+        ask: "What is the name?\nWhat do you do, and for whom?\nLinks to logos you like (optional)",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "translation",
+        title: "Translation",
+        kind: "service",
+        section: "services",
+        price: "30 USD",
+        details: "Ready in: 2 days\nLanguages: English, Spanish, German",
+        description: "One page of up to 300 words by a person, not a machine. For more pages, buy more units.",
+        images: &["service-translate"],
+        delivery: "Send your text to text@example.com with this order's number (sample).",
+        ask: "From which language into which?",
+        ..SAMPLE
+    },
+    Sample {
         sku: "consulting",
         title: "One-hour call",
-        kind: "service",
+        kind: "booking",
+        section: "booking, services",
         price: "150 USD",
-        map: "Timetable",
+        hours: "Mon-Thu: 10:00-13:00, 14:00-17:00\nFri: 10:00-13:00\nLength: 1 hour\nZone: Europe/Berlin\nNotice: 4 hours",
         details: "Length: 60 minutes\nWhere: Video call",
-        description: "A call about payments, wallets or your product. Pick an hour that suits you.\n\n- Send your questions ahead\n- Notes and a recording the same day",
-        photos: &["call-1"],
-        delivery: "Join at the hour you picked: https://example.com/call (sample)",
+        tags: "Online",
+        description: "A call about payments, wallets or your product. Pick a day and an hour that suit you.\n\n- Send your questions ahead\n- Notes and a recording the same day",
+        images: &["service-call"],
+        delivery: "Join at the time you picked: https://example.com/call (sample)",
         ask: "What would you like to talk about?",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "photo-studio",
+        title: "Photo studio",
+        kind: "booking",
+        section: "booking",
+        price: "40 USD",
+        hours: "Daily: 09:00-21:00\nLength: 1 hour\nZone: Europe/Berlin\nAhead: 21 days\nNotice: 2 hours",
+        details: "For: Up to 6 people\nFloor: 60 m²\nLight: Two lamps and a window",
+        tags: "Rooms",
+        description: "A white wall, good light and a kettle. Take as many hours in a row as you need.",
+        images: &["room-studio"],
+        delivery: "The door code comes an hour before you do (sample).",
+        ask: "Name and phone",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "meeting-room",
+        title: "Meeting room",
+        kind: "booking",
+        section: "booking",
+        price: "25 USD",
+        hours: "Mon-Fri: 08:00-20:00\nLength: 2 hours\nZone: Europe/Berlin\nAhead: 14 days",
+        details: "For: Up to 10 people\nScreen: 65 inches",
+        tags: "Rooms",
+        description: "A long table, a screen and quiet.",
+        images: &["room-meeting"],
+        delivery: "Ask for the key at the front desk (sample).",
+        ask: "Name and company",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "tennis-court",
+        title: "Tennis court",
+        kind: "booking",
+        section: "booking",
+        price: "20 USD",
+        quantity: "2",
+        hours: "Mon-Fri: 16:00-22:00\nSat-Sun: 08:00-22:00\nLength: 1 hour\nZone: Europe/Berlin\nAhead: 14 days",
+        details: "Courts: 2\nSurface: Clay",
+        tags: "Sport",
+        description: "Two courts, so its Stock is 2: each hour can be booked twice.",
+        images: &["room-court"],
+        delivery: "The courts are behind the main building (sample).",
+        ask: "Name",
         ..SAMPLE
     },
     Sample {
         sku: "evening-show",
         title: "An evening show",
         kind: "ticket",
+        section: "events",
         price: "Standard: 20 USD\nFront: 35 USD\nBox: 90 USD",
         map: "Hall",
         in_days: Some(30),
         details: "Where: Main hall\nDoors: 18:00\nLength: 2 hours",
+        tags: "Music",
         description: "Seats are drawn in the Hall tab. Another evening is another row with the same Map and its own prices.",
-        photos: &["show-1"],
+        images: &["event-concert"],
         delivery: "Show this order at the door (sample).",
         ask: "Name on the tickets",
         ..SAMPLE
@@ -173,13 +645,31 @@ const SAMPLES: [Sample; 11] = [
         sku: "meetup",
         title: "Community meetup",
         kind: "ticket",
+        section: "events",
         price: "Entry: 10 USD\nEntry and dinner: 30 USD\nOnline: 5 USD",
         quantity: "Entry: 80\nEntry and dinner: 20",
         in_days: Some(45),
         details: "Where: The old library, and online",
+        tags: "Talks",
         description: "Talks, questions and time to meet. No seats to choose: a ticket lets you in.",
-        photos: &["meetup-1", "meetup-2"],
+        images: &["event-meetup"],
         delivery: "Show this order at the door. The stream: https://example.com/live (sample)",
+        ask: "Name on the ticket",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "clay-workshop",
+        title: "Clay workshop",
+        kind: "ticket",
+        section: "events",
+        price: "55 USD",
+        quantity: "12",
+        in_days: Some(12),
+        details: "Where: The studio\nLength: 3 hours\nBring: An apron",
+        tags: "Workshops",
+        description: "Make a bowl, glaze it, and take it home a week later.",
+        images: &["event-workshop"],
+        delivery: "See you at the studio (sample).",
         ask: "Name on the ticket",
         ..SAMPLE
     },
@@ -187,12 +677,13 @@ const SAMPLES: [Sample; 11] = [
         sku: "website-ads",
         title: "Ads on our website",
         kind: "slot",
+        section: "advertise",
         price: "Banner: 200 USD\nSidebar: 80 USD\nSponsor: 50 USD",
         duration: "1 month",
         map: "Website",
         details: "Audience: 20,000 readers a month\nFormat: PNG or SVG, no animation",
         description: "The page is drawn in the Website tab, with each place where it is seen. One advertiser holds a place at a time, and renews it before it ends to keep it.",
-        photos: &["sponsor-1"],
+        images: &["ads-website"],
         delivery: "Send your picture to ads@example.com (sample)",
         ask: "Where should it link to?",
         ..SAMPLE
@@ -201,22 +692,70 @@ const SAMPLES: [Sample; 11] = [
         sku: "video-mention",
         title: "A mention in a video",
         kind: "slot",
+        section: "advertise",
         price: "300 USD",
         duration: "1 week",
         quantity: "1",
         details: "Length: 30 seconds\nAudience: 50,000 views",
         description: "One sponsor a week, in the first minute of the video.",
-        photos: &["video-1"],
+        images: &["ads-video"],
         delivery: "Send your text to ads@example.com (sample)",
         ask: "What do you advertise?",
         ..SAMPLE
     },
     Sample {
+        sku: "desk",
+        title: "A desk of your own",
+        kind: "slot",
+        section: "advertise, booking",
+        price: "Window: 220 USD\nDesk: 160 USD",
+        duration: "1 month",
+        map: "Workspace",
+        details: "Open: Day and night\nIncluded: Coffee and internet",
+        tags: "Rooms",
+        description: "The room is drawn in the Workspace tab. Your desk stays yours for as long as you renew it.",
+        images: &["room-meeting"],
+        delivery: "Your door card is waiting at the front desk (sample).",
+        ask: "Name and phone",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "short-film",
+        title: "Help us finish a short film",
+        kind: "campaign",
+        section: "projects",
+        price: "A credit: 10 USD\nA download: 25 USD\nA day on set: 200 USD",
+        goal: "6500 USD",
+        quantity: "A day on set: 5",
+        in_days: Some(40),
+        details: "Length: 18 minutes\nReady: In the autumn",
+        description: "Nine days are shot, three are left. What you give pays for the crew, the food and the sound.\n\n## What you get\n- **A credit**: your name at the end\n- **A download**: the film a week before anyone else\n- **A day on set**: come and see how it is made\n\nThe money reaches us as you send it, whether the goal is met or not.",
+        images: &["campaign-film"],
+        delivery: "Thank you! We write to you when the film is ready (sample).",
+        ask: "Your name for the credits (optional)",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "school-garden",
+        title: "A garden for the school",
+        kind: "campaign",
+        section: "projects",
+        price: "5 USD",
+        goal: "1200 USD",
+        details: "Where: Behind the gym",
+        description: "Soil, seeds and tools for sixty children. One unit is five dollars: give as many as you like.",
+        images: &["campaign-garden"],
+        delivery: "Thank you! The first tomatoes are in July (sample).",
+        ..SAMPLE
+    },
+    Sample {
         sku: "support",
-        title: "Support the project",
+        title: "Buy us a coffee",
         kind: "donation",
-        price: "Coffee: 5 USD\nLunch: 15 USD\nA month of hosting: 50 USD",
-        description: "A thank-you that keeps the work going.",
+        section: "support, blog",
+        price: "Coffee: 5 USD\nLunch: 15 USD\nHosting: 50 USD\nAny amount: 1 USD",
+        description: "A thank-you that keeps the work going. For an amount of your own, take *Any amount* and say how many dollars.",
+        images: &["coffee"],
         delivery: "Thank you for your support!",
         ..SAMPLE
     },
@@ -244,9 +783,9 @@ pub static SAMPLE_MAPS: [SampleMap; 3] = [
         names: &["Banner", "Sidebar", "Sponsor"],
     },
     SampleMap {
-        title: "Timetable",
-        drawn: timetable,
-        names: &["*"],
+        title: "Workspace",
+        drawn: workspace,
+        names: &["Window", "Desk"],
     },
 ];
 /// Eight rows of ten seats with an aisle, boxes at the sides.
@@ -293,27 +832,26 @@ fn website() -> Vec<Drawn> {
         ((8, 0), (1, 8), "Contacts"),
     ]
 }
-/// The free hours of a week.
-fn timetable() -> Vec<Drawn> {
-    let mut cells: Vec<Drawn> = Vec::new();
-    for (at, day) in ["Mon", "Tue", "Wed", "Thu", "Fri"].into_iter().enumerate() {
-        cells.push(((0, at + 1), (1, 1), day));
-    }
-    for (at, (hour, free)) in [
-        ("10:00", "*** *"),
-        ("11:00", "* ***"),
-        ("14:00", "**** "),
-        ("16:00", " ****"),
+/// A room of desks, the ones by the window along its wall.
+fn workspace() -> Vec<Drawn> {
+    vec![
+        ((0, 0), (1, 6), "Windows"),
+        ((1, 0), (1, 1), "Window | W1"),
+        ((1, 1), (1, 1), "Window | W2"),
+        ((1, 2), (1, 1), "Window | W3"),
+        ((1, 3), (1, 1), "Window | W4"),
+        ((1, 4), (2, 2), "Meeting room"),
+        ((3, 0), (1, 1), "Desk | D1"),
+        ((3, 1), (1, 1), "Desk | D2"),
+        ((3, 2), (1, 1), "Desk | D3"),
+        ((3, 3), (1, 1), "Desk | D4"),
+        ((3, 4), (2, 2), "Kitchen"),
+        ((4, 0), (1, 1), "Desk | D5"),
+        ((4, 1), (1, 1), "Desk | D6"),
+        ((4, 2), (1, 1), "Desk | D7"),
+        ((4, 3), (1, 1), "Desk | D8 | Standing desk"),
+        ((5, 0), (1, 6), "Door"),
     ]
-    .into_iter()
-    .enumerate()
-    {
-        cells.push(((at + 1, 0), (1, 1), hour));
-        for (day, _) in free.char_indices().filter(|(_, c)| *c == '*') {
-            cells.push(((at + 1, day + 1), (1, 1), "*"));
-        }
-    }
-    cells
 }
 impl SampleMap {
     pub fn cells(&self) -> Vec<Vec<Cell>> {
@@ -361,18 +899,19 @@ impl SampleMap {
         })
     }
 }
-fn photo(seed: &str, size: &str) -> String {
-    format!("https://picsum.photos/seed/payroof-{seed}/{size}.jpg")
-}
 /// A new Products tab with the samples. `symbol` is a token the payment server offers, for
 /// the ones priced in a token. Without one (a store made before its payment server is
 /// known), those are priced in dollars only, which every token with a USD rate can pay.
-pub fn products_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
+/// `placed`: the sample sections are there for them to name.
+pub fn products_template(symbol: Option<&str>, placed: bool) -> Vec<Vec<Cell>> {
     let mut rows = vec![header(&PRODUCTS)];
+    let day = crate::time::now() / 86_400;
     for s in &SAMPLES {
         let ends = !matches!(s.duration, "" | "lifetime");
-        let images: Vec<String> = s.photos.iter().map(|p| photo(p, "1200/800")).collect();
-        let day = crate::time::now() / 86_400;
+        let at = s.in_days.map_or(Cell::Empty, |days| {
+            Cell::Date((day + days) * 86_400 + 19 * 3600)
+        });
+        let campaign = !s.goal.is_empty();
         rows.push(row_of(
             &PRODUCTS,
             &[
@@ -380,6 +919,7 @@ pub fn products_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
                 ("Show", Cell::Check(true)),
                 ("Title", text(s.title)),
                 ("Type", text(s.kind)),
+                ("Section", text(if placed { s.section } else { "" })),
                 ("Price", text(sample_price(s.price, symbol))),
                 ("Duration", text(s.duration)),
                 (
@@ -389,16 +929,15 @@ pub fn products_template(symbol: Option<&str>) -> Vec<Vec<Cell>> {
                         .map_or_else(|_| text(s.quantity), Cell::Number),
                 ),
                 ("Map", text(s.map)),
-                (
-                    "Date",
-                    s.in_days.map_or(Cell::Empty, |days| {
-                        Cell::Date((day + days) * 86_400 + 19 * 3600)
-                    }),
-                ),
+                ("Hours", text(s.hours)),
+                (if campaign { "Until" } else { "Date" }, at),
+                ("Goal", text(s.goal)),
                 ("Details", text(s.details)),
+                ("Tags", text(s.tags)),
                 ("Description", text(s.description)),
-                ("Images", text(images.join("\n"))),
+                ("Images", text(art(s.images))),
                 ("Delivery", text(s.delivery)),
+                ("Files", text(art(s.files))),
                 ("Ask", text(s.ask)),
             ],
         ));
@@ -419,99 +958,280 @@ pub(super) fn sample_price(price: &str, symbol: Option<&str>) -> String {
     }
 }
 
-/// A new Posts tab: one post of each sort, published at `now`. The one for members is there
-/// when the store sells a subscription (`members`).
-pub fn posts_template(now: i64, members: bool) -> Vec<Vec<Cell>> {
-    let photos = |seeds: &[&str]| {
-        let sizes = ["1200/800", "800/1000", "1000/1000", "1200/700", "800/1100"];
-        seeds
+struct SamplePost {
+    id: &'static str,
+    section: &'static str,
+    chapter: &'static str,
+    title: &'static str,
+    access: &'static str,
+    price: &'static str,
+    teaser: &'static str,
+    /// Names of [`ART`], or links.
+    preview: &'static [&'static str],
+    body: &'static str,
+    media: &'static [&'static str],
+    layout: &'static str,
+}
+const SAMPLE_POST: SamplePost = SamplePost {
+    id: "",
+    section: "",
+    chapter: "",
+    title: "",
+    access: "",
+    price: "",
+    teaser: "",
+    preview: &[],
+    body: "",
+    media: &[],
+    layout: "",
+};
+/// Posts of each sort: a feed, recordings, files and a course.
+const SAMPLE_POSTS: [SamplePost; 18] = [
+    SamplePost {
+        id: "welcome",
+        section: "blog",
+        title: "Welcome",
+        access: "free",
+        body: "This post is **free**: everyone reads it. A post can be a line or a long article, written in Markdown.\n\n## What works here\n\n- Headings, **bold**, *italic*, ~~struck~~, <mark>marked</mark> and `code`\n- Lists, tables, quotes and [links](https://example.com)\n- Images, video, audio and files, from Google Drive or any link\n\n> Change this row in the sheet and the post follows within a few minutes.\n\n| Access | Price | Who reads it |\n| --- | --- | --- |\n| free | | Everyone |\n| members | | Subscribers |\n| | 3 USD | Whoever buys the post |\n| members | 3 USD | Both |",
+        media: &["post-desk"],
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "five-sketches",
+        section: "blog",
+        title: "Five sketches",
+        access: "free",
+        body: "Layout decides how several pictures are shown: *masonry* here.",
+        media: &["sketch-1", "sketch-2", "sketch-3", "sketch-4", "sketch-5"],
+        layout: "masonry",
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "behind-the-scenes",
+        section: "blog",
+        title: "Behind the scenes",
+        access: "members",
+        teaser: "How this month's work was made, step by step.",
+        preview: &["campaign-film"],
+        body: "Only members read this, for as long as their subscription lasts.\n\n![](1)\n\nAn image can stand anywhere in the text: `![](1)` is the first file of *Media*. What the text doesn't place is shown below it.",
+        media: &["service-design", "app-boards", "event-workshop"],
+        layout: "slider",
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "field-notes",
+        section: "blog",
+        title: "Field notes, issue 1",
+        access: "members",
+        price: "3 USD",
+        teaser: "A long read, sold by itself. Its Price opens this one post for good.",
+        preview: &["photo-desert"],
+        body: "## Issue 1\n\nWhoever buys this post keeps it. With *Access* filled in too, either one opens it.\n\n1. Write the post here\n2. Set its *Price*\n3. Pick a *Publish* date",
+        media: &["photo-desert"],
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "morning-light",
+        section: "listen",
+        title: "Morning light",
+        access: "free",
+        teaser: "Piano, guitar and strings. A free track: everyone hears all of it.",
+        preview: &["cover-dawn"],
+        body: "Recorded in one take, early in the morning.",
+        media: &["song-dawn.mp3"],
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "neon-horizon",
+        section: "listen",
+        title: "Neon horizon",
+        access: "membership",
+        price: "2 USD",
+        teaser: "Twenty seconds for everyone, from its Preview. Buy the track, or be a member and have them all.",
+        preview: &["cover-night", "song-night-sample.mp3"],
+        body: "The whole track, to play here or to keep.",
+        media: &["song-night.mp3"],
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "paper-boats",
+        section: "listen",
+        title: "Paper boats",
+        access: "free",
+        teaser: "A song about letting go. Podcasts and audiobooks look the same: a recording and a cover.",
+        preview: &["cover-boats"],
+        body: "Voice, one guitar and some clapping.",
+        media: &["song-boats.mp3"],
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "the-paper-boat",
+        section: "listen",
+        title: "The paper boat",
+        access: "free",
+        teaser: "A short film, free to watch.",
+        preview: &["video-boat.jpg"],
+        media: &["video-boat.mp4"],
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "first-light",
+        section: "listen",
+        title: "First light",
+        access: "membership",
+        teaser: "The trailer is a Preview. Members watch the whole film.",
+        preview: &["video-hill.jpg", "video-hill-trailer.mp4"],
+        body: "Five seconds that took a week to cut out of paper.",
+        media: &["video-hill.mp4"],
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "launch-checklist",
+        section: "library",
+        title: "Launch checklist",
+        access: "free",
+        teaser: "One page to go through on the day you open. A PDF opens in the browser.",
+        preview: &["resource-checklist"],
+        media: &["checklist.pdf"],
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "icon-pack",
+        section: "library",
+        title: "Icon pack",
+        access: "free",
+        teaser: "Three pictures to use as you like. An archive is downloaded.",
+        preview: &["resource-archive"],
+        media: &["icons.zip"],
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "markdown-guide",
+        section: "library",
+        title: "How to write Markdown",
+        access: "free",
+        teaser: "A useful page elsewhere: a link among the Media.",
+        preview: &["resource-link"],
+        media: &["https://www.markdownguide.org/basic-syntax/"],
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "wallpapers",
+        section: "library",
+        title: "Wallpaper set",
+        price: "4 USD",
+        teaser: "A paid file stands beside the free ones. Its buyers download it here.",
+        preview: &["photo-aurora"],
+        media: &["photo-aurora", "photo-sea", "icons.zip"],
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "lesson-1",
+        section: "course",
+        chapter: "Before you start",
+        title: "What you need",
+        access: "free",
+        teaser: "A camera of any kind, and an hour.",
+        preview: &["lesson-start"],
+        body: "A phone is enough. What matters is that you carry it with you.\n\n## This week\n\nTake one picture a day of the same thing.",
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "lesson-2",
+        section: "course",
+        chapter: "Before you start",
+        title: "How to look",
+        access: "free",
+        teaser: "See the light first and the thing second.",
+        preview: &["lesson-light"],
+        body: "Stand still for a minute before you take the picture.\n\n1. Where does the light come from?\n2. What is in its way?\n3. What happens when you turn around?",
+        media: &["lesson-light"],
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "lesson-3",
+        section: "course",
+        chapter: "The picture",
+        title: "The frame",
+        access: "photo-course",
+        teaser: "Thirds, edges, and what to leave out.",
+        preview: &["lesson-frame"],
+        body: "Divide the picture into thirds, and put what matters where the lines cross.\n\n![](1)\n\nThen look at the edges: whatever touches them pulls the eye away.",
+        media: &["lesson-frame"],
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "lesson-4",
+        section: "course",
+        chapter: "The picture",
+        title: "Light through the day",
+        access: "photo-course",
+        teaser: "Morning, noon and the hour before dark.",
+        preview: &["photo-sea"],
+        body: "The same place, three times.\n\nLow light has a direction and long shadows. High light is flat: use it for colour.",
+        media: &["photo-mountains", "photo-desert", "photo-city"],
+        layout: "grid",
+        ..SAMPLE_POST
+    },
+    SamplePost {
+        id: "lesson-5",
+        section: "course",
+        chapter: "After it",
+        title: "Choosing the one",
+        access: "photo-course",
+        teaser: "How to go from two hundred frames to one.",
+        preview: &["app-search"],
+        body: "Go through them three times: throw away, keep, choose. Sleep between the second and the third.\n\n> A picture that needs a word of explanation isn't the one.",
+        ..SAMPLE_POST
+    },
+];
+/// The section whose samples stand in any store, with sections or without.
+const SAMPLE_FEED: &str = "blog";
+/// A new Posts tab, published at `now`, and a draft. `members`: the store sells a
+/// subscription, for the posts that are for members. `placed`: the sample sections and
+/// products are there for the posts to name; without them only the feed's are.
+pub fn posts_template(now: i64, members: bool, placed: bool) -> Vec<Vec<Cell>> {
+    let mut rows = vec![header(&POSTS)];
+    let samples = SAMPLE_POSTS
+        .iter()
+        .filter(|p| placed || p.section == SAMPLE_FEED)
+        .filter(|p| members || p.access != MEMBERS || !p.price.is_empty());
+    for (minutes, p) in (0..).zip(samples) {
+        let media = p
+            .media
             .iter()
-            .zip(sizes.iter().cycle())
-            .map(|(seed, size)| photo(seed, size))
+            .map(|name| {
+                if name.starts_with("https:") {
+                    (*name).to_string()
+                } else {
+                    art(&[name])
+                }
+            })
             .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let minute = 60;
-    let mut rows = vec![
-        header(&POSTS),
-        row_of(
-            &POSTS,
-            &[
-                ("ID", text("welcome")),
-                ("Publish", Cell::Date(now)),
-                ("Title", text("Welcome")),
-                ("Access", text("free")),
-                (
-                    "Body",
-                    text(
-                        "This post is **free**: everyone reads it. A post can be a line or a long article, written in Markdown.\n\n## What works here\n\n- Headings, **bold**, *italic*, ~~struck~~, <mark>marked</mark> and `code`\n- Lists, tables, quotes and [links](https://example.com)\n- Images, video, audio and files, from Google Drive or any link\n\n> Change this row in the sheet and the post follows within a few minutes.\n\n| Access | Price | Who reads it |\n| --- | --- | --- |\n| free | | Everyone |\n| members | | Subscribers |\n| | 3 USD | Whoever buys the post |\n| members | 3 USD | Both |",
-                    ),
-                ),
-            ],
-        ),
-        row_of(
-            &POSTS,
-            &[
-                ("ID", text("five-photos")),
-                ("Publish", Cell::Date(now - minute)),
-                ("Title", text("Five photos")),
-                ("Access", text("free")),
-                (
-                    "Body",
-                    text("Layout decides how they are shown: *masonry* here."),
-                ),
-                (
-                    "Media",
-                    text(photos(&["post-1", "post-2", "post-3", "post-4", "post-5"])),
-                ),
-                ("Layout", text("masonry")),
-            ],
-        ),
-    ];
-    if members {
+            .join("\n");
+        let access = if !members && p.access == MEMBERS {
+            ""
+        } else {
+            p.access
+        };
         rows.push(row_of(
             &POSTS,
             &[
-                ("ID", text("behind-the-scenes")),
-                ("Publish", Cell::Date(now - 2 * minute)),
-                ("Title", text("Behind the scenes")),
-                ("Access", text("members")),
-                ("Teaser", text("How this month's work was made, step by step.")),
-                (
-                    "Body",
-                    text(
-                        "Only members read this, for as long as their subscription lasts.\n\n![](1)\n\nAn image can stand anywhere in the text: `![](1)` is the first file of *Media*. What the text doesn't place is shown below it.",
-                    ),
-                ),
-                ("Media", text(photos(&["scenes-1", "scenes-2", "scenes-3"]))),
-                ("Layout", text("slider")),
+                ("ID", text(p.id)),
+                ("Publish", Cell::Date(now - minutes * 60)),
+                ("Section", text(if placed { p.section } else { "" })),
+                ("Chapter", text(p.chapter)),
+                ("Title", text(p.title)),
+                ("Access", text(access)),
+                ("Price", text(p.price)),
+                ("Teaser", text(p.teaser)),
+                ("Preview", text(art(p.preview))),
+                ("Body", text(p.body)),
+                ("Media", text(media)),
+                ("Layout", text(p.layout)),
             ],
         ));
     }
-    rows.push(row_of(
-        &POSTS,
-        &[
-            ("ID", text("field-notes")),
-            ("Publish", Cell::Date(now - 3 * minute)),
-            ("Title", text("Field notes, issue 1")),
-            (
-                "Access",
-                text(if members { "members" } else { "" }),
-            ),
-            ("Price", text("3 USD")),
-            (
-                "Teaser",
-                text("A long read, sold by itself. Its Price opens this one post for good."),
-            ),
-            (
-                "Body",
-                text(
-                    "## Issue 1\n\nWhoever buys this post keeps it. With *Access* filled in too, either one opens it.\n\n1. Write the post here\n2. Set its *Price*\n3. Pick a *Publish* date",
-                ),
-            ),
-            ("Media", text(photo("notes-1", "1200/700"))),
-        ],
-    ));
     rows.push(row_of(
         &POSTS,
         &[
@@ -571,11 +1291,16 @@ fn coingecko(symbol: &str) -> &'static str {
     }
 }
 /// What each tab is for, as the Store tab explains it.
-const GUIDE: [(&str, &str, &str); 10] = [
+const GUIDE: [(&str, &str, &str); 11] = [
     (
         "Store",
         "You",
         "This page: the store's name, look and front page. STATUS says how it is doing.",
+    ),
+    (
+        "Sections",
+        "You",
+        "The pages of the store, one row each, with an address and a View. The samples show every View: keep those you need, untick or delete the rest. Without the tab, each Type gets a page.",
     ),
     (
         "Products",
@@ -583,14 +1308,14 @@ const GUIDE: [(&str, &str, &str); 10] = [
         "What you sell, one row each. Grey columns are Stor's: what is sold, what is left, and what to fix.",
     ),
     (
-        "Hall, Website, Timetable",
+        "Hall, Website, Workspace",
         "You",
         "Examples of maps: what stands in a grid and is chosen by its place. Copy one and draw your own, name it in a product's Map, and delete those you don't need.",
     ),
     (
         "Posts",
         "You",
-        "Your feed: free posts, posts for subscribers, posts sold one by one. Delete the tab if you have none.",
+        "What you publish: articles, music, video, files, lessons. Free, for subscribers, or sold one by one. Delete the tab if you have none.",
     ),
     (
         "Payments",
@@ -623,10 +1348,6 @@ const GUIDE: [(&str, &str, &str); 10] = [
 /// for.
 pub fn store_template(metadata: &Metadata) -> Vec<Vec<Cell>> {
     let style = format!("{} {}", metadata.theme, metadata.style);
-    let front = serde_json::to_value(metadata.layout)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default();
     let settings = [
         (
             "STATUS",
@@ -649,9 +1370,9 @@ pub fn store_template(metadata: &Metadata) -> Vec<Vec<Cell>> {
             "Optional https:// link to your site.",
         ),
         (
-            "Layout",
-            front.as_str(),
-            "The front page. shop: your products, each type its own way. feed: your posts. auto picks by what you have.",
+            "Home",
+            metadata.home.as_str(),
+            "The front page: a name from the Sections tab. Empty: the first of them.",
         ),
         (
             "Style",
@@ -681,7 +1402,7 @@ pub const GUIDE_COLUMN: usize = SETTINGS.len() + 1;
 /// A new store's presentation, to begin with.
 pub fn sample_metadata(store: &str) -> Metadata {
     Metadata {
-        description: "Paid in crypto, delivered the moment your payment confirms.".into(),
+        description: "A sample store with a page of every kind: open the menu beside its name to see them all.".into(),
         ..Metadata::new(store)
     }
 }
@@ -721,8 +1442,9 @@ pub const EVENTS_SECRET_NOTE: &str = "Signs the events (HMAC-SHA256). Stor fills
 /// The tabs a merchant may make by hand instead, as Stor would fill them: named by
 /// file, since an imported CSV becomes a tab of that name. Tokens has its header only.
 /// Stor lists the payment server's tokens in it. Payments' URL and KEY are left empty.
-pub const SAMPLE_TABLES: [&str; 11] = [
+pub const SAMPLE_TABLES: [&str; 12] = [
     "Store",
+    "Sections",
     "Products",
     "Posts",
     "Payments",
@@ -732,13 +1454,14 @@ pub const SAMPLE_TABLES: [&str; 11] = [
     "Codes",
     "Hall",
     "Website",
-    "Timetable",
+    "Workspace",
 ];
 pub fn sample_table(name: &str) -> Option<Vec<Vec<Cell>>> {
     Some(match name {
         "Store" => store_template(&sample_metadata("My store")),
-        "Products" => products_template(None),
-        "Posts" => posts_template(crate::time::now(), true),
+        "Sections" => sections_template(),
+        "Products" => products_template(None, true),
+        "Posts" => posts_template(crate::time::now(), true, true),
         "Payments" => payments_template("", ""),
         "Orders" => empty_template(&ORDERS),
         "Access" => empty_template(&ACCESS),
