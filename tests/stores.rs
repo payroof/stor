@@ -1134,6 +1134,8 @@ async fn report(
             .await
             .unwrap();
     let id = format!("evt_{}_{name}", order["id"].as_str().unwrap());
+    // In a block of the second the order was made in, so an event sent again is the same.
+    let mined = unix(&order["expires_at"]) - stortop::commerce::order::WINDOW_SECONDS;
     let reference: String = sqlx::query_scalar("SELECT reference FROM orders WHERE id=?")
         .bind(order["id"].as_str().unwrap())
         .fetch_one(&app.db)
@@ -1143,7 +1145,7 @@ async fn report(
         "reference": reference, "chain": asset.split('/').next().unwrap(), "asset": asset,
         "address": order["address"], "transfer": format!("{id}:0"), "transaction": "0xtx",
         "amount": amount, "index": 0, "block": {"height": 1, "hash": "0xblock",
-            "time": stortop::time::rfc(stortop::time::now())}})
+            "time": stortop::time::rfc(mined)}})
     .to_string();
     let now = stortop::time::now();
     let signature = stortop::payroof::signature::sign_webhook(&[3; 32], now, body.as_bytes());
