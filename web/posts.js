@@ -68,24 +68,30 @@ export const layoutOf = (layout, count) => {
   if (count < 2) return "single";
   return ["grid", "slider", "masonry", "stack"].includes(layout) ? layout : "grid";
 };
-/** Images together: `layout` as the post says, each opening the viewer. */
-export function gallery(images, layout, { full = false } = {}) {
+/** Images together: `layout` as the post says, each opening the viewer. In a list `href` is
+ *  the post they are of, and each leads there. */
+export function gallery(images, layout, { full = false, href = "" } = {}) {
   const kind = layoutOf(layout, images.length);
   const frame = node("div", null, `images ${kind}`);
   const visible = kind === "slider" || full ? images : images.slice(0, TILES);
   frame.dataset.count = String(visible.length);
   const tiles = visible.map((media, index) => {
-    const tile = node("button", null, "image-tile");
-    tile.type = "button";
+    const tile = node(href ? "a" : "button", null, "image-tile");
     const hidden = index === visible.length - 1 ? images.length - visible.length : 0;
     tile.setAttribute(
       "aria-label",
-      `Open image ${index + 1} of ${images.length}${media.alt ? `: ${media.alt}` : ""}`,
+      `${href ? "Open the post, image" : "Open image"} ${index + 1} of ${images.length}${media.alt ? `: ${media.alt}` : ""}`,
     );
     // Tiles have a shape of their own, the other layouts take the picture's.
     tile.append(kind === "grid" ? framed(media, "image-frame", { alt: media.alt || "" }) : picture(media));
     if (hidden) tile.append(node("span", `+${hidden}`, "image-more"));
-    tile.addEventListener("click", () => openViewer(images, index));
+    if (href) {
+      tile.href = href;
+      tile.dataset.nav = "";
+    } else {
+      tile.type = "button";
+      tile.addEventListener("click", () => openViewer(images, index));
+    }
     return tile;
   });
   if (kind !== "slider") {
@@ -211,6 +217,8 @@ export function samplePlayer(media, post, options = {}) {
 }
 /** A post, in the feed or (`full`) on its own page. `unlock` is given the offer picked. */
 export function postNode(post, { full = false, unlock = () => {} } = {}) {
+  // Its pictures lead to it, and on its own page they open large.
+  const options = { full, href: full ? "" : post.path };
   const card = node("article", null, `post${post.locked ? " locked" : ""}${full ? " full" : ""}`);
   const head = node("header", null, "post-head");
   const date = node("a", null, "post-date");
@@ -242,11 +250,11 @@ export function postNode(post, { full = false, unlock = () => {} } = {}) {
   if (post.locked) {
     if (post.teaser) card.append(article(post.teaser, placing()));
     card.append(...previewOf(post).filter(playable).map((media) => samplePlayer(media, post)));
-    card.append(paywall(post, unlock, coverOf(post)));
+    card.append(paywall(post, unlock, coverOf(post), options.href));
     return card;
   }
   const files = post.media || [];
-  const place = placing(files, post.layout, { full });
+  const place = placing(files, post.layout, options);
   if (post.body) {
     const body = article(post.body, place);
     card.append(body);
@@ -259,6 +267,6 @@ export function postNode(post, { full = false, unlock = () => {} } = {}) {
       card.append(more);
     }
   }
-  card.append(...mediaNodes(files.filter((media) => !place.used.has(media)), post.layout, { full }));
+  card.append(...mediaNodes(files.filter((media) => !place.used.has(media)), post.layout, options));
   return card;
 }

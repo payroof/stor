@@ -494,6 +494,11 @@ async fn one_request_maps_a_subdomain_to_a_prepared_sheet_for_good() {
             "Sections",
             "Products",
             "Hall",
+            "Stadium",
+            "Arena",
+            "Plane",
+            "Train",
+            "Bus",
             "Website",
             "Workspace",
             "Posts",
@@ -668,7 +673,7 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
     stortop::source::sync(&app, &shop).await.unwrap();
     assert_eq!(
         status_line(&memory),
-        "Live · 36 products · 18 posts · no USD rate for ETH at the moment: Stor keeps trying"
+        "Live · 45 products · 18 posts · no USD rate for ETH at the moment: Stor keeps trying"
     );
     assert_eq!(
         *calls.lock().unwrap(),
@@ -692,10 +697,10 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
     )
     .unwrap();
     assert_eq!(catalog["status"]["status"], "active");
-    assert_eq!(catalog["products"].as_array().unwrap().len(), 36);
+    assert_eq!(catalog["products"].as_array().unwrap().len(), 45);
     // The samples fill a page of every view, the shop in front.
     let sections = catalog["store"]["sections"].as_array().unwrap();
-    assert_eq!((sections.len(), &sections[0]["slug"]), (15, &json!("shop")));
+    assert_eq!((sections.len(), &sections[0]["slug"]), (17, &json!("shop")));
     assert_eq!(catalog["store"]["home"], "shop");
     assert_eq!(catalog["products"][0]["sku"], "mug");
     let member = catalog["products"]
@@ -757,11 +762,11 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
     .fetch_one(&app.db)
     .await
     .unwrap();
-    assert_eq!(live, 36);
+    assert_eq!(live, 45);
     // An unchanged key is not connected again.
     memory.set("sheet", "Products", 1, 6, "25 usdc\n0.01 ETH");
     stortop::source::sync(&app, &shop).await.unwrap();
-    assert_eq!(status_line(&memory), "Live · 36 products · 18 posts");
+    assert_eq!(status_line(&memory), "Live · 45 products · 18 posts");
     assert_eq!(
         calls
             .lock()
@@ -778,7 +783,7 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
     stortop::source::sync(&app, &shop).await.unwrap();
     assert_eq!(
         status_line(&memory),
-        "Live · 36 products · 18 posts · no USD rate for ETH at the moment: Stor keeps trying"
+        "Live · 45 products · 18 posts · no USD rate for ETH at the moment: Stor keeps trying"
     );
     let options: String = sqlx::query_scalar(
         "SELECT payments_json FROM prices WHERE store_id=? AND sku='starter-guide' AND tier=''",
@@ -790,7 +795,7 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
     assert_eq!(options, format!(r#"[{{"asset":"{USDC}","amount":"12"}}]"#));
     memory.set("sheet", "Tokens", 2, 5, &day(3600));
     stortop::source::sync(&app, &shop).await.unwrap();
-    assert_eq!(status_line(&memory), "Live · 36 products · 18 posts");
+    assert_eq!(status_line(&memory), "Live · 45 products · 18 posts");
     // A deleted Orders tab comes back, and so does the Store page, as it was.
     memory
         .sheets
@@ -801,7 +806,7 @@ async fn a_sync_publishes_the_sheet_and_reports_in_it() {
         .retain(|t| t.title != "Orders" && t.title != "Store");
     stortop::source::sync(&app, &shop).await.unwrap();
     assert!(memory.titles("sheet").contains(&"Orders".to_string()));
-    assert_eq!(status_line(&memory), "Live · 36 products · 18 posts");
+    assert_eq!(status_line(&memory), "Live · 45 products · 18 posts");
     assert_eq!(memory.tab("sheet", "Store").rows[2][1], "shop");
 }
 
@@ -878,7 +883,7 @@ async fn paid_orders_are_appended_to_history_once() {
         .bind(&customer)
         .bind(&connection)
         .bind(USDC)
-        .bind(r#"[{"sku":"license","title":"Pro license","quantity":2,"unit_amount":"25000000"}]"#)
+        .bind(r#"[{"sku":"license","title":"Pro license","quantity":2,"amounts":{"eip155:1/erc20:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48":"25000000"}}]"#)
         .bind(stortop::time::now() + 600)
         .execute(&app.db)
         .await
@@ -5572,4 +5577,388 @@ async fn every_address_is_the_merchants_and_one_left_behind_leads_on() {
     for path in ["/v1/nothing", "/media/nothing", "/stor/a%20b"] {
         assert_eq!(visit(&app, path).await.0, StatusCode::NOT_FOUND, "{path}");
     }
+}
+
+const ETH: &str = "eip155:1/slip44:60";
+/// Sends the buyer's order to another token, as its page does.
+async fn pay_with(app: &App, buyer: &Buyer, order: &Value, asset: &str) -> (StatusCode, Value) {
+    let path = format!("/v1/orders/{}/payment", order["id"].as_str().unwrap());
+    buyer
+        .send(app, "PUT", &path, Some(json!({"asset": asset})))
+        .await
+}
+/// Until something is paid, an order is paid with whatever its buyer likes, and what is on
+/// its way in the token they had picked before still pays it.
+#[tokio::test]
+async fn an_unpaid_order_changes_its_token_and_loses_no_payment() {
+    let price = "10 USDC\n0.01 ETH";
+    let products: &[&[&str]] = &[
+        &["tea", "Tea", "", price, "9", "", "", "", "", "", "Enjoy"],
+        &["cup", "Cup", "", "3 USDC", "", "", "", "", "", "", "Enjoy"],
+    ];
+    let (app, _, shop) = live(products, &[]).await;
+    let (ann, bob) = (
+        Buyer::visit(&app, "shop").await,
+        Buyer::visit(&app, "shop").await,
+    );
+    let first = buy(&app, &shop, &ann, "tea").await;
+    let options = |order: &Value| -> Vec<(String, String)> {
+        let text = |v: &Value| v.as_str().unwrap().to_string();
+        order["payment_options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| (text(&o["asset"]), text(&o["amount"])))
+            .collect()
+    };
+    assert_eq!(
+        options(&first),
+        [
+            (USDC.to_string(), "10000000".to_string()),
+            (ETH.into(), "10000000000000000".into())
+        ]
+    );
+    let (status, moved) = pay_with(&app, &ann, &first, ETH).await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(
+        (
+            &moved["asset"],
+            &moved["amount"],
+            &moved["asset_display"]["symbol"]
+        ),
+        (&json!(ETH), &json!("10000000000000000"), &json!("ETH"))
+    );
+    // The same address, the same window, the same lines at their price in the new token.
+    assert_eq!(moved["address"], first["address"]);
+    assert_eq!(moved["expires_at"], first["expires_at"]);
+    assert_eq!(moved["items"][0]["unit_amount"], "10000000000000000");
+    assert_eq!(moved["items"][0]["amounts"], Value::Null);
+
+    // Nobody else's order, no token it has no price in.
+    assert_eq!(
+        pay_with(&app, &bob, &first, ETH).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, refused) = pay_with(&app, &ann, &first, "eip155:10/slip44:60").await;
+    assert_eq!(
+        (status, &refused["error"]),
+        (StatusCode::BAD_REQUEST, &json!("unsupported_asset"))
+    );
+    // Both amounts are the order's: another at that address gets others, in either token.
+    let second = buy(&app, &shop, &bob, "tea").await;
+    assert_eq!(second["address"], first["address"]);
+    assert_eq!(second["amount"], "10000001");
+    let (_, second) = pay_with(&app, &bob, &second, ETH).await;
+    assert_eq!(second["amount"], "10000100000000000");
+    let (_, second) = pay_with(&app, &bob, &second, USDC).await;
+    assert_eq!(second["amount"], "10000001");
+
+    // Sent before the change of mind, heard of after it: it pays the order.
+    report(&app, &shop, &moved, ("seen", USDC, &first["amount"]), "0").await;
+    let seen = order_view(&app, &ann, &first).await;
+    assert_eq!(
+        (&seen["status"], &seen["asset"], &seen["amount"]),
+        (&json!("seen"), &json!(USDC), &json!("10000000"))
+    );
+    assert_eq!(seen["payment_options"], json!([]));
+    let (status, late) = pay_with(&app, &ann, &first, ETH).await;
+    assert_eq!(
+        (status, &late["error"]),
+        (StatusCode::CONFLICT, &json!("payment_started"))
+    );
+    // Paid in the new token, a second payment in the other one is nobody's: the seller is told.
+    let third = buy(&app, &shop, &ann, "tea").await;
+    let (_, moved) = pay_with(&app, &ann, &third, ETH).await;
+    report(
+        &app,
+        &shop,
+        &moved,
+        ("confirmed", ETH, &moved["amount"]),
+        "0",
+    )
+    .await;
+    assert_eq!(order_view(&app, &ann, &third).await["status"], "delivered");
+    let twice = ("confirmed", USDC, &third["amount"]);
+    report(&app, &shop, &moved, twice, "1").await;
+    let unclaimed = "SELECT COUNT(*) FROM unclaimed_payments";
+    assert_eq!(count(&app, unclaimed).await, 1);
+    assert_eq!(order_view(&app, &ann, &third).await["asset"], ETH);
+    // The other order is untouched by all of it, and a bag's line without ETH has no choice.
+    assert_eq!(
+        order_view(&app, &bob, &second).await["status"],
+        "awaiting_payment"
+    );
+    let cup = buy(&app, &shop, &bob, "cup").await;
+    assert_eq!(options(&cup).len(), 1);
+}
+/// An order with an address of its own takes parts. The first one settles its token.
+#[tokio::test]
+async fn an_order_with_its_own_address_keeps_the_token_of_its_first_payment() {
+    let price = "10 USDC\n0.01 ETH";
+    let products: &[&[&str]] = &[&["tea", "Tea", "", price, "", "", "", "", "", "", "Enjoy"]];
+    let (app, memory, shop) = live(products, &[]).await;
+    cell(&memory, 1, "Address", "order");
+    stortop::source::sync(&app, &shop).await.unwrap();
+    let ann = Buyer::visit(&app, "shop").await;
+    let order = buy(&app, &shop, &ann, "tea").await;
+    assert_eq!(order["exact"], false);
+    let (_, moved) = pay_with(&app, &ann, &order, ETH).await;
+    let part = json!("4000000");
+    report(&app, &shop, &moved, ("confirmed", USDC, &part), "0").await;
+    let seen = order_view(&app, &ann, &order).await;
+    assert_eq!(
+        (&seen["status"], &seen["asset"], &seen["remaining"]),
+        (&json!("partial"), &json!(USDC), &json!("6000000"))
+    );
+    assert_eq!(
+        pay_with(&app, &ann, &order, ETH).await.1["error"],
+        "payment_started"
+    );
+    // What comes in the other token now is a stray payment.
+    report(
+        &app,
+        &shop,
+        &moved,
+        ("confirmed", ETH, &moved["amount"]),
+        "1",
+    )
+    .await;
+    let seen = order_view(&app, &ann, &order).await;
+    assert_eq!(
+        (&seen["status"], seen["stray"].as_array().unwrap().len()),
+        (&json!("partial"), 1)
+    );
+    report(
+        &app,
+        &shop,
+        &moved,
+        ("confirmed", USDC, &json!("6000000")),
+        "2",
+    )
+    .await;
+    assert_eq!(order_view(&app, &ann, &order).await["status"], "delivered");
+}
+
+/// A stadium is a few cells: a block of seats each, and a seat is kept only once someone has it.
+#[tokio::test]
+async fn a_stadium_is_sold_seat_by_seat_from_its_blocks() {
+    let prices = "Lower: 40 USDC\nBox: 90 USDC";
+    let products: &[&[&str]] = &[
+        &[
+            "cup",
+            "Cup final",
+            "",
+            prices,
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "See you",
+        ],
+        &[
+            "pass", "Season", "", prices, "", "1 year", "", "", "", "", "Hi",
+        ],
+    ];
+    let (app, memory, shop) = live(products, &[]).await;
+    let bowl = |blocks: [&str; 2]| {
+        let rows = [
+            ["Shape: oval", "", ""],
+            [blocks[0], "PITCH", "Box | Box 1"],
+            ["", "", blocks[1]],
+        ];
+        Tab {
+            title: "Bowl".into(),
+            ..Tab::of(70, rows.map(|r| r.map(String::from).to_vec()).to_vec())
+        }
+    };
+    let draw = |blocks| {
+        let mut sheets = memory.sheets.lock().unwrap();
+        let tabs = sheets.get_mut("sheet").unwrap();
+        tabs.retain(|t| t.title != "Bowl");
+        tabs.push(bowl(blocks));
+    };
+    draw([
+        "Lower | 101 | 30 rows of 20+20",
+        "Lower | 102 | 10 rows of 8 | Shade",
+    ]);
+    cell(&memory, 1, "Map", "Bowl");
+    cell(&memory, 2, "Map", "Bowl");
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert_eq!(status_line(&memory), "Live · 2 products");
+    let (ann, bob) = (
+        Buyer::visit(&app, "shop").await,
+        Buyer::visit(&app, "shop").await,
+    );
+    let product = async || {
+        let seen = ann.send(&app, "GET", "/v1/catalog", None).await.1;
+        let cup = &seen["products"][0];
+        json!([
+            cup["choice"],
+            cup["choices"],
+            cup["open_choices"],
+            cup["available"]
+        ])
+    };
+    assert_eq!(product().await, json!(["map", 1281, 1281, 1281]));
+    let rows = "SELECT COUNT(*) FROM products WHERE block<>''";
+    assert_eq!(count(&app, rows).await, 0);
+    let (_, map) = ann.send(&app, "GET", "/v1/products/cup/map", None).await;
+    assert_eq!(
+        (&map["oval"], &map["rows"], &map["columns"]),
+        (&json!(true), &json!(2), &json!(3))
+    );
+    assert_eq!(map["places"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        map["blocks"][0],
+        json!({"code":"101","name":"101","note":"","tier":"Lower","access":null,"rows":30,
+               "groups":[20,20],"free":1200,"seats":"cup~101."})
+    );
+    assert_eq!(map["blocks"][1]["note"], "Shade");
+
+    // Two seats at once. None that isn't there, and none twice.
+    let seats = |skus: &[&str]| Some(json!({"skus": skus}));
+    for gone in [
+        "cup~101.31.1",
+        "cup~101.1.41",
+        "cup~103.1.1",
+        "cup~101.01.1",
+    ] {
+        let (status, _) = ann.send(&app, "POST", "/v1/cart", seats(&[gone])).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
+    }
+    let two = ["cup~101.5.12", "cup~101.5.13"];
+    let (status, bag) = ann.send(&app, "POST", "/v1/cart", seats(&two)).await;
+    assert_eq!(status, StatusCode::OK, "{bag}");
+    assert_eq!(bag["items"][0]["title"], "Cup final · 101, row 5, seat 12");
+    let (_, order) = ann.checkout(&app, &shop).await;
+    assert_eq!(order["amount"], "80000000");
+    let (status, taken) = bob.send(&app, "POST", "/v1/cart", seats(&two[..1])).await;
+    assert_eq!(
+        (status, &taken["error"]),
+        (StatusCode::CONFLICT, &json!("inventory_unavailable"))
+    );
+    confirm(&app, &shop, &order).await;
+    assert_eq!(product().await, json!(["map", 1281, 1279, 1279]));
+    let block = async |path: &str| bob.send(&app, "GET", path, None).await;
+    let (_, known) = block("/v1/products/cup/map/101").await;
+    let known: Vec<&Value> = known["seats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["sku"])
+        .collect();
+    assert_eq!(known, two);
+    assert_eq!(
+        block("/v1/products/cup/map").await.1["blocks"][0]["free"],
+        1198
+    );
+    assert_eq!(
+        block("/v1/products/pass/map").await.1["blocks"][0]["free"],
+        1200
+    );
+    assert_eq!(
+        block("/v1/products/cup/map/900").await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // A seat held for a year is free again at its end, and is its holder's to renew.
+    let year = ["pass~102.1.1"];
+    ann.send(&app, "POST", "/v1/cart", seats(&year)).await;
+    let (_, order) = ann.checkout(&app, &shop).await;
+    confirm(&app, &shop, &order).await;
+    let (_, theirs) = block("/v1/products/pass/map/102").await;
+    assert!(unix(&theirs["seats"][0]["free_at"]) > stortop::time::now() + 360 * 86400);
+    let (_, own) = ann
+        .send(&app, "GET", "/v1/products/pass/map/102", None)
+        .await;
+    assert_eq!(own["seats"][0]["renewal"], true);
+
+    // A seat only put in a bag is forgotten with the bag, a sold one never.
+    bob.send(&app, "POST", "/v1/cart", seats(&["cup~102.2.2"]))
+        .await;
+    assert_eq!(count(&app, rows).await, 4);
+    stortop::retention::tick(&app).await.unwrap();
+    assert_eq!(count(&app, rows).await, 4);
+    let (status, bag) = bob.send(&app, "DELETE", "/v1/cart", Some(json!({}))).await;
+    assert_eq!((status, &bag["items"]), (StatusCode::OK, &json!([])));
+    stortop::retention::tick(&app).await.unwrap();
+    assert_eq!(count(&app, rows).await, 3);
+
+    // Fewer rows, a new price: sold seats stay sold, one that is gone is no longer counted.
+    draw(["Box | 101 | 5 rows of 20+20", "Lower | 102 | 10 rows of 8"]);
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert_eq!(product().await, json!(["map", 281, 279, 279]));
+    let (_, bag) = bob
+        .send(&app, "POST", "/v1/cart", seats(&["cup~101.5.14"]))
+        .await;
+    assert_eq!(
+        bag["items"][0]["payment_options"][0]["unit_amount"],
+        "90000000"
+    );
+    draw([
+        "Lower | 101 | 4 rows of 20+20",
+        "Lower | 102 | 10 rows of 8",
+    ]);
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert_eq!(product().await, json!(["map", 241, 241, 241]));
+    let (_, bag) = bob.send(&app, "GET", "/v1/cart", None).await;
+    assert_eq!(bag["items"][0]["available"], 0);
+    // A product no longer shown takes its seats out of every bag with it, and brings them back.
+    let last = async || {
+        let bag = bob.send(&app, "GET", "/v1/cart", None).await.1;
+        bag["items"][1]["available"].clone()
+    };
+    bob.send(&app, "POST", "/v1/cart", seats(&["cup~102.3.3"]))
+        .await;
+    for (show, left) in [("FALSE", 0), ("TRUE", 1)] {
+        cell(&memory, 1, "Show", show);
+        stortop::source::sync(&app, &shop).await.unwrap();
+        assert_eq!(last().await, left);
+    }
+    for (wrong, said) in [
+        ("Lower | 200 rows of 5", "at most 99 rows"),
+        ("Lower | 3 rows of 5", "needs a name"),
+        ("Lower | 102 | 3 rows of 5", "both the block 102"),
+    ] {
+        draw([wrong, "Lower | 102 | 10 rows of 8"]);
+        stortop::source::sync(&app, &shop).await.unwrap();
+        assert!(
+            status_line(&memory).contains(said),
+            "{}",
+            status_line(&memory)
+        );
+    }
+}
+
+/// A flat by the night: each night is sold once, by the day it begins.
+#[tokio::test]
+async fn nights_are_booked_by_their_day_of_arrival() {
+    let products: &[&[&str]] = &[&["flat", "Flat", "", "80 USDC", "", "", "", "", "", "", "Key"]];
+    let (app, memory, shop) = live(products, &[]).await;
+    cell(
+        &memory,
+        1,
+        "Hours",
+        "Daily: 15:00-11:00\nLength: 1 night\nAhead: 10 days\nNotice: 1 day",
+    );
+    cell(&memory, 1, "Type", "booking");
+    stortop::source::sync(&app, &shop).await.unwrap();
+    assert_eq!(status_line(&memory), "Live · 1 product");
+    let ann = Buyer::visit(&app, "shop").await;
+    let (_, seen) = ann.send(&app, "GET", "/v1/catalog", None).await;
+    assert_eq!(seen["products"][0]["choice"], "nights");
+    let (_, map) = ann.send(&app, "GET", "/v1/products/flat/map", None).await;
+    assert_eq!(map["nights"], json!({"from":"15:00","to":"11:00"}));
+    let night = map["places"][2]["sku"].as_str().unwrap().to_string();
+    assert_eq!(
+        night,
+        format!("flat~{}", map["places"][2]["name"].as_str().unwrap())
+    );
+    let order = buy(&app, &shop, &ann, &night).await;
+    confirm(&app, &shop, &order).await;
+    let (_, map) = ann.send(&app, "GET", "/v1/products/flat/map", None).await;
+    let left = |n: usize| map["places"][n]["available"].as_i64().unwrap();
+    assert_eq!((left(1), left(2), left(3)), (1, 0, 1));
 }

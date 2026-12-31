@@ -17,7 +17,7 @@ isolation.
 | Auth | Method · route | Body / result |
 |---|---|---|
 | Public | `GET /v1/info` | `share_with` (the account to share a sheet with), `store_suffix` |
-| Public | `GET /v1/templates/{Tab}.csv` | A new store's tab as Stor would add it, for making it by hand: `Store`, `Sections`, `Products`, `Posts`, `Payments`, `Orders`, `Access`, `Tokens`, `Codes`, or an example of a map: `Hall`, `Website`, `Workspace` (Stor's own host only. Else `404`) |
+| Public | `GET /v1/templates/{Tab}.csv` | A new store's tab as Stor would add it, for making it by hand: `Store`, `Sections`, `Products`, `Posts`, `Payments`, `Orders`, `Access`, `Tokens`, `Codes`, or an example of a map: `Hall`, `Stadium`, `Arena`, `Plane`, `Train`, `Bus`, `Website`, `Workspace` (Stor's own host only. Else `404`) |
 | Public | `GET /v1/altcha?purpose=store` | Store-creation proof challenge |
 | Proof | `POST /v1/stores` | `subdomain`, `source`, optional `payments`, `altcha` → `201` |
 | Public | `GET /v1/altcha?purpose=checkout` | Store-bound checkout challenge |
@@ -25,6 +25,7 @@ isolation.
 | Public | `GET /v1/pages/{section}/{slug}` | What stands at an address: `{"kind":"product","id":"mug","path":"/shop/mug"}`, `kind` `product` (`id` is its SKU) or `post`, `path` where it is now. Nothing: `404` |
 | Cookie | `GET /v1/catalog` · `GET /v1/cart` | Catalog / current cart |
 | Cookie | `GET /v1/products/{sku}/map` | The [places or times](#options-and-places) of a product sold by them |
+| Cookie | `GET /v1/products/{sku}/map/{block}` | The [seats](#blocks-of-seats) of a block that are not simply free |
 | Cookie | `POST /v1/cart` | `{"skus":["show~A5","show~A6"],"answers":["Ada"]}`: one of each, all of them or none |
 | Cookie | `PUT /v1/cart/{sku}` | `{"quantity":2}` → **set**, not increment. With questions: `{"quantity":2,"answers":["Ada",""]}` ([answers](#questions-and-sale-windows)) |
 | Cookie | `DELETE /v1/cart/{sku}` · `DELETE /v1/cart` | Remove item / clear cart |
@@ -32,6 +33,7 @@ isolation.
 | Cookie + proof | `POST /v1/checkout` | `asset`, `skus`, `altcha` → order for one payment group |
 | Cookie | `GET /v1/orders` | The customer's orders, newest first, at most 50. See [Orders](#orders) |
 | Cookie | `GET /v1/orders/{id}` | One of them, with its confirmed delivery |
+| Cookie | `PUT /v1/orders/{id}/payment` | [Another token or network](#changing-the-token) for an order nobody has paid yet |
 | Access key | `GET /v1/access[?sku=]` | `Authorization: Bearer <key>` → what the key holds. No cookie, open CORS. See [Access](access.md) |
 | Access key, or cookie | `GET /v1/posts[?limit=&cursor=&unlocked=&section=&outline=]` · `GET /v1/posts/{id}` | The feed, or one post, as this reader sees it. With `Authorization: Bearer <key>`: no cookie, open CORS, read-only. Without: the customer cookie. See [Posts](#posts) |
 | Link | `GET /media/{token}` | A Drive file, streamed. The link is the credential. See [Media](#media) |
@@ -64,7 +66,7 @@ the merchant fills in Payments later.
 
 Preparing the sheet adds what it lacks, by content, whatever the tabs are named (an
 empty tab, such as a new sheet's `Sheet1`, is reused): **Store**, **Sections**, **Products** with a sample of
-each type, the sample maps **Hall**, **Website** and **Workspace**, **Posts** with a few samples, **Orders** with a **Stats** tab charting it, **Access**,
+each type, the sample maps (**Hall**, **Stadium**, **Arena**, **Plane**, **Train**, **Bus**, **Website**, **Workspace**), **Posts** with a few samples, **Orders** with a **Stats** tab charting it, **Access**,
 **Payments** and **Tokens** (the payment server's tokens with USD rates).
 Tabs already there and filled in are kept. See [Google Sheets](google-sheets.md).
 
@@ -153,7 +155,7 @@ the Wallet.
 
 Stable classes: `.store`, `.store-header`, `.store-brand`, `.store-hero` (title intro),
 `.section-switch`, `.section-tile`, `.section-title`, `.product-grid`, `.product-card`, `.showcase`, `.book`, `.row-card`,
-`.board`, `.support`, `.campaign`, `.wall-tile`, `.library-row`, `.media-card`, `.lesson`, `.player`, `.paywall`, `.unlock`, `.times`, `.option`, `.map-grid`, `.map-place`, `.product-title`, `.product-description`,
+`.board`, `.support`, `.campaign`, `.wall-tile`, `.library-row`, `.media-card`, `.lesson`, `.player`, `.paywall`, `.unlock`, `.times`, `.option`, `.map-grid`, `.map-place`, `.stands`, `.bowl`, `.stay`, `.product-title`, `.product-description`,
 `.product-price`, `.product-buybox`, `.product-action`, `.plan`, `.post`, `.post-title`, `.cart`, `.cart-item`, `.cart-summary`,
 `.checkout`, `.payment`, `.delivery`. Other DOM details are internal.
 
@@ -340,7 +342,7 @@ of disk space, or it is still starting), checkout answers `503 orders_unavailabl
 no stock, leaves the bag, and the sheet's `STATUS` line says why. Any other failure to get
 an address is `502 mapping_unavailable`. Once
 the order has its address, only those items leave the cart. Checkout and
-GET `/v1/orders/{id}` return the customer-owned immutable order:
+GET `/v1/orders/{id}` return the customer-owned order. What was bought never changes:
 
 ```json
 {
@@ -371,6 +373,7 @@ GET `/v1/orders/{id}` return the customer-owned immutable order:
   ],
   "expires_at": "2026-10-08T12:30:00Z",
   "transaction": null,
+  "payment_options": [{"asset": "eip155:1/slip44:60", "amount": "2000", "asset_display": {}}],
   "stray": []
 }
 ```
@@ -422,6 +425,26 @@ the buyer what arrived and that the seller will sort it out, and the seller is t
 it: an Orders row (Status `stray payment`, with the transaction) and an `order.stray_payment`
 [event](events.md), one for each stray transfer.
 
+### Changing the token
+
+Until something is paid, the buyer may pay with another token or on another network. The order stays
+the same one: its address, its window, its stock, and what its lines cost, which was fixed for every
+token when the order was made. `payment_options` lists what it can be paid with (`[]` once a payment
+is under way or the window has ended), and
+
+```json
+PUT /v1/orders/{id}/payment
+{"asset":"eip155:42161/erc20:0x..."}
+```
+
+answers the order with its new `asset`, `chain` and `amount`. It is `409 payment_started` when there is
+nothing to change any more, `400 unsupported_asset` for a token not among the options, and
+`409 amount_unavailable` when too many orders wait for that amount at a shared address.
+
+Every amount an order has asked for stays its own. A payment sent just before the buyer changed their
+mind still pays the order, which then goes back to that token. The first payment settles it: what
+arrives in another token after that is a `stray` payment, or an unclaimed one at a shared address.
+
 ### Orders
 
 `GET /v1/orders` answers `{"orders":[…]}`: the orders the customer placed, and the **delivered**
@@ -450,7 +473,7 @@ holds what gives access to them. They are the product's current ones.
 
 ### Options and places
 
-`choice` is `""` for a product sold one way, `options`, `map` or `hours`. One with choices is bought by the SKU
+`choice` is `""` for a product sold one way, `options`, `map`, `hours` or `nights`. One with choices is bought by the SKU
 of one of them, never by its own (`400 choice_required`). `choices` counts them, `open_choices` those
 that can be bought now, and `available` what they have left together.
 
@@ -458,17 +481,34 @@ that can be bought now, and `available` what they have left together.
 "free_at"}`. Places are many, and are read by themselves, `GET /v1/products/{sku}/map`:
 
 ```json
-{"rows": 9, "columns": 14,
+{"rows": 9, "columns": 14, "oval": false,
  "cells": [{"r":0,"c":3,"h":1,"w":11,"text":"STAGE"}, {"r":2,"c":3,"h":1,"w":1,"sku":"show~A1"}],
  "tiers": [{"name":"Front","price":"$35","payment_options":[…]}],
  "places": [{"sku":"show~A1","name":"A1","tier":"Front","note":"","available":1,
-             "access":null,"renewal":false,"free_at":null}]}
+             "access":null,"renewal":false,"free_at":null}],
+ "blocks": []}
 ```
 
 A cell is a label (`text`) or a place (`sku`), `r` and `c` where it begins and `h` and `w` how far it
 reaches. A product booked by its [hours](google-sheets.md#hours) answers the same with `minutes` (how long each
 time is) and `zone` in place of `rows`, `columns` and `cells`: its places are times by the clock there, named
-`2027-01-15 14:00`, and those that have come are left out. A bag line and an order's item name their product in `parent`.
+`2027-01-15 14:00`, and those that have come are left out. For `nights` they are the days of arrival,
+`2027-01-15`, and `nights` holds the hours of arrival and leaving: `{"from":"15:00","to":"11:00"}`. A bag line and an order's item name their product in `parent`.
+
+#### Blocks of seats
+
+A map may hold [blocks](google-sheets.md#stadiums): a cell with a `block`, which `blocks` tells of:
+
+```json
+{"code":"101","name":"101","note":"","tier":"Lower","access":null,
+ "rows":14,"groups":[8,8],"free":212,"seats":"cup-final~101."}
+```
+
+`groups` are the seats of a row by the aisles between them, and a seat's SKU is `seats`, its row, a dot
+and its number: `cup-final~101.5.12`. Put it in the cart like any place.
+`GET /v1/products/{sku}/map/{block}` answers `{"seats":[…]}`, in the shape of `places`: those that are taken,
+or the reader's own to renew. Every other seat is free. With `oval`, the rows and columns around the
+middle of the map are the rings of a stadium.
 
 Catalog products and cart items carry `access` and `renewal` (the bag's key holds the
 product already, so buying it again extends it and takes no stock). The cart carries

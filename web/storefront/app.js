@@ -17,6 +17,7 @@ import {
   refresh,
   renderSwitch,
   run,
+  showBack,
   skuInURL,
   state,
   store,
@@ -209,6 +210,7 @@ async function route(back = null) {
   window.scrollTo(0, 0);
   if (!id) {
     leaveOrder();
+    showBack();
     document.title = state.catalog.store.title;
     leaveFeed();
     const kept = back && Date.now() - state.feed.at < FEED_KEPT;
@@ -219,6 +221,7 @@ async function route(back = null) {
     return;
   }
   document.title = `#${id.slice(-6)} · ${state.catalog.store.title}`;
+  showBack(location.pathname, "the store");
   if (state.order?.id === id) {
     keepOrder();
     return;
@@ -253,14 +256,9 @@ document.addEventListener("click", (event) => {
   event.preventDefault();
   el("cart-dialog").close();
   el("sections-dialog").close();
-  navigate(link.getAttribute("href"));
-});
-el("order-back").addEventListener("click", () => {
-  if (history.state?.app) history.back();
-  else {
-    history.replaceState(null, "", location.pathname);
-    route();
-  }
+  const href = link.getAttribute("href");
+  if (link === el("back") && history.state?.from === href) history.back();
+  else navigate(href);
 });
 el("search").addEventListener("input", renderCatalog);
 document

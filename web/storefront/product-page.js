@@ -9,7 +9,7 @@ import {
   progressBar,
   soldOut,
 } from "/layouts.js";
-import { commonOptions, mapLegend, pickable, pickedList, placeMap, totalOf } from "/map.js";
+import { commonOptions, mapLegend, pickable, pickedList, pickedRow, placeMap, totalOf } from "/map.js";
 import { article } from "/markdown.js";
 import { framed } from "/picture.js";
 import { player } from "/player.js";
@@ -21,6 +21,7 @@ import {
   gathers,
   hasMap,
   hasOptions,
+  isNightly,
   isTimed,
   kindOf,
   openLabel,
@@ -30,6 +31,8 @@ import {
 } from "/products.js";
 import { sectionOf } from "/sections.js";
 import { mapSkeleton } from "/skeleton.js";
+import { seatsOf, standsMap } from "/stands.js";
+import { nightsLabel, stayLabel, stayOf, stayPicker } from "/stays.js";
 import {
   accessLabel,
   accessLimit,
@@ -280,28 +283,46 @@ async function loadMap(product) {
   const map = await request(`/v1/products/${encodeURIComponent(product.sku)}/map`);
   if (state.sku !== product.sku) return;
   state.map = map;
+  // The seats picked in a block are read with it, to know they are still free.
+  const wanted = (block) => [asked, ...state.picked].some((sku) => String(sku).startsWith(block.seats));
+  await Promise.all(map.blocks.filter(wanted).map((block) => loadBlock(product, map, block.code)));
+  if (state.sku !== product.sku) return;
   const free = new Set(map.places.filter(pickable).map((place) => place.sku));
   state.picked = new Set([...state.picked].filter((sku) => free.has(sku)));
   if (free.has(asked)) state.picked.add(asked);
   renderPlaces(product);
 }
+// The seats of a block, among the places of the map from then on.
+async function loadBlock(product, map, code) {
+  const block = map.blocks.find((value) => value.code === code);
+  const { seats } = await request(`/v1/products/${encodeURIComponent(product.sku)}/map/${encodeURIComponent(code)}`);
+  map.places = [...map.places.filter((place) => place.block !== code), ...seatsOf(block, seats)];
+}
 // As many as are bought at once: a bag holds 50 lines.
-const PICKED_MOST = 20;
+const PICKED_MOST = 30;
 function renderPlaces(product) {
   const map = state.map;
   if (!map) return;
   const picking = { picked: state.picked, toggle: (sku) => togglePlace(product, sku) };
-  state.drawn = isTimed(product)
-    ? timePicker(map, { ...picking, day: state.day, choose: (day) => (state.day = day) })
-    : placeMap(map, picking);
+  const swap = (out, put) => pickPlaces(product, [...[...state.picked].filter((sku) => !out.includes(sku)), ...put]);
+  // What is looked at (a day, a month, a block) stays when it is drawn again.
+  const looking = { choose: (value) => (state.day = value) };
+  state.drawn = isNightly(product)
+    ? stayPicker(map, { ...picking, ...looking, month: state.day, most: PICKED_MOST, pick: (skus) => pickPlaces(product, skus) })
+    : isTimed(product)
+      ? timePicker(map, { ...picking, ...looking, day: state.day })
+      : map.blocks.length
+        ? standsMap(map, { ...picking, ...looking, swap, block: state.day, load: (code) => loadBlock(product, map, code) })
+        : placeMap(map, picking);
   mapBox(product).replaceChildren(...(isTimed(product) ? [] : [mapLegend(map)]), state.drawn.element);
   renderFacts(product);
   renderPick(product);
 }
-function togglePlace(product, sku) {
-  if (state.picked.has(sku)) state.picked.delete(sku);
-  else if (state.picked.size >= PICKED_MOST) return notice(`At most ${PICKED_MOST} at once`, true);
-  else state.picked.add(sku);
+const togglePlace = (product, sku) =>
+  pickPlaces(product, state.picked.has(sku) ? [...state.picked].filter((value) => value !== sku) : [...state.picked, sku]);
+function pickPlaces(product, skus) {
+  if (skus.length > PICKED_MOST) return notice(`At most ${PICKED_MOST} at once`, true);
+  state.picked = new Set(skus);
   state.drawn.update(state.picked);
   renderPick(product);
 }
@@ -318,19 +339,32 @@ function renderPicked(product) {
   el("product-picked").hidden = !hasMap(product) || !state.map || (isTimed(product) && !some);
   el("product-picked").replaceChildren(
     some
-      ? pickedList(state.map, state.picked, {
+      ? isNightly(product)
+        ? pickedStay(product)
+        : pickedList(state.map, state.picked, {
           asset: state.pick?.asset,
           assets: state.catalog.assets,
           toggle: (sku) => togglePlace(product, sku),
-        })
+          })
       : node("p", `${kindOf(product).choose} on the map`, "muted"),
   );
+}
+// The nights picked are one stay, let go of as one.
+function pickedStay(product) {
+  const { map, picked } = state;
+  const stay = stayOf(map.places.filter((place) => picked.has(place.sku)).map((place) => place.name));
+  const asset = state.pick?.asset;
+  const cost = asset ? price({ asset, amount: totalOf(map, picked, asset) }, state.catalog.assets) : "";
+  const list = node("ul", null, "map-picked");
+  list.append(pickedRow(stayLabel(stay), nightsLabel(stay.nights), cost, () => pickPlaces(product, [])));
+  return list;
 }
 // What its seller says of it and what it gives, as a small table.
 function renderFacts(product) {
   const when = dateParts(product.date);
   const rows = [
-    ...(isTimed(product) && state.map ? [["Each", lengthLabel(state.map.minutes)]] : []),
+    ...(state.map?.nights ? [["Arrival", `From ${state.map.nights.from}`], ["Leaving", `By ${state.map.nights.to}`]] : []),
+    ...(isTimed(product) && state.map && !state.map.nights ? [["Each", lengthLabel(state.map.minutes)]] : []),
     ...(when ? [["Date", when.time ? `${when.long}, ${when.time}` : when.long]] : []),
     ...(product.details || []).map(({ name, value }) => [name, value]),
     ...(!product.choice && accessLabel(product.access)
@@ -367,7 +401,7 @@ function renderProduct() {
   const layout = layoutFor(product);
   el("product-view").dataset.kind = product.kind;
   el("product-view").dataset.layout = layout;
-  backTo("product-back", sectionOf(store(), { sku: product.sku }, state.section));
+  backTo(sectionOf(store(), { sku: product.sku }, state.section));
   el("product-title").textContent = product.title;
   const leaf = dateLeaf(product.date);
   el("product-date").hidden = !leaf;

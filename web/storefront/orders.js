@@ -31,7 +31,8 @@ import {
   strayNotice,
   unitLabel,
 } from "/ui.js";
-import { navigate, openView, pathOf, run, state, store } from "/state.js";
+import { payWith } from "/pay-with.js";
+import { navigate, on, openView, pathOf, run, state, store } from "/state.js";
 
 // An order is polled until it is delivered or failed. Once its payment window has
 // ended it is polled slowly, since a payment made in time can still be heard of.
@@ -73,6 +74,46 @@ function showAddress(address) {
     node("b", address.slice(-4)),
   );
 }
+// Until something is paid the buyer may change their mind: another token, another network.
+// Drawn again only when it differs, so that a poll closes nothing under a finger.
+let methodDrawn = "";
+function renderMethod(order) {
+  const options = order.payment_options || [];
+  const now = JSON.stringify([order.id, order.asset, options, state.busy]);
+  el("payment-method").hidden = options.length < 2;
+  if (now === methodDrawn) return;
+  methodDrawn = now;
+  el("payment-method").replaceChildren(
+    ...(options.length < 2
+      ? []
+      : [
+          payWith(options, order.asset, (asset) => changeMethod(order.id, asset), {
+            key: "order",
+            name: "order-pay",
+            assets: options.map((option) => option.asset_display),
+          }),
+        ]),
+  );
+}
+on("busy", () => state.order && renderMethod(state.order));
+const changeMethod = (id, asset) =>
+  run(async () => {
+    // An answer already on its way tells of the order as it was.
+    const mine = ++generation;
+    clearTimeout(pollTimer);
+    try {
+      const order = await request(`/v1/orders/${encodeURIComponent(id)}/payment`, { method: "PUT", body: { asset } });
+      if (mine !== generation) return;
+      state.payOpen.order = false;
+      renderOrder(order);
+      schedulePoll(mine);
+    } catch (error) {
+      // What is picked again is what the order still asks for.
+      methodDrawn = "";
+      if (mine === generation) await selectOrder(id, false).catch(() => schedulePoll(mine));
+      throw error;
+    }
+  });
 function renderOrder(order) {
   state.order = order;
   const { step, problem, title, help, tone, paying } = orderState(order);
@@ -125,6 +166,7 @@ function renderOrder(order) {
   el("payment-network").title = `Send on ${info.network || "this network"} only (chain ID ${chain})`;
   el("payment-warning-text").textContent = `Send only on ${network}. Funds sent on another network are lost.`;
   showAddress(order.address);
+  renderMethod(order);
   el("payment-atomic").textContent = `${order.remaining} · ${order.asset}`;
   const mayPay = paying && order.status !== "creating" && !!order.address;
   el("address-copy").disabled = !mayPay;

@@ -22,11 +22,14 @@ pub struct Hours {
     /// The least time between booking and beginning, in minutes.
     notice: i64,
     closed: Vec<NaiveDate>,
+    /// It is booked by the night: each stretch is the hour of arrival, and of leaving the next
+    /// morning.
+    by_night: bool,
 }
 /// A time that can be booked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Time {
-    /// `2027-01-15 14:00`, by the clock there.
+    /// `2027-01-15 14:00`, by the clock there. A night is its day of arrival: `2027-01-15`.
     pub name: String,
     /// When it can no longer be booked (Unix seconds).
     pub until: i64,
@@ -46,6 +49,10 @@ fn clock(text: &str) -> anyhow::Result<u32> {
         (Some(hour), Some(minute)) if hour < 24 && minute < 60 => Ok(hour * 60 + minute),
         _ => Err(wrong()),
     }
+}
+/// Minutes from midnight as a clock shows them.
+fn written(minutes: u32) -> String {
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 /// `45 min`, `2 hours`, `1 day`, as minutes.
 fn span(name: &str, text: &str) -> anyhow::Result<u32> {
@@ -98,6 +105,7 @@ impl Hours {
             ahead: 30,
             notice: 0,
             closed: Vec::new(),
+            by_night: false,
         };
         for line in cell.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let (name, value) = line
@@ -108,6 +116,9 @@ impl Hours {
                     anyhow::anyhow!("Hours: write every line like Mon-Fri: 10:00-18:00")
                 })?;
             match name.to_ascii_lowercase().as_str() {
+                "length" if value.eq_ignore_ascii_case("1 night") => {
+                    (hours.by_night, hours.minutes) = (true, 24 * 60);
+                }
                 "length" => {
                     hours.minutes = span("Length", value)?;
                     anyhow::ensure!(
@@ -144,7 +155,6 @@ impl Hours {
                                 anyhow::anyhow!("Hours: write when it is open like 10:00-18:00")
                             })
                             .and_then(|(from, to)| Ok((clock(from.trim())?, clock(to.trim())?)))?;
-                        anyhow::ensure!(from < to, "Hours: {stretch} ends before it begins");
                         for day in &days {
                             hours.week[*day].push((from, to));
                         }
@@ -153,6 +163,17 @@ impl Hours {
             }
         }
         for day in &mut hours.week {
+            if hours.by_night {
+                continue;
+            }
+            for (from, to) in day.iter() {
+                anyhow::ensure!(
+                    from < to,
+                    "Hours: {}-{} ends before it begins",
+                    written(*from),
+                    written(*to)
+                );
+            }
             day.sort_unstable();
             anyhow::ensure!(
                 day.windows(2).all(|two| two[0].1 <= two[1].0),
@@ -163,7 +184,31 @@ impl Hours {
             hours.week.iter().any(|day| !day.is_empty()),
             "Hours: say when it is open, like Mon-Fri: 10:00-18:00"
         );
+        if hours.by_night {
+            let mut open = hours.week.iter().flatten();
+            let (first, one) = (open.next(), hours.week.iter().all(|day| day.len() < 2));
+            anyhow::ensure!(
+                one && open.all(|stretch| Some(stretch) == first)
+                    && first.is_some_and(|(from, to)| to <= from),
+                "Hours: by the night, write the hours of arrival and of leaving once for all days, like Daily: 15:00-11:00"
+            );
+        }
         Ok(hours)
+    }
+    /// Booked by the night: the hours of arrival and of leaving.
+    pub fn nights(&self) -> Option<(String, String)> {
+        let (from, to) = self.week.iter().flatten().next()?;
+        self.by_night.then(|| (written(*from), written(*to)))
+    }
+    /// When the bookings of a stretch begin, in minutes from midnight.
+    fn starts(&self, (from, to): (u32, u32)) -> Vec<u32> {
+        if self.by_night {
+            return vec![from];
+        }
+        (from..to)
+            .step_by(self.minutes as usize)
+            .filter(|start| start + self.minutes <= to)
+            .collect()
     }
     /// The times that can still be booked at `now`, the nearest first.
     pub fn times(&self, now: i64) -> anyhow::Result<Vec<Time>> {
@@ -175,11 +220,8 @@ impl Hours {
             if self.closed.contains(&day) {
                 continue;
             }
-            for (from, to) in &self.week[day.weekday().num_days_from_monday() as usize] {
-                for start in (*from..*to).step_by(self.minutes as usize) {
-                    if start + self.minutes > *to {
-                        break;
-                    }
+            for stretch in &self.week[day.weekday().num_days_from_monday() as usize] {
+                for start in self.starts(*stretch) {
                     let clock = day.and_time(NaiveTime::MIN) + TimeDelta::minutes(start.into());
                     // An hour the clock skips in spring isn't there to be booked. One it
                     // repeats in autumn is its first.
@@ -189,7 +231,13 @@ impl Hours {
                     let until = begins.timestamp() - self.notice * 60;
                     if until > now.timestamp() {
                         times.push(Time {
-                            name: clock.format("%Y-%m-%d %H:%M").to_string(),
+                            name: clock
+                                .format(if self.by_night {
+                                    "%Y-%m-%d"
+                                } else {
+                                    "%Y-%m-%d %H:%M"
+                                })
+                                .to_string(),
                             until,
                         });
                     }
@@ -242,6 +290,26 @@ mod tests {
         let round = Hours::parse("Sat-Mon: 0:00-24:00\nLength: 1 day").unwrap();
         assert_eq!(round.times(NEW_YEAR).unwrap()[0].name, "2026-01-03 00:00");
         assert_eq!(round.times(NEW_YEAR).unwrap()[2].name, "2026-01-05 00:00");
+    }
+    #[test]
+    fn a_night_is_named_by_the_day_of_arrival() {
+        let cell = "Daily: 15:00-11:00\nLength: 1 night\nAhead: 3 days\nClosed: 2026-01-02";
+        let hours = Hours::parse(cell).unwrap();
+        assert_eq!(hours.nights(), Some(("15:00".into(), "11:00".into())));
+        // Tonight can be booked until the hour of arrival.
+        let times = hours.times(NEW_YEAR).unwrap();
+        assert_eq!(times[0].until, NEW_YEAR + 15 * 3600);
+        assert_eq!(names(cell, NEW_YEAR), ["2026-01-01", "2026-01-03"]);
+        assert_eq!(names(cell, NEW_YEAR + 16 * 3600), ["2026-01-03"]);
+        for wrong in [
+            "Daily: 11:00-15:00",
+            "Mon: 15:00-11:00\nTue: 16:00-11:00",
+            "Mon: 15:00-11:00, 16:00-10:00",
+        ] {
+            let error = Hours::parse(&format!("{wrong}\nLength: 1 night")).unwrap_err();
+            assert!(error.to_string().contains("arrival"), "{wrong}: {error}");
+        }
+        assert_eq!(Hours::parse("Mon: 9:00-10:00").unwrap().nights(), None);
     }
     #[test]
     fn times_are_by_the_clock_there() {

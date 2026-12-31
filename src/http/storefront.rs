@@ -49,6 +49,12 @@ pub struct Checkout {
     skus: Vec<String>,
     altcha: altcha::Payload,
 }
+/// What an order is to be paid with from now on.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PayWith {
+    asset: String,
+}
 // Merchant styles are served only on that merchant's storefront origin.
 // The shared CSP disallows third-party fonts, imports and connections. Images may
 // come from any HTTPS origin, as product photos do.
@@ -119,7 +125,7 @@ pub async fn catalog(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
                 c.total,c.open
          FROM products p JOIN stock s ON s.store_id=p.store_id AND s.sku=p.sku
          JOIN prices t ON t.store_id=p.store_id AND t.sku=p.sku AND t.tier=''
-         LEFT JOIN choice_stock c ON c.store_id=p.store_id AND c.sku=p.sku
+         LEFT JOIN choice_stock c ON c.store_id=?1 AND c.sku=p.sku
          WHERE p.store_id=?1 AND p.active=1 AND p.parent IS NULL AND p.kind<>'post'
            AND (p.sale_until IS NULL OR p.sale_until>?2 OR p.kind='campaign')
          ORDER BY p.position",
@@ -257,10 +263,12 @@ async fn held(app: &App, store: &stores::StoreId, h: &HeaderMap) -> Result<BTree
     tx.commit().await?;
     Ok(held)
 }
-/// Which choices are asked for: every product's options, or one product's places or times.
+/// Which choices are asked for: every product's options, one product's places or times, or
+/// the seats of one of its blocks that somebody has had.
 enum Which<'a> {
     Options,
     Places(&'a str),
+    Seats(&'a str, &'a str),
 }
 /// Choices as the storefront shows them, by product. Options say what they cost; the places
 /// of a map are many, and name a tier that does.
@@ -272,13 +280,14 @@ async fn choices(
     held: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, Vec<Value>>> {
     let now = crate::time::now();
-    let (choice, only) = match which {
-        Which::Options => (json!(["options"]), None),
-        Which::Places(sku) => (json!(["map", "hours"]), Some(sku)),
+    let (choice, only, block) = match which {
+        Which::Options => (json!(["options"]), None, ""),
+        Which::Places(sku) => (json!(["map", "hours", "nights"]), Some(sku), ""),
+        Which::Seats(sku, block) => (json!(["map"]), Some(sku), block),
     };
     let rows = sqlx::query(
         "SELECT c.parent,c.sku,c.name,c.note,c.tier,c.access,s.available,t.price,t.payments_json
-         FROM products o JOIN products c ON c.store_id=o.store_id AND c.parent=o.sku AND c.active=1
+         FROM products o JOIN products c ON c.store_id=o.store_id AND c.parent=o.sku AND c.active=1 AND c.block=?5
          JOIN prices t ON t.store_id=o.store_id AND t.sku=o.sku AND t.tier=c.tier
          JOIN stock s ON s.store_id=c.store_id AND s.sku=c.sku
          WHERE o.store_id=?1 AND o.active=1 AND o.choice IN (SELECT value FROM json_each(?2))
@@ -289,6 +298,7 @@ async fn choices(
     .bind(choice.to_string())
     .bind(only)
     .bind(now)
+    .bind(block)
     .fetch_all(&app.db)
     .await?;
     let taken: Vec<&str> = rows
@@ -324,7 +334,8 @@ async fn choices(
     Ok(choices)
 }
 /// `GET /v1/products/{sku}/map`: how the places of a product are laid out (or how long its
-/// times are, and by which clock), what each costs and which can be bought now.
+/// times are, and by which clock), what each costs and which can be bought now. Of a block of
+/// seats it says how many are free: [`block`] says which.
 pub async fn map(
     State(app): State<App>,
     Path(sku): Path<String>,
@@ -333,7 +344,7 @@ pub async fn map(
     let store = stores::from_host(&app, &h).await?;
     let grid: String = sqlx::query_scalar(
         "SELECT m.grid_json FROM maps m JOIN products p ON p.store_id=m.store_id AND p.sku=m.sku
-         WHERE m.store_id=? AND m.sku=? AND p.active=1 AND p.choice IN ('map','hours')
+         WHERE m.store_id=? AND m.sku=? AND p.active=1 AND p.choice IN ('map','hours','nights')
            AND (p.sale_until IS NULL OR p.sale_until>?)",
     )
     .bind(&store.0)
@@ -348,7 +359,12 @@ pub async fn map(
         .await?
         .remove(&sku)
         .unwrap_or_default();
-    let used: BTreeSet<&str> = places.iter().filter_map(|p| p["tier"].as_str()).collect();
+    let blocks = crate::commerce::seats::list(&app, &store, &sku).await?;
+    let used: BTreeSet<&str> = places
+        .iter()
+        .chain(&blocks)
+        .filter_map(|p| p["tier"].as_str())
+        .collect();
     let mut tiers = Vec::new();
     for r in sqlx::query(
         "SELECT tier,price,payments_json FROM prices WHERE store_id=? AND sku=? AND tier<>''
@@ -370,7 +386,44 @@ pub async fn map(
     let mut map: Value = serde_json::from_str(&grid)?;
     map["tiers"] = json!(tiers);
     map["places"] = json!(places);
+    map["blocks"] = json!(blocks);
     Ok(Json(map))
+}
+/// `GET /v1/products/{sku}/map/{block}`: the seats of a block that are not simply free: taken,
+/// or the reader's own to renew. Every other seat of its rows can be bought.
+pub async fn block(
+    State(app): State<App>,
+    Path((sku, block)): Path<(String, String)>,
+    h: HeaderMap,
+) -> Result<Json<Value>> {
+    let store = stores::from_host(&app, &h).await?;
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM blocks b JOIN products p ON p.store_id=b.store_id AND p.sku=b.sku
+         WHERE b.store_id=? AND b.sku=? AND b.code=? AND p.active=1
+           AND (p.sale_until IS NULL OR p.sale_until>?))",
+    )
+    .bind(&store.0)
+    .bind(&sku)
+    .bind(&block)
+    .bind(crate::time::now())
+    .fetch_one(&app.db)
+    .await?;
+    if !known {
+        return Err(super::error::Error::not_found());
+    }
+    let held = held(&app, &store, &h).await?;
+    let mut seats = choices(
+        &app,
+        &store,
+        Which::Seats(&sku, &block),
+        &Default::default(),
+        &held,
+    )
+    .await?
+    .remove(&sku)
+    .unwrap_or_default();
+    seats.retain(|seat| seat["available"] == 0 || seat["renewal"] == true);
+    Ok(Json(json!({"seats": seats})))
 }
 pub async fn cart(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let s = stores::from_host(&app, &h).await?;
@@ -479,5 +532,19 @@ pub async fn order(
     let origin = crate::media::origin(&app, &h);
     Ok(Json(
         crate::commerce::order::view(&app, &s, &c, &id, &origin).await?,
+    ))
+}
+/// `PUT /v1/orders/{id}/payment`: another token or network for an order nobody has paid yet.
+pub async fn pay_with(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    h: HeaderMap,
+    CheckedJson(b): CheckedJson<PayWith>,
+) -> Result<Json<Value>> {
+    let s = stores::from_host(&app, &h).await?;
+    let c = crate::auth::customer(&app, &s, &h).await?;
+    let origin = crate::media::origin(&app, &h);
+    Ok(Json(
+        crate::commerce::order::pay_with(&app, &s, &c, &id, &b.asset, &origin).await?,
     ))
 }

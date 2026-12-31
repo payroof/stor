@@ -1,5 +1,6 @@
 //! What Stor writes: the starting content of a new source's tabs, and the rows it appends.
 use super::*;
+use std::borrow::Cow;
 
 /// A column's letters, as formulas name it: 0 is A, 26 is AA.
 pub fn letter(mut column: usize) -> String {
@@ -66,7 +67,7 @@ fn art(names: &[&str]) -> String {
 
 /// A new Sections tab: a page of every View, to see them all in one store and keep the ones
 /// that fit. Slug, title, view, icon (empty: the view's) and description.
-const SAMPLE_SECTIONS: [[&str; 5]; 15] = [
+const SAMPLE_SECTIONS: [[&str; 5]; 17] = [
     [
         "shop",
         "Shop",
@@ -145,11 +146,25 @@ const SAMPLE_SECTIONS: [[&str; 5]; 15] = [
         "Rooms, courts and hours: pick a day and a time.",
     ],
     [
+        "stays",
+        "Stays",
+        "grid",
+        "home",
+        "Flats by the hour, by the night and by the month.",
+    ],
+    [
+        "travel",
+        "Travel",
+        "agenda",
+        "plane",
+        "Planes, trains and buses, with a seat of your choice.",
+    ],
+    [
         "events",
         "Events",
         "agenda",
         "",
-        "Tickets by date, with numbered seats or without.",
+        "Concerts, matches and workshops by date: a seat in a hall or a stadium, or no seats at all.",
     ],
     [
         "advertise",
@@ -240,7 +255,7 @@ const SAMPLE: Sample = Sample {
     ask: "",
 };
 /// Products of each Type, to show what a store looks like and how each is filled in.
-const SAMPLES: [Sample; 36] = [
+const SAMPLES: [Sample; 45] = [
     Sample {
         sku: "mug",
         title: "Enamel mug",
@@ -629,6 +644,100 @@ const SAMPLES: [Sample; 36] = [
         ..SAMPLE
     },
     Sample {
+        sku: "city-flat",
+        title: "City flat by the hour",
+        kind: "booking",
+        section: "stays",
+        price: "18 USD",
+        hours: "Daily: 08:00-22:00\nLength: 1 hour\nZone: Europe/Berlin\nAhead: 14 days\nNotice: 1 hour",
+        details: "Guests: Up to 4\nSize: 38 m²\nWhere: By the main station",
+        tags: "By the hour",
+        description: "A place to work, rest or meet between two trains. Take as many hours as you need.\n\n- Fast internet and a desk\n- Shower and fresh towels\n- Kitchen with coffee",
+        images: &["stay-hour"],
+        delivery: "The door code comes an hour before you do (sample).",
+        ask: "Name and phone\nHow many guests?",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "old-town-flat",
+        title: "Old town flat by the night",
+        kind: "booking",
+        section: "stays",
+        price: "95 USD",
+        hours: "Daily: 15:00-11:00\nLength: 1 night\nZone: Europe/Berlin\nAhead: 120 days\nNotice: 3 hours",
+        details: "Guests: Up to 4\nBedrooms: 2\nSize: 64 m²\nPets: Welcome",
+        tags: "By the night",
+        description: "Two bedrooms over a quiet square, five minutes from everything. Pick the day you arrive, then the day you leave.\n\n- Linen and towels\n- Washing machine\n- A cot on request",
+        images: &["stay-night"],
+        delivery: "Your address and door code are on their way (sample).",
+        ask: "Name and phone\nHow many guests?",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "loft-by-the-month",
+        title: "Loft by the month",
+        kind: "slot",
+        section: "stays",
+        price: "Studio: 900 USD\nOne bedroom: 1300 USD",
+        duration: "1 month",
+        quantity: "Studio: 3\nOne bedroom: 1",
+        details: "Deposit: None\nBills: Included\nShortest stay: 1 month",
+        tags: "By the month",
+        description: "Furnished, with everything paid for. Take several months at once, and renew before they end to stay on: the flat is yours for as long as you hold it.\n\n- **Studio**: 32 m², three of them\n- **One bedroom**: 51 m² under the roof",
+        images: &["stay-month"],
+        delivery: "Welcome home! We write to you about the keys today (sample).",
+        ask: "Name and phone\nWhen would you like to move in?",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "flight-lisbon",
+        title: "Berlin to Lisbon",
+        kind: "ticket",
+        section: "travel",
+        price: "Economy: 89 USD\nExtra legroom: 119 USD\nBusiness: 260 USD",
+        map: "Plane",
+        in_days: Some(21),
+        details: "Flight: ST 204\nArrives: 21:55\nBag: 8 kg in the cabin",
+        tags: "Plane",
+        description: "Seats are drawn in the Plane tab. Another flight is another row with the same Map, its own Date and its own prices.",
+        images: &["travel-plane"],
+        delivery: "Your boarding pass comes the day before you fly (sample).",
+        ask: "Passengers' names, as in their passports",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "train-coast",
+        title: "Night train to the coast",
+        kind: "ticket",
+        section: "travel",
+        price: "Second class: 39 USD\nFirst class: 79 USD",
+        map: "Train",
+        in_days: Some(9),
+        details: "Train: 41\nArrives: 07:10\nBicycles: Coach 5",
+        tags: "Train",
+        description: "Pick a coach, then your seat in it. The Train tab draws each coach as one cell: how many rows it has, and how many seats on each side of the aisle.",
+        images: &["travel-train"],
+        delivery: "Show this order to the conductor (sample).",
+        ask: "Passengers' names",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "bus-mountains",
+        title: "Bus to the mountains",
+        kind: "ticket",
+        section: "travel",
+        price: "Seat: 14 USD\nFront seat: 18 USD",
+        map: "Bus",
+        in_days: Some(5),
+        details: "From: Central station, bay 7\nArrives: 22:30\nLuggage: One suitcase",
+        tags: "Bus",
+        description: "Forty-five seats, drawn one by one in the Bus tab.",
+        images: &["travel-bus"],
+        delivery: "Show this order to the driver (sample).",
+        ask: "Passengers' names",
+        ..SAMPLE
+    },
+    Sample {
         sku: "evening-show",
         title: "An evening show",
         kind: "ticket",
@@ -640,6 +749,54 @@ const SAMPLES: [Sample; 36] = [
         tags: "Music",
         description: "Seats are drawn in the Hall tab. Another evening is another row with the same Map and its own prices.",
         images: &["event-concert"],
+        delivery: "Show this order at the door (sample).",
+        ask: "Name on the tickets",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "football-final",
+        title: "Football: the cup final",
+        kind: "ticket",
+        section: "events",
+        price: "Upper: 25 USD\nLower: 45 USD\nFan stand: 20 USD\nClub: 120 USD",
+        map: "Stadium",
+        in_days: Some(35),
+        details: "Where: City stadium\nGates: 17:00\nSeats: 23,872",
+        tags: "Sport, Football",
+        description: "Pick a block of the stadium, then your seats in it. The Stadium tab draws every block as one cell, so a stadium of any size is a small table.",
+        images: &["event-football"],
+        delivery: "Show this order at the gate (sample).",
+        ask: "Name on the tickets",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "basketball-night",
+        title: "Basketball: league night",
+        kind: "ticket",
+        section: "events",
+        price: "Balcony: 22 USD\nStands: 48 USD\nCourtside: 180 USD",
+        map: "Arena",
+        in_days: Some(17),
+        details: "Where: The arena\nDoors: 18:00",
+        tags: "Sport, Basketball",
+        description: "The first of two games in one arena: both use the Arena tab, each with prices and sales of its own.",
+        images: &["event-basketball"],
+        delivery: "Show this order at the door (sample).",
+        ask: "Name on the tickets",
+        ..SAMPLE
+    },
+    Sample {
+        sku: "hockey-derby",
+        title: "Hockey: the derby",
+        kind: "ticket",
+        section: "events",
+        price: "Balcony: 28 USD\nStands: 60 USD\nCourtside: 140 USD",
+        map: "Arena",
+        in_days: Some(24),
+        details: "Where: The arena\nDoors: 17:30\nBring: Something warm",
+        tags: "Sport, Hockey",
+        description: "The same Arena tab as the basketball, on ice.",
+        images: &["event-hockey"],
         delivery: "Show this order at the door (sample).",
         ask: "Name on the tickets",
         ..SAMPLE
@@ -766,19 +923,48 @@ const SAMPLES: [Sample; 36] = [
 
 /// A cell of an example of a map: where it stands (row, column), how many rows and columns
 /// it takes, and what it says.
-type Drawn = ((usize, usize), (usize, usize), &'static str);
-/// An example of a map: rows of seats, a page, a week.
+type Drawn = ((usize, usize), (usize, usize), Cow<'static, str>);
+/// A cell of one place in the sheet.
+fn one(row: usize, column: usize, text: impl Into<Cow<'static, str>>) -> Drawn {
+    ((row, column), (1, 1), text.into())
+}
+/// An example of a map: rows of seats, a stadium, a page.
 pub struct SampleMap {
     pub title: &'static str,
     drawn: fn() -> Vec<Drawn>,
     /// What the names in its cells are, to tint them.
     names: &'static [&'static str],
 }
-pub static SAMPLE_MAPS: [SampleMap; 3] = [
+pub static SAMPLE_MAPS: [SampleMap; 8] = [
     SampleMap {
         title: "Hall",
         drawn: hall,
         names: &["Standard", "Front", "Box"],
+    },
+    SampleMap {
+        title: "Stadium",
+        drawn: stadium,
+        names: &["Upper", "Lower", "Fan stand", "Club"],
+    },
+    SampleMap {
+        title: "Arena",
+        drawn: arena,
+        names: &["Balcony", "Stands", "Courtside"],
+    },
+    SampleMap {
+        title: "Plane",
+        drawn: plane,
+        names: &["Economy", "Extra legroom", "Business"],
+    },
+    SampleMap {
+        title: "Train",
+        drawn: train,
+        names: &["First class", "Second class"],
+    },
+    SampleMap {
+        title: "Bus",
+        drawn: bus,
+        names: &["Seat", "Front seat"],
     },
     SampleMap {
         title: "Website",
@@ -793,67 +979,183 @@ pub static SAMPLE_MAPS: [SampleMap; 3] = [
 ];
 /// Eight rows of ten seats with an aisle, boxes at the sides.
 fn hall() -> Vec<Drawn> {
-    let mut cells: Vec<Drawn> = vec![((0, 3), (1, 11), "STAGE")];
+    let mut cells: Vec<Drawn> = vec![((0, 3), (1, 11), "STAGE".into())];
     for (at, name) in ["A", "B", "C", "D", "E", "F", "G", "H"]
         .into_iter()
         .enumerate()
     {
         let row = at + 2;
-        cells.push(((row, 2), (1, 1), name));
+        cells.push(one(row, 2, name));
         for seat in 0..10 {
             // The aisle is a gap after the fifth seat.
             let column = 3 + seat + usize::from(seat >= 5);
             let tier = if at < 2 { "Front" } else { "Standard" };
-            cells.push(((row, column), (1, 1), tier));
+            cells.push(one(row, column, tier));
         }
     }
     for (row, left, right) in [
         (2, "Box | Box 1 | For four", "Box | Box 2 | For four"),
         (6, "Box | Box 3 | For four", "Box | Box 4 | For four"),
     ] {
-        cells.push(((row, 0), (3, 2), left));
-        cells.push(((row, 14), (3, 2), right));
+        cells.push(((row, 0), (3, 2), left.into()));
+        cells.push(((row, 14), (3, 2), right.into()));
+    }
+    cells
+}
+/// The cells around a rectangle whose first cell is `top`, `left`, clockwise from there.
+fn ring(top: usize, left: usize, height: usize, width: usize) -> Vec<(usize, usize)> {
+    let (bottom, right) = (top + height - 1, left + width - 1);
+    (left..right)
+        .map(|c| (top, c))
+        .chain((top..bottom).map(|r| (r, right)))
+        .chain((left + 1..=right).rev().map(|c| (bottom, c)))
+        .chain((top + 1..=bottom).rev().map(|r| (r, left)))
+        .collect()
+}
+/// Two rings of blocks around a pitch, shown as an oval.
+fn stadium() -> Vec<Drawn> {
+    let mut cells = vec![one(0, 0, "Shape: oval"), ((4, 2), (6, 12), "PITCH".into())];
+    for (n, (row, column)) in ring(2, 0, 10, 16).into_iter().enumerate() {
+        cells.push(one(
+            row,
+            column,
+            format!("Upper | {} | 18 rows of 18", 201 + n),
+        ));
+    }
+    for (n, (row, column)) in ring(3, 1, 8, 14).into_iter().enumerate() {
+        let seats = match (row, column) {
+            (3 | 10, 6..=9) => "Club | {} | 8 rows of 7+7",
+            (_, 1) => "Fan stand | {} | 16 rows of 16",
+            _ => "Lower | {} | 14 rows of 16",
+        };
+        cells.push(one(
+            row,
+            column,
+            seats.replace("{}", &(101 + n).to_string()),
+        ));
+    }
+    cells
+}
+/// A smaller bowl, for games of any kind: what each costs is said by its product.
+fn arena() -> Vec<Drawn> {
+    let mut cells = vec![
+        one(0, 0, "Shape: oval"),
+        ((4, 2), (4, 8), "ARENA FLOOR".into()),
+    ];
+    for (n, (row, column)) in ring(2, 0, 8, 12).into_iter().enumerate() {
+        cells.push(one(
+            row,
+            column,
+            format!("Balcony | {} | 10 rows of 14", 201 + n),
+        ));
+    }
+    for (n, (row, column)) in ring(3, 1, 6, 10).into_iter().enumerate() {
+        let seats = match (row, column) {
+            (3 | 8, 4..=7) => "Courtside | {} | 4 rows of 10",
+            _ => "Stands | {} | 12 rows of 14",
+        };
+        cells.push(one(
+            row,
+            column,
+            seats.replace("{}", &(101 + n).to_string()),
+        ));
+    }
+    cells
+}
+/// A cabin seat by seat. A letter over each column and a number before each row name the
+/// seats: 12 A.
+fn plane() -> Vec<Drawn> {
+    let mut cells = vec![((0, 1), (1, 7), "FRONT".into())];
+    for (column, letter) in [(1, "A"), (2, "B"), (3, "C"), (5, "D"), (6, "E"), (7, "F")] {
+        cells.push(one(1, column, letter));
+        for row in 1..=22 {
+            // Two seats on each side in business, and three behind it.
+            let tier = match row {
+                1..=3 if matches!(letter, "B" | "E") => continue,
+                1..=3 => "Business",
+                4 | 12 => "Extra legroom",
+                _ => "Economy",
+            };
+            cells.push(one(row + 1, column, tier));
+        }
+    }
+    cells.extend((1..=22).map(|row| one(row + 1, 0, row.to_string())));
+    cells
+}
+/// Coaches one after another, each a block of seats with an aisle.
+fn train() -> Vec<Drawn> {
+    let mut cells: Vec<Drawn> = vec![((0, 0), (2, 1), "Engine".into())];
+    for (coach, seats) in [
+        "First class | Coach 1 | 12 rows of 2+1 | Quiet coach",
+        "First class | Coach 2 | 12 rows of 2+1",
+        "Second class | Coach 3 | 18 rows of 2+2 | Beside the café",
+        "Second class | Coach 4 | 18 rows of 2+2",
+        "Second class | Coach 5 | 16 rows of 2+2 | Room for bicycles",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cells.push(((0, coach + 1), (2, 1), seats.into()));
+    }
+    cells
+}
+/// Ten rows of four, the first of them dearer, and one of five at the back.
+fn bus() -> Vec<Drawn> {
+    let mut cells: Vec<Drawn> = vec![
+        ((0, 0), (1, 2), "Driver".into()),
+        ((0, 3), (1, 2), "Door".into()),
+    ];
+    let places = (1..=10)
+        .flat_map(|row| [0, 1, 3, 4].map(|column| (row, column)))
+        .chain((0..5).map(|column| (11, column)));
+    for (n, (row, column)) in places.enumerate() {
+        let tier = if row == 1 { "Front seat" } else { "Seat" };
+        cells.push(one(row, column, format!("{tier} | No. {}", n + 1)));
     }
     cells
 }
 /// A page as its readers see it.
 fn website() -> Vec<Drawn> {
     vec![
-        ((0, 0), (1, 8), "Menu"),
+        ((0, 0), (1, 8), "Menu".into()),
         (
             (1, 0),
             (2, 8),
-            "Banner | Top banner | 970 × 250, on every page",
+            "Banner | Top banner | 970 × 250, on every page".into(),
         ),
-        ((3, 0), (4, 6), "Article"),
-        ((3, 6), (2, 2), "Sidebar | Sidebar, top | 300 × 250"),
-        ((5, 6), (2, 2), "Sidebar | Sidebar, bottom | 300 × 250"),
-        ((7, 0), (1, 2), "Sponsor | Footer 1 | Logo and link"),
-        ((7, 2), (1, 2), "Sponsor | Footer 2 | Logo and link"),
-        ((7, 4), (1, 2), "Sponsor | Footer 3 | Logo and link"),
-        ((7, 6), (1, 2), "Sponsor | Footer 4 | Logo and link"),
-        ((8, 0), (1, 8), "Contacts"),
+        ((3, 0), (4, 6), "Article".into()),
+        ((3, 6), (2, 2), "Sidebar | Sidebar, top | 300 × 250".into()),
+        (
+            (5, 6),
+            (2, 2),
+            "Sidebar | Sidebar, bottom | 300 × 250".into(),
+        ),
+        ((7, 0), (1, 2), "Sponsor | Footer 1 | Logo and link".into()),
+        ((7, 2), (1, 2), "Sponsor | Footer 2 | Logo and link".into()),
+        ((7, 4), (1, 2), "Sponsor | Footer 3 | Logo and link".into()),
+        ((7, 6), (1, 2), "Sponsor | Footer 4 | Logo and link".into()),
+        ((8, 0), (1, 8), "Contacts".into()),
     ]
 }
 /// A room of desks, the ones by the window along its wall.
 fn workspace() -> Vec<Drawn> {
     vec![
-        ((0, 0), (1, 6), "Windows"),
-        ((1, 0), (1, 1), "Window | W1"),
-        ((1, 1), (1, 1), "Window | W2"),
-        ((1, 2), (1, 1), "Window | W3"),
-        ((1, 3), (1, 1), "Window | W4"),
-        ((1, 4), (2, 2), "Meeting room"),
-        ((3, 0), (1, 1), "Desk | D1"),
-        ((3, 1), (1, 1), "Desk | D2"),
-        ((3, 2), (1, 1), "Desk | D3"),
-        ((3, 3), (1, 1), "Desk | D4"),
-        ((3, 4), (2, 2), "Kitchen"),
-        ((4, 0), (1, 1), "Desk | D5"),
-        ((4, 1), (1, 1), "Desk | D6"),
-        ((4, 2), (1, 1), "Desk | D7"),
-        ((4, 3), (1, 1), "Desk | D8 | Standing desk"),
-        ((5, 0), (1, 6), "Door"),
+        ((0, 0), (1, 6), "Windows".into()),
+        ((1, 0), (1, 1), "Window | W1".into()),
+        ((1, 1), (1, 1), "Window | W2".into()),
+        ((1, 2), (1, 1), "Window | W3".into()),
+        ((1, 3), (1, 1), "Window | W4".into()),
+        ((1, 4), (2, 2), "Meeting room".into()),
+        ((3, 0), (1, 1), "Desk | D1".into()),
+        ((3, 1), (1, 1), "Desk | D2".into()),
+        ((3, 2), (1, 1), "Desk | D3".into()),
+        ((3, 3), (1, 1), "Desk | D4".into()),
+        ((3, 4), (2, 2), "Kitchen".into()),
+        ((4, 0), (1, 1), "Desk | D5".into()),
+        ((4, 1), (1, 1), "Desk | D6".into()),
+        ((4, 2), (1, 1), "Desk | D7".into()),
+        ((4, 3), (1, 1), "Desk | D8 | Standing desk".into()),
+        ((5, 0), (1, 6), "Door".into()),
     ]
 }
 impl SampleMap {
@@ -870,7 +1172,7 @@ impl SampleMap {
             if line.len() <= column {
                 line.resize(column + 1, Cell::Empty);
             }
-            line[column] = super::text(text);
+            line[column] = super::text(text.into_owned());
         }
         rows
     }
@@ -888,7 +1190,7 @@ impl SampleMap {
                     text,
                 )
             })
-            .filter(|(area, text)| keep(area, text))
+            .filter(|(area, text)| keep(area, text.as_ref()))
             .map(|(area, _)| area)
             .collect()
     }
@@ -1312,9 +1614,9 @@ const GUIDE: [(&str, &str, &str); 11] = [
         "What you sell, one row each. Grey columns are Stor's: what is sold, what is left, and what to fix.",
     ),
     (
-        "Hall, Website, Workspace",
+        "Hall, Stadium, Plane and other maps",
         "You",
-        "Examples of maps: what stands in a grid and is chosen by its place. Copy one and draw your own, name it in a product's Map, and delete those you don't need.",
+        "Examples of maps: Hall, Stadium, Arena, Plane, Train, Bus, Website, Workspace. What stands in a grid is chosen by its place, and a cell like Lower | 101 | 14 rows of 20 is a whole block of seats. Copy one and draw your own, name it in a product's Map, and delete those you don't need.",
     ),
     (
         "Posts",
@@ -1446,7 +1748,7 @@ pub const EVENTS_SECRET_NOTE: &str = "Signs the events (HMAC-SHA256). Stor fills
 /// The tabs a merchant may make by hand instead, as Stor would fill them: named by
 /// file, since an imported CSV becomes a tab of that name. Tokens has its header only.
 /// Stor lists the payment server's tokens in it. Payments' URL and KEY are left empty.
-pub const SAMPLE_TABLES: [&str; 12] = [
+pub const SAMPLE_TABLES: [&str; 17] = [
     "Store",
     "Sections",
     "Products",
@@ -1457,6 +1759,11 @@ pub const SAMPLE_TABLES: [&str; 12] = [
     "Tokens",
     "Codes",
     "Hall",
+    "Stadium",
+    "Arena",
+    "Plane",
+    "Train",
+    "Bus",
     "Website",
     "Workspace",
 ];

@@ -13,7 +13,8 @@ use crate::{
     App,
     commerce::{
         access::Access,
-        catalog::{Choice, Kind, Product},
+        catalog::{Choice, Kind, Product, Timed},
+        seats,
     },
     crypto::{open, seal},
     stores::StoreId,
@@ -486,7 +487,8 @@ async fn list(
             .fetch_one(&mut **tx)
             .await?;
     let kept: HashMap<String, sqlx::sqlite::SqliteRow> = sqlx::query(
-        "SELECT sku,active,digest,reserved,sold,(kind='post')=?2 AS ours FROM products WHERE store_id=?1",
+        "SELECT sku,active,digest,reserved,sold,(kind='post')=?2 AS ours FROM products
+         WHERE store_id=?1 AND block=''",
     )
     .bind(&store.0)
     .bind(posts)
@@ -527,6 +529,7 @@ async fn list(
                 .await?;
         }
         price(tx, store, p).await?;
+        seats::publish(tx, store, &p.sku, &p.blocks).await?;
         if let Some(grid) = &p.grid {
             sqlx::query(
                 "INSERT INTO maps(store_id,sku,grid_json) VALUES(?,?,?)
@@ -542,11 +545,14 @@ async fn list(
     }
     for (sku, known) in &kept {
         if known.get("active") && known.get("ours") && !listed.contains(sku.as_str()) {
-            sqlx::query("UPDATE products SET active=0 WHERE store_id=? AND sku=?")
-                .bind(&store.0)
-                .bind(sku)
-                .execute(&mut **tx)
-                .await?;
+            // The seats of its blocks go with it.
+            sqlx::query(
+                "UPDATE products SET active=0 WHERE store_id=?1 AND (sku=?2 OR parent=?2 AND block<>'')",
+            )
+            .bind(&store.0)
+            .bind(sku)
+            .execute(&mut **tx)
+            .await?;
         }
     }
     Ok(())
@@ -586,13 +592,17 @@ struct Listed<'a> {
     quantity: Option<i64>,
     access: Option<Access>,
 }
+/// Whether a product is bought by one of its choices.
+fn chosen(p: &Product) -> bool {
+    !p.choices.is_empty() || !p.blocks.is_empty()
+}
 fn rows(p: &Product) -> impl Iterator<Item = Listed<'_>> {
     std::iter::once(Listed {
         product: p,
         sku: &p.sku,
         choice: None,
         // What there is of it is told by its choices.
-        quantity: p.quantity.filter(|_| p.choices.is_empty()),
+        quantity: p.quantity.filter(|_| !chosen(p)),
         access: p.access,
     })
     .chain(p.choices.iter().map(move |c| Listed {
@@ -620,7 +630,7 @@ impl Listed<'_> {
             &p.questions,
             &p.images,
             (p.delivery.as_str(), &p.files),
-            (p.grid.is_some(), p.timed, p.choices.is_empty()),
+            (p.grid.is_some(), p.timed, chosen(p)),
             (&p.sections, &p.slug, &p.tags, &p.goal),
         ));
         let choice = self
@@ -699,11 +709,12 @@ impl Listed<'_> {
         .bind(self.choice.map_or("", |c| &c.name))
         .bind(self.choice.map_or("", |c| &c.note))
         .bind(
-            match (own && !p.choices.is_empty(), p.timed, p.grid.is_some()) {
-                (true, true, _) => "hours",
-                (true, false, true) => "map",
-                (true, false, false) => "options",
-                _ => "",
+            match (own && chosen(p), p.timed) {
+                (true, Some(Timed::Hours)) => "hours",
+                (true, Some(Timed::Nights)) => "nights",
+                (true, None) if p.grid.is_some() => "map",
+                (true, None) => "options",
+                (false, _) => "",
             },
         )
         .bind(self.choice.map_or("", |c| &c.tier))

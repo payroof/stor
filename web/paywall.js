@@ -50,20 +50,21 @@ export function offers(post, unlock) {
   return frame;
 }
 /** A cover that says it is locked, for a list. */
-export function veiled(cover, className, symbol) {
-  const frame = framed(cover, `${className} veiled`, { symbol });
+export function veiled(cover, className, options) {
+  const frame = framed(cover, `${className} veiled`, options);
   const mark = node("span", null, "veil-lock");
   mark.append(icon("lock"));
   frame.append(mark);
   return frame;
 }
-/** The whole of it, where the post would be. Without a cover there are lines of a text. */
-export function paywall(post, unlock, cover = null) {
+/** The whole of it, where the post would be. Without a cover there are lines of a text. With
+ *  `href` what is behind leads there. */
+export function paywall(post, unlock, cover = null, href = "") {
   const frame = node("section", null, "paywall");
   frame.setAttribute("aria-label", lockLabel(post));
   const behind = node("div", null, "paywall-behind");
   behind.setAttribute("aria-hidden", "true");
-  if (isImage(cover)) behind.append(framed(cover, "paywall-cover"));
+  if (isImage(cover)) behind.append(framed(cover, "paywall-cover", { href }));
   else behind.append(...Array.from({ length: 9 }, () => node("i")));
   const panel = node("div", null, "paywall-panel");
   const mark = node("span", null, "paywall-lock");

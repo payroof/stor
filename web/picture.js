@@ -26,9 +26,16 @@ export function fitOf(image, frame) {
   return Math.abs(ratio - 1) <= CLOSE ? "fits" : "whole";
 }
 /** A frame of the shape `className` gives it with the whole picture in it, or with an icon
- *  when there is no picture. */
-export function framed(media, className, { alt = "", eager = false, symbol = "image" } = {}) {
-  const frame = node("span", null, `frame ${className}`);
+ *  when there is no picture. With `href` it leads there, for a pointer: the title beside it
+ *  is the same link for everyone else. */
+export function framed(media, className, { alt = "", eager = false, symbol = "image", href = "" } = {}) {
+  const frame = node(href ? "a" : "span", null, `frame ${className}`);
+  if (href) {
+    frame.href = href;
+    frame.dataset.nav = "";
+    frame.tabIndex = -1;
+    frame.setAttribute("aria-hidden", "true");
+  }
   if (!isImage(media)) {
     frame.append(icon(symbol));
     return frame;

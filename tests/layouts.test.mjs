@@ -49,7 +49,7 @@ test("a place says in words what its square can't", () => {
   assert.equal(describe(b1, map.tiers[1]), "B1, Back, $20, Aisle, free");
   assert.equal(pickable(a2), false);
   assert.equal(pickable({ ...a2, renewal: true }), true);
-  assert.deepEqual(["A12", "Box 3", "Sofa"].map(shortName), ["12", "3", "Sof"]);
+  assert.deepEqual(["A12", "Box 3", "Sofa", "12 A", "101, row 5, seat 7"].map(shortName), ["12", "3", "Sof", "A", "7"]);
 });
 
 test("arrows walk to the nearest place that way, over gaps and labels", () => {

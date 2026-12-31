@@ -14,4 +14,5 @@ pub mod pages;
 pub mod payment;
 pub mod posts;
 pub mod rules;
+pub mod seats;
 pub mod sections;

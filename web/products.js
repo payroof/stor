@@ -18,13 +18,16 @@ const kinds = {
   campaign: { name: "Campaigns", icon: "target", action: "Back this", choose: "Choose how much", pick: "Choose a reward", open: "", left: (n) => `${n} left`, gone: "Ended" },
   post: { name: "Posts", icon: "post", action: "Buy this post", choose: "Buy this post", pick: "Choose", open: "Instant access", left: (n) => `${n} left`, gone: "Not for sale" },
 };
+// A stay is spoken of by its days.
+const nightly = { ...kinds.booking, choose: "Pick your dates", pick: "Pick your dates" };
 /** What a product's type is called, and its icon. */
-export const kindOf = (product) => kinds[product?.kind] || kinds.goods;
+export const kindOf = (product) => (product?.choice === "nights" ? nightly : kinds[product?.kind] || kinds.goods);
 /** Whether it is bought by one of its options, or by places on its map (times are places
  *  too). */
 export const hasOptions = (product) => product?.choice === "options";
 export const hasMap = (product) => product?.choice === "map" || isTimed(product);
-export const isTimed = (product) => product?.choice === "hours";
+export const isTimed = (product) => ["hours", "nights"].includes(product?.choice);
+export const isNightly = (product) => product?.choice === "nights";
 // Bought once, for the posts it opens: a course.
 const opensPosts = (product) => product?.access === "lifetime" && product.opens > 0;
 /** The label of the button that buys it, and of the one that leads to its page. */
@@ -53,6 +56,8 @@ export function priceTerm(access) {
   if (!period) return "";
   return `/ ${period.count === 1 ? period.unit : formatDuration(access)}`;
 }
+/** A count as it is read: "23,872". */
+export const whole = (value) => new Intl.NumberFormat().format(value);
 // Fewer than this left is worth a warning.
 const FEW = 10;
 /** What is left, as a text and its tone: in, low (few, or not on sale yet) or out. */
@@ -66,9 +71,12 @@ export function stockLabel(product) {
   if (renewal) return ["You have it", "in"];
   if (!buyable) return [words.gone, "out"];
   if (available == null) return [words.open, "in"];
-  if (isTimed(product)) return [`${product.open_choices} ${product.open_choices === 1 ? "time" : "times"} free`, "in"];
+  if (isTimed(product)) {
+    const one = isNightly(product) ? "night" : "time";
+    return [`${product.open_choices} ${product.open_choices === 1 ? one : `${one}s`} free`, "in"];
+  }
   // Of places that are drawn, how many are free says more than how many are left.
-  if (hasMap(product)) return [`${available} of ${product.choices} free`, available < FEW && product.choices >= FEW * 2 ? "low" : "in"];
+  if (hasMap(product)) return [`${whole(available)} of ${whole(product.choices)} free`, available < FEW && product.choices >= FEW * 2 ? "low" : "in"];
   if (product.kind === "slot") return [words.left(available), "in"];
   if (available < FEW) return [(words.few || words.left)(available), "low"];
   return [words.left(available), "in"];

@@ -3,9 +3,10 @@
 import { node, paymentGroups, paymentPicker, tokenTone } from "/ui.js";
 import { state } from "/state.js";
 
-/** `key` names the choice: whether it is open outlives a redraw. */
-export function payWith(options, asset, choose, { key, name }) {
-  const groups = paymentGroups(options, state.catalog?.assets);
+/** `key` names the choice: whether it is open outlives a redraw. `assets` describe the tokens:
+ *  the store's as they are now, unless told. */
+export function payWith(options, asset, choose, { key, name, assets = state.catalog?.assets }) {
+  const groups = paymentGroups(options, assets);
   const chosen = groups.flatMap((group) => group.options).find((option) => option.asset === asset);
   const symbol = groups.find((group) => group.options.includes(chosen))?.symbol || "";
   const several = options.length > 1;

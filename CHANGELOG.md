@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.14.0] - 2026-12-31
+
+### Breaking
+- No upgrade from 0.13: start with an empty database.
+- Items of an order are stored with their price in every token. `choice` of a product may be `nights`, and a map has `oval` and `blocks`.
+- Store CSS: `.back-link` is gone. New stable classes are `.stands`, `.bowl` and `.stay`.
+
+### Added
+- An unpaid order can be paid with another token or on another network: the buyer changes it on the order's page, and keeps the order, its address and its window. A payment already sent in the token picked before still pays it. `PUT /v1/orders/{id}/payment`, and `payment_options` of an order.
+- Blocks of seats: a cell like `Lower | 101 | 14 rows of 20` is a whole stand, and `rows of 3+3` has an aisle. A map of a stadium is a small table, up to 150,000 seats. Buyers open a block, pick their seats in it, or have the best ones side by side found for them.
+- `Shape: oval` in a map shows its blocks as the bowl of a stadium around the field.
+- Stays by the night: `Length: 1 night` in Hours, with a calendar to pick the days of arrival and leaving.
+- Samples: a flat by the hour, by the night and by the month; a plane, a train and a bus with a choice of seats; football in a stadium, and basketball and hockey in one arena. Five maps to copy, and the section icons `home` and `plane`.
+
+### Changed
+- The way back from a product, a post and an order is in the header, in the place of the store's mark, and takes no line of the page. It returns to where the list was scrolled to.
+- The pictures of a post lead to it from every list. On its own page they open large, as before.
+- Small squares of a map show the letter of a seat named like `12 A`.
+
+### Fixed
+- Picking a place no longer changes its height or moves the map.
+
 ## [0.13.0] - 2026-12-31
 
 ### Breaking

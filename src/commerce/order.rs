@@ -81,9 +81,11 @@ pub async fn checkout(
     if lines.iter().any(|line| !line.in_stock()) {
         return Err(Error::conflict("inventory_unavailable"));
     }
-    let amount = super::cart::intersection(&lines)
-        .ok()
-        .and_then(|totals| totals.get(asset).cloned())
+    let totals = super::cart::intersection(&lines)
+        .map_err(|_| Error::conflict("incompatible_payment_options"))?;
+    let amount = totals
+        .get(asset)
+        .cloned()
         .ok_or_else(|| Error::conflict("incompatible_payment_options"))?;
     let now = crate::time::now();
     // The key the order grants access to: the bag's, or a new one when a line grants
@@ -175,7 +177,14 @@ pub async fn checkout(
         for _ in 0..copies {
             deliveries.push(secret.to_string());
         }
-        items.push(json!({"sku":line.sku,"parent":line.parent,"title":line.title,"kind":line.kind,"quantity":line.quantity,"listed":line.listed,"access":line.access,"unit_amount":line.payments.iter().find(|p|p.asset==asset).map(|p|&p.amount)}));
+        // What one costs in each token that pays for all of them.
+        let amounts: BTreeMap<&str, &str> = line
+            .payments
+            .iter()
+            .filter(|p| totals.contains_key(&p.asset))
+            .map(|p| (p.asset.as_str(), p.amount.as_str()))
+            .collect();
+        items.push(json!({"sku":line.sku,"parent":line.parent,"title":line.title,"kind":line.kind,"quantity":line.quantity,"listed":line.listed,"access":line.access,"amounts":amounts}));
     }
     let plaintext = Zeroizing::new(serde_json::to_string(&*deliveries)?);
     let sealed = crate::crypto::seal(
@@ -424,6 +433,157 @@ pub async fn abandon(
     );
     Ok(())
 }
+/// What one unit of an order's line costs in `asset`, in its smallest unit.
+pub fn unit_amount<'a>(item: &'a Value, asset: &str) -> Option<&'a str> {
+    item["amounts"][asset].as_str()
+}
+/// An order's lines as they are shown: each with what one costs in the order's token alone.
+fn priced(items: &str, asset: &str) -> serde_json::Result<Vec<Value>> {
+    let mut items: Vec<Value> = serde_json::from_str(items)?;
+    for item in &mut items {
+        let unit = json!(unit_amount(item, asset));
+        if let Some(item) = item.as_object_mut() {
+            item.remove("amounts");
+            item.insert("unit_amount".into(), unit);
+        }
+    }
+    Ok(items)
+}
+/// What an order's lines cost together in each token that pays for all of them.
+fn totals(items: &str) -> anyhow::Result<BTreeMap<String, String>> {
+    let items: Vec<Value> = serde_json::from_str(items)?;
+    let mut totals = BTreeMap::new();
+    let Some(assets) = items.first().and_then(|item| item["amounts"].as_object()) else {
+        return Ok(totals);
+    };
+    'assets: for asset in assets.keys() {
+        let mut total = num_bigint::BigUint::default();
+        for item in &items {
+            let Some(unit) = unit_amount(item, asset) else {
+                continue 'assets;
+            };
+            let quantity = u32::try_from(item["quantity"].as_u64().unwrap_or_default())?;
+            total = super::amount::add(total, super::amount::multiply(unit, quantity)?)?;
+        }
+        totals.insert(asset.clone(), total.to_string());
+    }
+    Ok(totals)
+}
+/// The tokens an order nobody has paid yet can be paid with, each with its amount: what it
+/// asked for before in it, else its price. Only on networks the order has an address on, and
+/// none once a payment is under way or the window has ended.
+async fn payment_options(
+    db: &mut sqlx::SqliteConnection,
+    store: &StoreId,
+    id: &str,
+) -> Result<BTreeMap<String, String>> {
+    let Some(items) = sqlx::query_scalar::<_, String>(
+        "SELECT items_json FROM orders o WHERE store_id=? AND id=?
+           AND status='awaiting_payment' AND expires_at>?
+           AND NOT EXISTS(SELECT 1 FROM payments p WHERE p.store_id=o.store_id AND p.order_id=o.id)
+           AND NOT EXISTS(SELECT 1 FROM stray_payments p WHERE p.store_id=o.store_id AND p.order_id=o.id)",
+    )
+    .bind(&store.0)
+    .bind(id)
+    .bind(crate::time::now())
+    .fetch_optional(&mut *db)
+    .await?
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let chains: Vec<String> =
+        sqlx::query_scalar("SELECT chain FROM order_addresses WHERE store_id=? AND order_id=?")
+            .bind(&store.0)
+            .bind(id)
+            .fetch_all(&mut *db)
+            .await?;
+    let mut options = totals(&items)?;
+    options
+        .retain(|asset, _| super::catalog::asset(asset).is_ok_and(|chain| chains.contains(&chain)));
+    for (asset, amount) in sqlx::query_as::<_, (String, String)>(
+        "SELECT asset,amount FROM order_quotes WHERE store_id=? AND order_id=?",
+    )
+    .bind(&store.0)
+    .bind(id)
+    .fetch_all(&mut *db)
+    .await?
+    {
+        options.insert(asset, amount);
+    }
+    Ok(options)
+}
+/// Lets the buyer pay an order with another token or on another network, for as long as
+/// nothing has been paid. It keeps its address, its window, and what its lines cost when it
+/// was made. The amounts it asked for before stay its own, so a payment already on its way
+/// isn't lost ([`super::payment`]).
+pub async fn pay_with(
+    app: &App,
+    store: &StoreId,
+    customer: &[u8],
+    id: &str,
+    asset: &str,
+    origin: &str,
+) -> Result<Value> {
+    let mut tx = crate::db::write(&app.db).await?;
+    let order = sqlx::query(
+        "SELECT o.asset,o.reference,o.shared,c.view_json FROM orders o
+         JOIN connections c ON c.store_id=o.store_id AND c.id=o.connection_id
+         WHERE o.store_id=? AND o.id=? AND o.customer_hash=?",
+    )
+    .bind(&store.0)
+    .bind(id)
+    .bind(customer)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(Error::not_found)?;
+    if order.get::<&str, _>("asset") != asset {
+        let options = payment_options(&mut tx, store, id).await?;
+        if options.is_empty() {
+            return Err(Error::conflict("payment_started"));
+        }
+        let price = options
+            .get(asset)
+            .ok_or_else(|| Error::bad("unsupported_asset"))?;
+        let asked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM order_quotes WHERE store_id=? AND order_id=? AND asset=?)",
+        )
+        .bind(&store.0)
+        .bind(id)
+        .bind(asset)
+        .fetch_one(&mut *tx)
+        .await?;
+        let amount = if asked || !order.get::<bool, _>("shared") {
+            price.clone()
+        } else {
+            let decimals = client::decimals(&serde_json::from_str(order.get("view_json"))?)
+                .get(asset)
+                .copied()
+                .ok_or_else(|| Error::bad("unsupported_asset"))?;
+            address::free(
+                &mut tx,
+                app,
+                store,
+                order.get("reference"),
+                asset,
+                (price, decimals),
+            )
+            .await?
+            .ok_or_else(|| Error::conflict("amount_unavailable"))?
+        };
+        sqlx::query(
+            "UPDATE orders SET chain=?,asset=?,expected_amount=? WHERE store_id=? AND id=?",
+        )
+        .bind(super::catalog::asset(asset)?)
+        .bind(asset)
+        .bind(amount)
+        .bind(&store.0)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    }
+    view(app, store, customer, id, origin).await
+}
 /// Orders the storefront lists, at most.
 const LISTED: i64 = 50;
 /// The customer's orders, newest first: those they placed, and those delivered to the key
@@ -463,9 +623,9 @@ pub async fn list(app: &App, store: &StoreId, customer: &[u8]) -> Result<Vec<Val
                 "id": r.get::<String,_>("id"), "status": r.get::<String,_>("status"),
                 "created_at": crate::time::rfc(r.get("created_at")),
                 "expires_at": crate::time::rfc(r.get("expires_at")),
+                "items": priced(r.get("items_json"), &asset)?,
                 "asset_display": display, "asset": asset,
                 "amount": r.get::<String,_>("expected_amount"),
-                "items": serde_json::from_str::<Value>(r.get("items_json"))?,
             }))
         })
         .collect()
@@ -520,7 +680,7 @@ pub async fn view(
         "address": r.get::<Option<String>,_>("address"),
         // Told from other payments to that address by its exact amount alone.
         "exact": r.get::<bool,_>("shared"),
-        "items": serde_json::from_str::<Value>(r.get("items_json"))?,
+        "items": priced(r.get("items_json"), r.get("asset"))?,
         "expires_at": crate::time::rfc(r.get("expires_at")),
         "transaction": r.get::<Option<String>,_>("transaction_id")
     });
@@ -538,6 +698,17 @@ pub async fn view(
         .find(|asset| asset["id"] == value["asset"])
         .cloned()
         .unwrap_or(Value::Null);
+    // What else it can be paid with, for whoever placed it.
+    let mut options = Vec::new();
+    if r.get::<&[u8], _>("customer_hash") == customer {
+        let mut db = app.db.acquire().await?;
+        for (asset, amount) in payment_options(&mut db, store, id).await? {
+            if let Some(display) = assets.iter().find(|a| a["id"] == asset.as_str()) {
+                options.push(json!({"asset": asset, "amount": amount, "asset_display": display}));
+            }
+        }
+    }
+    value["payment_options"] = Value::Array(options);
     // What reached the address in another token or on another network, shown as the
     // order's own payments are: exact, with the display of the token when it is known.
     // Confirmed, it is for the merchant to refund.

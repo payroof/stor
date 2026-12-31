@@ -3,10 +3,17 @@
 //! cell that says a price, or a name from the product's Price, is a place; any other text
 //! is a label (STAGE, Row A, Monday), and an empty cell is a gap. Merged cells are one.
 //!
+//! A hall too large to draw seat by seat is drawn block by block: `Lower | 101 | 14 rows of
+//! 20` is one cell, and 280 seats. `rows of 3+3` has an aisle. With `Shape: oval` in a cell,
+//! the blocks around the middle of the map are shown as the stands of a stadium.
+//!
 //! One map serves any number of products: what each name costs is said by the product, and
 //! what is sold is counted for each product apart.
 use super::*;
-use crate::commerce::catalog::{NAME_MAX, NOTE_MAX, PLACES_MAX};
+use crate::commerce::{
+    catalog::{NAME_MAX, NOTE_MAX, PLACES_MAX},
+    seats,
+};
 
 /// Most labels a map has, the longest one, and most rows from its first to its last.
 const LABELS_MAX: usize = 1_000;
@@ -31,6 +38,15 @@ pub struct Spot {
     pub note: String,
     pub deal: Deal,
 }
+/// Rows of seats drawn as one cell.
+#[derive(Clone, Debug)]
+pub struct Stand {
+    /// Where it stands and what it is called, like a place.
+    pub spot: Spot,
+    pub rows: u32,
+    /// The seats of a row, by the aisles between them.
+    pub groups: Vec<u32>,
+}
 #[derive(Clone, Debug)]
 pub struct Label {
     pub area: Area,
@@ -42,6 +58,48 @@ pub struct Map {
     pub width: usize,
     pub labels: Vec<Label>,
     pub places: Vec<Spot>,
+    pub stands: Vec<Stand>,
+    /// It is shown as an oval: the rows and columns around the middle as rings.
+    pub oval: bool,
+}
+
+/// `14 rows of 20`, `16 rows of 2+2`: the rows, and the seats of each by the aisles between.
+fn seating(text: &str) -> anyhow::Result<Option<(u32, Vec<u32>)>> {
+    let Some((rows, seats)) = text
+        .split_once(" rows of ")
+        .or_else(|| text.split_once(" row of "))
+    else {
+        return Ok(None);
+    };
+    let number = |s: &str| s.trim().parse::<u32>().ok().filter(|n| *n > 0);
+    let (Some(rows), Some(groups)) = (
+        number(rows),
+        seats.split('+').map(number).collect::<Option<Vec<_>>>(),
+    ) else {
+        return Ok(None);
+    };
+    let wide = groups.iter().try_fold(0u32, |sum, n| sum.checked_add(*n));
+    anyhow::ensure!(
+        rows <= seats::ROWS_MAX && wide.is_some_and(|wide| wide <= seats::SEATS_MAX),
+        "a block has at most {} rows of {} seats",
+        seats::ROWS_MAX,
+        seats::SEATS_MAX
+    );
+    Ok(Some((rows, groups)))
+}
+/// `Shape: oval`: how the whole map is shown. None: the cell says something else.
+fn shape(text: &str) -> anyhow::Result<Option<bool>> {
+    let Some((name, value)) = text.split_once(':') else {
+        return Ok(None);
+    };
+    if !same(name.trim(), "Shape") {
+        return Ok(None);
+    }
+    match value.trim().to_ascii_lowercase().as_str() {
+        "oval" => Ok(Some(true)),
+        "grid" => Ok(Some(false)),
+        _ => anyhow::bail!("Shape is oval or grid"),
+    }
 }
 
 /// What a cell says when it is a place: its price, and the words beside it.
@@ -127,10 +185,46 @@ pub fn map(tab: &Tab, offers: &[Offer], units: &[&str]) -> anyhow::Result<Map> {
         }
     }
     let at = |area: &Area| format!("{}{}", super::template::letter(area.column), area.row + 1);
-    let (mut labels, mut found) = (Vec::new(), Vec::new());
+    let (mut labels, mut found, mut stands) = (Vec::new(), Vec::new(), Vec::<Stand>::new());
+    let mut oval = false;
     for (area, text) in cells {
+        if let Some(said) = shape(text).map_err(|e| anyhow::anyhow!("cell {}: {e}", at(&area)))? {
+            oval = said;
+            continue;
+        }
         match place(text, offers, units).map_err(|e| anyhow::anyhow!("cell {}: {e}", at(&area)))? {
-            Some((deal, words)) => found.push((area, deal, words)),
+            Some((deal, mut words)) => {
+                let mut seated = None;
+                for (n, word) in words.iter().enumerate() {
+                    if let Some(rows) =
+                        seating(word).map_err(|e| anyhow::anyhow!("cell {}: {e}", at(&area)))?
+                    {
+                        seated = Some((n, rows));
+                        break;
+                    }
+                }
+                let Some((n, (rows, groups))) = seated else {
+                    found.push((area, deal, words));
+                    continue;
+                };
+                words.remove(n);
+                anyhow::ensure!(
+                    !words.is_empty(),
+                    "cell {}: a block of seats needs a name, like {} | 101 | {text}",
+                    at(&area),
+                    offers.first().map_or("20 USD", |o| o.name.as_str())
+                );
+                stands.push(Stand {
+                    spot: Spot {
+                        area,
+                        name: words.remove(0),
+                        note: words.join(" · "),
+                        deal,
+                    },
+                    rows,
+                    groups,
+                });
+            }
             None => labels.push(Label {
                 area,
                 text: text.chars().take(LABEL_MAX).collect(),
@@ -138,7 +232,7 @@ pub fn map(tab: &Tab, offers: &[Offer], units: &[&str]) -> anyhow::Result<Map> {
         }
     }
     anyhow::ensure!(
-        !found.is_empty(),
+        !found.is_empty() || !stands.is_empty(),
         "no cell says a price{}",
         match offers.iter().find(|o| !o.name.is_empty()) {
             Some(offer) => format!(", or a name from Price like {}", offer.name),
@@ -146,8 +240,17 @@ pub fn map(tab: &Tab, offers: &[Offer], units: &[&str]) -> anyhow::Result<Map> {
         }
     );
     anyhow::ensure!(
-        found.len() <= PLACES_MAX,
-        "more than {PLACES_MAX} places. Split it between several products"
+        found.len() + stands.len() <= PLACES_MAX,
+        "more than {PLACES_MAX} places. Draw blocks of seats, like Lower | 101 | 14 rows of 20"
+    );
+    let seated: u64 = stands
+        .iter()
+        .map(|s| u64::from(s.rows) * u64::from(s.groups.iter().sum::<u32>()))
+        .sum();
+    anyhow::ensure!(
+        seated <= seats::ALL_MAX,
+        "more than {} seats in its blocks",
+        seats::ALL_MAX
     );
     anyhow::ensure!(labels.len() <= LABELS_MAX, "more than {LABELS_MAX} labels");
     let head = |label: &&Label| label.text.chars().count() <= HEAD_MAX;
@@ -217,9 +320,28 @@ pub fn map(tab: &Tab, offers: &[Offer], units: &[&str]) -> anyhow::Result<Map> {
         });
     }
     // Only what is drawn: the empty margins go.
+    let mut blocks = std::collections::HashMap::new();
+    for stand in &stands {
+        let (name, here) = (&stand.spot.name, at(&stand.spot.area));
+        if let Some(first) = blocks.insert(seats::code(name).to_lowercase(), here.clone()) {
+            anyhow::bail!("cells {first} and {here} are both the block {name}");
+        }
+    }
+    // `101.5.12` is a seat of the block 101, so no place beside it is called that.
+    if let Some(place) = places.iter().find(|p| {
+        seats::parse(&catalog::choice_sku("", &p.name))
+            .is_some_and(|seat| blocks.contains_key(&seat.block.to_lowercase()))
+    }) {
+        anyhow::bail!(
+            "cell {} is called {}, like a seat of a block. Give it another name",
+            at(&place.area),
+            place.name
+        );
+    }
     let areas = || {
         places
             .iter()
+            .chain(stands.iter().map(|s| &s.spot))
             .map(|p| p.area)
             .chain(labels.iter().map(|l| l.area))
     };
@@ -237,6 +359,7 @@ pub fn map(tab: &Tab, offers: &[Offer], units: &[&str]) -> anyhow::Result<Map> {
     );
     for area in places
         .iter_mut()
+        .chain(stands.iter_mut().map(|s| &mut s.spot))
         .map(|p| &mut p.area)
         .chain(labels.iter_mut().map(|l| &mut l.area))
     {
@@ -248,6 +371,8 @@ pub fn map(tab: &Tab, offers: &[Offer], units: &[&str]) -> anyhow::Result<Map> {
         width,
         labels,
         places,
+        stands,
+        oval,
     })
 }
 /// The tab of this title, whatever its case.

@@ -46,10 +46,18 @@ the webhook arrived. See [the statuses](http-api.md) in the HTTP reference.
   transfer goes to the order that asked for exactly its amount, one transfer an order, and stays
   with it. What fits none is an unclaimed payment (`unclaimed_payments`): an Orders row and a
   `payment.unclaimed` event, and nobody is credited.
+- **Another token** (`order_quotes`): until something is paid, the buyer may change the token or network
+  of an order. Its lines keep their price in every token from when it was made, and each amount it asks
+  for is a quote of its own that stays payable, so a payment already on its way pays the order whatever
+  its page shows. The first payment settles the token, which a trigger then holds fast.
 - **Options and places** (`products.parent`): each is a product row of its own, with its stock, bag
   line, access and orders. What they share (text, questions, delivery, codes, address) stays on the
   product's row, and prices in a table of their own, so a new rate rewrites a few rows and not a
   hall of seats. Rows that didn't change are not written.
+- **Blocks of seats** (`blocks`, `commerce::seats`): a stadium is a row for each of its blocks. A seat is
+  told by its SKU, and becomes a product row when a buyer first takes it, in the same transaction. One
+  that nobody has is forgotten. So fifty thousand seats cost what is sold of them, and the page loads the
+  blocks first and the taken seats of one when it is opened.
 - **Dollar rates** (`rates`): Stor asks CoinGecko once for all stores and tokens and keeps the answer
   for five minutes. A rate older than two hours prices nothing.
 - **Strays**: a transfer to an order's own address in another token or network is recorded

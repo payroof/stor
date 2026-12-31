@@ -118,7 +118,7 @@ export async function loadPosts(more = false) {
 export async function loadPost() {
   const mine = ++generation;
   const name = store().title;
-  backTo("post-back", lastSection());
+  backTo(lastSection());
   el("post").replaceChildren(postsSkeleton(1));
   el("post-lessons").replaceChildren();
   try {
@@ -134,7 +134,7 @@ export async function loadPost() {
     if (mine !== generation) return;
     document.title = post.title ? `${post.title} · ${name}` : name;
     const section = sectionOf(store(), { section: post.section }, state.section);
-    backTo("post-back", section);
+    backTo(section);
     el("post").replaceChildren(postNode(post, { full: true, unlock }));
     el("post").querySelector("h1")?.focus({ preventScroll: true });
     // The way on is a convenience: without it the lesson is there all the same.

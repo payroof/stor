@@ -149,6 +149,9 @@ img.coming {
   flex: 0 1 auto;
   min-width: 28px;
 }
+.header-back:not([hidden]) + .store-brand {
+  min-width: 0;
+}
 .section-switch {
   display: inline-flex;
   flex: 0 1 auto;
@@ -1282,8 +1285,18 @@ img.coming {
   font-size: 0.74rem;
   color: var(--store-muted);
 }
+/* What says a place is picked is laid over it: nothing on the map moves. */
 .map-place > .ui-icon {
-  display: none;
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 16px;
+  height: 16px;
+  visibility: hidden;
+}
+.dense .map-place:not(:has(strong)) > .ui-icon {
+  inset: 0;
+  margin: auto;
 }
 .map-place:focus-visible {
   outline: 3px solid var(--store-accent);
@@ -1303,12 +1316,10 @@ img.coming {
   color: inherit;
 }
 .dense .map-place[aria-pressed="true"]:not(:has(strong)) > span {
-  display: none;
+  visibility: hidden;
 }
 .map-place[aria-pressed="true"] > .ui-icon {
-  display: block;
-  width: 16px;
-  height: 16px;
+  visibility: visible;
 }
 .map-place[aria-disabled] {
   border-color: var(--store-border);
@@ -1318,6 +1329,220 @@ img.coming {
 }
 .map-place.own {
   box-shadow: 0 0 0 2px var(--store-accent);
+}
+/* A block of seats opens; how many are picked in it is told in its corner. */
+.map-block {
+  gap: 3px;
+  padding: var(--space-3) 6px;
+}
+.map-block > .ui-icon {
+  display: none;
+}
+.map-block[data-picked]:not([data-picked=""])::after {
+  content: attr(data-picked);
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 20px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--store-accent);
+  color: var(--color-on-accent);
+  font-size: 0.74rem;
+  line-height: 20px;
+}
+/* Blocks, then the seats of one: both in a frame of one height. */
+.stands {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.stands-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.stands-head .away {
+  visibility: hidden;
+}
+.stands-select {
+  flex: 1 1 200px;
+  min-width: 0;
+  max-width: 340px;
+  min-height: var(--control);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--store-border);
+  border-radius: var(--radius-sm);
+  background: var(--store-surface);
+  color: var(--store-text);
+  font: inherit;
+  text-overflow: ellipsis;
+}
+.stands-best {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.stands-count {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  border: 1px solid var(--store-border);
+  border-radius: var(--radius-sm);
+  background: var(--store-surface);
+  color: var(--store-text);
+}
+.stands-said {
+  margin: 0;
+  font-size: 0.86rem;
+}
+.stands-body {
+  height: min(66vh, 540px);
+  max-height: none;
+}
+.stands-body > .bowl {
+  display: block;
+  width: 100%;
+  min-width: 620px;
+  height: 100%;
+  min-height: 440px;
+}
+.stands-body > .map-grid {
+  min-height: 100%;
+  align-content: safe center;
+}
+.stands-body > .map-grid.dense {
+  grid-template-columns: repeat(var(--columns), minmax(30px, 44px));
+  min-width: calc(var(--columns) * 35px);
+}
+.bowl-block {
+  cursor: pointer;
+  outline: none;
+}
+.bowl-block path {
+  fill: color-mix(in srgb, var(--tier) 26%, var(--store-surface));
+  stroke: var(--tier);
+  stroke-width: 1;
+}
+.bowl text {
+  font-size: 15px;
+  text-anchor: middle;
+  dominant-baseline: central;
+  fill: var(--store-text);
+  pointer-events: none;
+}
+.bowl-block[aria-disabled] {
+  cursor: not-allowed;
+}
+.bowl-block[aria-disabled] path {
+  fill: var(--sheet-head);
+  stroke: var(--store-border);
+}
+.bowl-block[aria-disabled] text {
+  fill: var(--store-muted);
+}
+.bowl-block.has-picked path {
+  fill: var(--store-accent);
+  stroke: var(--store-accent);
+}
+.bowl-block.has-picked text {
+  fill: var(--color-on-accent);
+}
+.bowl-block:focus-visible path {
+  stroke: var(--store-accent);
+  stroke-width: 4;
+}
+@media (hover: hover) {
+  .bowl-block:not([aria-disabled], .has-picked):hover path {
+    fill: color-mix(in srgb, var(--tier) 50%, var(--store-surface));
+  }
+}
+.bowl-field :is(rect, path, circle) {
+  fill: var(--sheet-head);
+  stroke: var(--store-border);
+  stroke-width: 2;
+}
+.bowl-field text {
+  letter-spacing: 0.08em;
+  fill: var(--store-muted);
+  paint-order: stroke;
+  stroke: var(--sheet-head);
+  stroke-width: 8;
+}
+
+/* Nights: a month of days, always six weeks high. */
+.stay {
+  display: grid;
+  gap: var(--space-2);
+}
+.stay-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.stay-month {
+  margin: 0;
+  font-weight: 600;
+}
+.stay-week,
+.stay-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  row-gap: 2px;
+}
+.stay-week {
+  font-size: 0.74rem;
+  text-align: center;
+  color: var(--store-muted);
+}
+.stay-days > * {
+  height: 40px;
+}
+.stay-day {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--store-text);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.stay-day:disabled {
+  color: var(--store-muted);
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.stay-day.between {
+  border-radius: 0;
+  background: color-mix(in srgb, var(--store-accent) 16%, var(--store-surface));
+}
+.stay-day:is(.arrival, .leaving) {
+  background: var(--store-accent);
+  color: var(--color-on-accent);
+  opacity: 1;
+  text-decoration: none;
+}
+.stay-day.arrival {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+.stay-day.leaving {
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+.stay-day:focus-visible {
+  outline: 2px solid var(--store-accent);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  .stay-day:not(:disabled, [aria-pressed="true"]):hover {
+    background: color-mix(in srgb, var(--store-accent) 14%, var(--store-surface));
+  }
+}
+.stay-said {
+  min-height: 2.8em;
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 500;
 }
 .map-picked {
   display: grid;

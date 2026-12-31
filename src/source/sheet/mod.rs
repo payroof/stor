@@ -157,14 +157,14 @@ pub static PRODUCTS: Role = Role {
             By::You,
             Input::Text,
             110,
-            "The name of a tab that draws the places to choose from: seats in a hall, ads on a page, desks in a room. Each cell there that says a price, or a name from Price, is one place. Several products may use one map.",
+            "The name of a tab that draws the places to choose from: seats in a hall, ads on a page, desks in a room. Each cell there that says a price, or a name from Price, is one place, and one like Lower | 101 | 14 rows of 20 is a block of seats: that is how a stadium fits in a small table. Several products may use one map.",
         ),
         column(
             "Hours",
             By::You,
             Input::Long,
             170,
-            "When it can be booked, for buyers to pick a time in a calendar. A line for each: Mon-Fri: 10:00-18:00. Then, if you like: Length: 1 hour, Zone: Europe/Berlin, Ahead: 30 days, Notice: 2 hours, Closed: 2026-12-31. One buyer has each time, or as many as Stock says.",
+            "When it can be booked, for buyers to pick a time in a calendar. A line for each: Mon-Fri: 10:00-18:00. For stays, the hours of arrival and of leaving, and the night as the length: Daily: 15:00-11:00, Length: 1 night. Then, if you like: Length: 1 hour, Zone: Europe/Berlin, Ahead: 30 days, Notice: 2 hours, Closed: 2026-12-31. One buyer has each time, or as many as Stock says.",
         ),
         column(
             "Date",

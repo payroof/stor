@@ -52,6 +52,8 @@ pub async fn publish(
             .execute(&mut *tx)
             .await?;
         for (row, grant) in grants.iter().enumerate() {
+            // A seat given by hand is taken like one that was bought.
+            crate::commerce::seats::open(&mut tx, store, &grant.sku).await?;
             sqlx::query(
                 "INSERT INTO access_grants
                  (store_id,row,key_hash,key_ciphertext,sku,starts_at,ends_at,order_id)

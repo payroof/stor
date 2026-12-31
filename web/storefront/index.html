@@ -34,6 +34,9 @@
     <link rel="modulepreload" href="/products.js" />
     <link rel="modulepreload" href="/layouts.js" />
     <link rel="modulepreload" href="/map.js" />
+    <link rel="modulepreload" href="/bowl.js" />
+    <link rel="modulepreload" href="/stands.js" />
+    <link rel="modulepreload" href="/stays.js" />
     <link rel="modulepreload" href="/skeleton.js" />
     <link rel="modulepreload" href="/proof.js" />
     <link rel="modulepreload" href="/qr.js" />
@@ -43,6 +46,7 @@
     <a class="skip" href="#main">Skip to content</a>
     <header class="topbar store-header">
       <div class="topbar-inner">
+        <a id="back" class="icon-button header-back" href="/" data-nav data-icon="back" data-icon-only hidden>Back</a>
         <a class="brand store-brand" href="/" data-nav>
           <svg class="store-mark" viewBox="0 0 24 24" aria-hidden="true">
             <rect x="1.5" y="1.5" width="21" height="21" rx="4.5" />
@@ -143,14 +147,12 @@
         </div>
       </div>
       <div id="post-view" class="post-page" hidden>
-        <a id="post-back" class="back-link" href="/" data-nav data-icon="back"><span id="post-back-label"></span></a>
         <div id="post"></div>
         <div id="post-lessons"></div>
       </div>
       <article id="product-view" class="product-page" hidden>
         <div id="product-missing" hidden></div>
         <div id="product-found" class="product-layout">
-          <a id="product-back" class="back-link" href="/" data-nav data-icon="back"><span id="product-back-label"></span></a>
           <header class="product-head">
             <div id="product-date" hidden></div>
             <div class="product-names">
@@ -180,12 +182,12 @@
               <div id="options-list"></div>
             </section>
             <section id="product-times" class="product-times" aria-label="Times" hidden></section>
-            <section id="product-picked" class="product-picked" aria-label="Your places" aria-live="polite" hidden></section>
             <section id="product-questions" class="product-questions" aria-labelledby="questions-heading" hidden>
               <h2 id="questions-heading" class="buy-heading">About your order</h2>
               <div id="product-asks"></div>
             </section>
             <div id="product-pay" class="product-pay"></div>
+            <section id="product-picked" class="product-picked" aria-label="Your places" aria-live="polite" hidden></section>
             <div id="product-buy" class="product-action">
               <div id="product-quantity" class="quantity-control" role="group" aria-label="Quantity">
                 <button id="qty-minus" class="icon-button" type="button" data-icon="minus" data-icon-only>Decrease quantity</button>
@@ -205,9 +207,6 @@
       </article>
       <section id="order-panel" class="order-panel payment" hidden aria-labelledby="order-heading">
         <div class="order-head">
-          <button id="order-back" class="icon-button" type="button" data-icon="back" data-icon-only>
-            Back to store
-          </button>
           <div class="order-title">
             <h2 id="order-heading" tabindex="-1">Order <span id="order-id" class="mono muted"></span></h2>
             <p id="order-status-title" class="status-chip" aria-live="polite"></p>
@@ -262,6 +261,7 @@
                 <span id="payment-network" class="network"></span>
               </span>
             </div>
+            <div id="payment-method" class="pay-row" hidden></div>
             <p id="payment-exact" class="pay-row pay-exact" hidden>
               Send this amount to the last digit: it tells your payment from others at this address.
             </p>

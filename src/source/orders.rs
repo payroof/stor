@@ -255,7 +255,7 @@ pub async fn lines(
     let mut rows = Vec::new();
     for item in &items {
         let quantity = item["quantity"].as_u64().unwrap_or(0);
-        let total = match item["unit_amount"].as_str() {
+        let total = match crate::commerce::order::unit_amount(item, &asset) {
             Some(unit) => crate::commerce::amount::multiply(unit, quantity as u32)?.to_string(),
             None => "0".into(),
         };

@@ -183,7 +183,7 @@ names none. It changes nothing about how it is paid or delivered, so use whichev
 | `download` | A file to keep: a book, music, a template | `shelf` | The cover beside the price |
 | `subscription` | A membership or a plan. Needs a Duration that ends | `plans` | What it gives beside its periods |
 | `service` | Work done for the buyer, or time with someone | `list` | Your text beside the price |
-| `booking` | A room, a court, a tool, an hour of someone. Needs [Hours](#hours) or a Map | `grid` | A calendar: a day, then its times |
+| `booking` | A room, a court, a tool, an hour of someone. Needs [Hours](#hours) or a Map | `grid` | A calendar: a day, then its times, or the nights of a stay |
 | `ticket` | Entry to an event, with a seat or without | `agenda` | The date, then the seats or the kinds of ticket |
 | `slot` | A place held for a while: an ad, a sponsor's spot, a desk. Needs a Duration that ends | `places` | The places drawn where they are |
 | `donation` | A gift with nothing owed | `support` | One column with the amounts, and how many of them |
@@ -243,11 +243,38 @@ evening: a row for each, the same Map, its own Date and Price. What is sold is c
 | `hamlet-friday` | `Hall` | `2027-01-15 19:00` | `Standard: 20 USD` ⏎ `Front: 35 USD` |
 | `hamlet-sunday` | `Hall` | `2027-01-17 15:00` | `Standard: 15 USD` ⏎ `Front: 25 USD` |
 
-A new sheet has three maps to copy: **Hall** (rows of seats and boxes), **Website** (ads on a page) and
-**Workspace** (desks in a room). To hold a place back, empty its price. A place that was sold stays
+A new sheet has maps to copy: **Hall** (rows of seats and boxes), **Stadium** and **Arena** (blocks around a
+field), **Plane** and **Bus** (seat by seat), **Train** (coaches), **Website** (ads on a page) and **Workspace**
+(desks in a room). To hold a place back, empty its price. A place that was sold stays
 sold wherever its cell is moved, since it is known by its name: the SKU of seat A5 is
-`hamlet-friday~A5`. A map has at most 2000 places, 300 rows and 104 columns: split a stadium into its
-stands, a product for each.
+`hamlet-friday~A5`. A map has at most 2000 places, 300 rows and 104 columns.
+
+### Stadiums
+
+A hall too large to draw seat by seat is drawn block by block. A cell with a price, a name and its rows
+is a whole **block of seats**:
+
+| Cell | |
+|---|---|
+| `Lower \| 101 \| 14 rows of 16` | Block 101 at the price `Lower`: 224 seats |
+| `Second class \| Coach 3 \| 18 rows of 2+2` | A coach with an aisle |
+| `Club \| 107 \| 8 rows of 7+7 \| Padded seats` | With a note |
+
+Buyers see the blocks, each with its price and how many seats are free, open one, and pick seats in it, or
+let the page find the best ones side by side. Row 1 is the front.
+
+Write **`Shape: oval`** in any cell to show the map as a stadium. Draw the blocks in rings around a merged
+cell with the field's name, as many rings as there are tiers:
+
+| | | | | |
+|---|---|---|---|---|
+| `Upper \| 201 \| 18 rows of 18` | `Upper \| 202 \| …` | `Upper \| 203 \| …` | `Upper \| 204 \| …` | `Upper \| 205 \| …` |
+| `Upper \| 212 \| …` | `PITCH` (merged) | | | `Upper \| 206 \| …` |
+| `Upper \| 211 \| …` | `Upper \| 210 \| …` | `Upper \| 209 \| …` | `Upper \| 208 \| …` | `Upper \| 207 \| …` |
+
+The rings are bent into ovals around the field. Leave a cell empty for a gap, merge cells for a wider
+block, and put boxes beside the blocks as places of their own. The SKU of a seat is its block, row and
+number: `cup-final~101.5.12`. A block has at most 99 rows of 99 seats, and a map 150,000 seats in all.
 
 ### Hours
 
@@ -267,7 +294,7 @@ Closed: 2026-12-31, 2027-01-01
 | Line | |
 |---|---|
 | Days | `Mon`, `Mon-Fri`, `Sat, Sun` or `Daily`, and when it is open. Until `24:00` at most |
-| `Length` | How long each time is: `45 min`, `2 hours`, `1 day`. Without it, 1 hour |
+| `Length` | How long each time is: `45 min`, `2 hours`, `1 day`, or `1 night`. Without it, 1 hour |
 | `Zone` | Whose clock it is, by its [name](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones). Summer time is taken care of. Without it, UTC |
 | `Ahead` | How many days can be booked, today included. Without it, 30 |
 | `Notice` | The least time before one begins. Without it, none |
@@ -277,6 +304,20 @@ The Price is for each time, and there is one. **Stock** is how many buyers each 
 (two courts: `2`). Duration and Map stay empty. A time in checkout is held, one that is paid is taken for good, and
 one that has come can't be booked. Each is known by its name, `photo-studio~2027-01-15-14-00`, which is what Orders show, so it
 stays taken when you change the Hours. At most 2000 times for each product.
+
+**Stays.** A flat or a hotel room is booked by the night: write the hour of arrival and of leaving, and the
+night as the Length.
+
+```text
+Daily: 15:00-11:00
+Length: 1 night
+Zone: Europe/Berlin
+Ahead: 120 days
+```
+
+Buyers pick the day they arrive, then the day they leave, and pay the Price for each night, up to 30 at
+once. Name fewer days (`Fri-Sat: 15:00-11:00`) to let only those nights. For a flat let by the hour write
+Hours as usual, and for one let by the month use the Type `slot` with a Duration of `1 month` and Seats.
 
 ### Campaigns
 

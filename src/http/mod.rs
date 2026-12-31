@@ -396,6 +396,7 @@ pub fn router(app: App) -> Router {
         .route("/v1/catalog", get(storefront::catalog))
         .route("/v1/pages/{section}/{slug}", get(storefront::page))
         .route("/v1/products/{sku}/map", get(storefront::map))
+        .route("/v1/products/{sku}/map/{block}", get(storefront::block))
         .route(
             "/v1/cart",
             get(storefront::cart)
@@ -410,6 +411,7 @@ pub fn router(app: App) -> Router {
         .route("/v1/checkout", post(storefront::checkout))
         .route("/v1/orders", get(storefront::orders))
         .route("/v1/orders/{id}", get(storefront::order))
+        .route("/v1/orders/{id}/payment", put(storefront::pay_with))
         .route("/v1/access", get(access::check).options(access::preflight))
         .route("/v1/posts", get(posts::list).options(access::preflight))
         .route("/v1/posts/{id}", get(posts::one).options(access::preflight))

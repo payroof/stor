@@ -129,10 +129,10 @@ impl View {
     }
 }
 /// The icons a section may name. The storefront draws each (see `web/ui.js`).
-pub const ICONS: [&str; 26] = [
+pub const ICONS: [&str; 28] = [
     "app", "bag", "book", "box", "calendar", "chat", "clock", "course", "download", "file", "flag",
-    "grid", "heart", "image", "key", "list", "map", "music", "play", "post", "search", "store",
-    "sun", "target", "ticket", "users",
+    "grid", "heart", "home", "image", "key", "list", "map", "music", "plane", "play", "post",
+    "search", "store", "sun", "target", "ticket", "users",
 ];
 
 /// A page of the store.

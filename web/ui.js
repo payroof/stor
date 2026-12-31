@@ -69,6 +69,8 @@ const symbols = {
   muted: "M4 9v6h4l5 4V5L8 9H4Zm13 1 4 4m0-4-4 4",
   expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
   collapse: "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
+  home: "M3 11 12 3l9 8M5 9.5V21h14V9.5M10 21v-6h4v6",
+  plane: "M10 3.5a2 2 0 0 1 4 0V9l8 5v2l-8-2.5V18l2.5 2v1.5L12 20.5l-4.5 1V20l2.5-2v-4.5L2 16v-2l8-5Z",
   target: "M21 12a9 9 0 1 1-9-9M17 12a5 5 0 1 1-5-5M12 12l7-7m0-3v3h3",
   map: "M4 4h4v4H4ZM10 4h4v4h-4ZM16 4h4v4h-4ZM4 10h4v4H4ZM10 10h4v4h-4ZM16 10h4v4h-4ZM8 18h8",
 };
@@ -829,6 +831,8 @@ export async function request(
       not_on_sale: "Not on sale right now",
       cart_limit: "That is more than one bag holds",
       choice_required: "Choose one of its options first",
+      payment_started: "A payment for this order is already on its way",
+      amount_unavailable: "Too many are paying with this right now. Pick another, or try again later",
     };
     const error = new Error(
       response.status === 429

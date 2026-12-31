@@ -17,9 +17,10 @@ async fn plan(db: &sqlx::SqlitePool, sql: &str) -> Vec<String> {
 }
 
 /// Tables that grow with sales, visitors or time. A step that scans one whole is a bug.
-const GROWING: [&str; 18] = [
+const GROWING: [&str; 19] = [
     "orders",
     "order_addresses",
+    "order_quotes",
     "customers",
     "carts",
     "payments",
@@ -136,18 +137,19 @@ async fn the_hot_queries_are_served_by_their_indexes() {
         ),
         (
             "the order a payment to a shared address is for",
-            "SELECT id FROM orders o WHERE store_id='s' AND reference='r' AND asset='a' AND expected_amount='1'
-               AND shared=1 AND status<>'failed' AND created_at<=1
+            "SELECT o.id FROM order_quotes q CROSS JOIN orders o ON o.store_id=q.store_id AND o.id=q.order_id
+             WHERE q.store_id='s' AND q.reference='r' AND q.asset='a' AND q.amount='1'
+               AND o.shared=1 AND o.status<>'failed' AND o.created_at<=1
                AND NOT EXISTS(SELECT 1 FROM payments p WHERE p.store_id=o.store_id AND p.order_id=o.id)
-             ORDER BY created_at DESC LIMIT 1".into(),
-            "order_reference",
+             ORDER BY o.created_at DESC LIMIT 1".into(),
+            "quote_amount",
         ),
         (
             "an amount free at a shared address",
             "SELECT value FROM json_each('[1]') WHERE NOT EXISTS(
-               SELECT 1 FROM orders WHERE store_id='s' AND reference='r' AND asset='a' AND expected_amount=value)
+               SELECT 1 FROM order_quotes WHERE store_id='s' AND reference='r' AND asset='a' AND amount=value)
              LIMIT 1".into(),
-            "order_reference",
+            "quote_amount",
         ),
         (
             "the order a transfer was counted for",
@@ -164,7 +166,7 @@ async fn the_hot_queries_are_served_by_their_indexes() {
         ),
         (
             "the places of a map",
-            "SELECT c.sku FROM products o JOIN products c ON c.store_id=o.store_id AND c.parent=o.sku AND c.active=1
+            "SELECT c.sku FROM products o JOIN products c ON c.store_id=o.store_id AND c.parent=o.sku AND c.active=1 AND c.block=''
              WHERE o.store_id='s' AND o.sku='k' ORDER BY c.parent,c.position".into(),
             "product_choices",
         ),
@@ -210,7 +212,20 @@ async fn the_hot_queries_are_served_by_their_indexes() {
             "SELECT id_hash FROM customers WHERE store_id='s' AND access_hash=x'00' ORDER BY access_at DESC".into(),
             "customer_access",
         ),
+        (
+            "the amounts an order asked for",
+            "SELECT asset,amount FROM order_quotes WHERE store_id='s' AND order_id='o'".into(),
+            "sqlite_autoindex_order_quotes",
+        ),
         // What is forgotten.
+        (
+            "seats nobody has",
+            "SELECT p.rowid FROM products p WHERE p.block<>'' AND p.sold=0 AND p.reserved=0
+               AND NOT EXISTS(SELECT 1 FROM carts k WHERE k.store_id=p.store_id AND k.sku=p.sku)
+               AND NOT EXISTS(SELECT 1 FROM allocations a WHERE a.store_id=p.store_id AND a.sku=p.sku)
+               AND NOT EXISTS(SELECT 1 FROM access_grants g WHERE g.store_id=p.store_id AND g.sku=p.sku) LIMIT 500".into(),
+            "product_seats",
+        ),
         (
             "expired proofs",
             "DELETE FROM altcha_replay WHERE rowid IN (SELECT rowid FROM altcha_replay WHERE expires_at<1 LIMIT 500)".into(),

@@ -364,10 +364,12 @@ pub struct Product {
     pub access: Option<super::access::Access>,
     /// The ways it is sold: options, places on a map, or times.
     pub choices: Vec<Choice>,
+    /// The blocks of seats on its map.
+    pub blocks: Vec<super::seats::Block>,
     /// How the places are laid out, or how long the times are (JSON).
     pub grid: Option<String>,
-    /// The choices are times.
-    pub timed: bool,
+    /// The choices are times, or nights.
+    pub timed: Option<Timed>,
     /// How much a campaign is to raise, in the unit all its prices are in.
     pub goal: Option<Price>,
     /// When it takes place: a wall clock's time as written, no time zone.
@@ -385,6 +387,13 @@ pub struct Product {
     pub delivery: zeroize::Zeroizing<String>,
     /// The files its buyers open or download, as media references.
     pub files: Vec<String>,
+}
+/// What the times of a product are.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Timed {
+    Hours,
+    Nights,
 }
 /// A price of a product, by the name its choices refer to it by.
 #[derive(Clone, Debug, PartialEq)]
@@ -587,6 +596,13 @@ pub fn validate_products(products: &[Product]) -> anyhow::Result<()> {
                 skus.insert(choice.sku.as_str()),
                 "{} is the SKU of two things",
                 choice.sku
+            );
+        }
+        for block in &p.blocks {
+            anyhow::ensure!(
+                p.tiers.iter().any(|t| t.name == block.tier),
+                "invalid block {}",
+                block.name
             );
         }
         anyhow::ensure!(

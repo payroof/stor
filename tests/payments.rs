@@ -919,6 +919,7 @@ async fn shared(app: &App) {
     for sql in [
         "DROP TRIGGER immutable_order",
         "UPDATE orders SET shared=1,reference='alpha.sku'",
+        "UPDATE order_quotes SET reference='alpha.sku'",
     ] {
         sqlx::query(sql).execute(&app.db).await.unwrap();
     }

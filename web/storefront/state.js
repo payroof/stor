@@ -27,7 +27,7 @@ export const state = {
   // The map of a product sold by places, and the SKUs of those picked.
   map: null,
   picked: new Set(),
-  // The day whose times are shown.
+  // What of the map is shown: a day of times, a month of nights, a block of seats.
   day: "",
   // Goods as cards or a compact list.
   list: false,
@@ -130,7 +130,7 @@ export function renderSwitch() {
 }
 export function navigate(url) {
   history.replaceState({ ...history.state, y: scrollY }, "");
-  history.pushState({ app: true }, "", url);
+  history.pushState({ from: location.pathname + location.hash }, "", url);
   return tell("route");
 }
 /** Shows what is at the address as it is now. */
@@ -143,10 +143,19 @@ export function homeLink() {
   back.append(icon("back"), node("span", store().title));
   return back;
 }
-// Leads back to the section something is in, and shows that section in the header.
-export function backTo(id, section) {
+/** The way back, in the header where the store's mark is on its front pages: to `href`, or
+ *  nowhere. A page reached from there is left by the browser's own Back, which returns to the
+ *  place it was scrolled to. */
+export function showBack(href = "", name = "") {
+  el("back").hidden = !href;
+  if (!href) return;
+  el("back").href = href;
+  el("back").title = `Back to ${name}`;
+  el("back").setAttribute("aria-label", el("back").title);
+}
+/** Leads back to the section something is in, and shows that section in the header. */
+export function backTo(section) {
   state.section = section?.slug || "";
   renderSwitch();
-  el(id).href = pathOf(section);
-  el(`${id}-label`).textContent = section?.title || store().title;
+  showBack(pathOf(section), section?.title || store().title);
 }

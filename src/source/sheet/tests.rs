@@ -887,8 +887,9 @@ fn the_templates_read_back() {
                 merges: sample.merges(),
                 ..read(&sample.cells())
             };
-            let places = map(&drawn, &product.offers, &["USD"]).unwrap().places;
-            assert_eq!(places.len(), sample.places().len(), "{}", sample.title);
+            let read = map(&drawn, &product.offers, &["USD"]).unwrap();
+            let found = read.places.len() + read.stands.len();
+            assert_eq!(found, sample.places().len(), "{}", sample.title);
         }
         if symbol.is_none() {
             assert!(

@@ -71,7 +71,7 @@
 .store .button:not(.secondary, .tertiary, .danger) {
   background: var(--store-accent);
 }
-.store :is(.store-website, .button.tertiary, .empty-icon, .back-link) {
+.store :is(.store-website, .button.tertiary, .empty-icon) {
   color: var(--store-accent);
 }
 .store :is(input, .copy-value) {
@@ -121,6 +121,30 @@
 .store-header .icon-button {
   border-color: transparent;
   background: transparent;
+}
+/* The way back stands where the mark does, as large, so the header is always the same. A
+   finger has more to press than the eye sees. */
+.store-header .header-back {
+  position: relative;
+  flex: none;
+  width: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  color: var(--store-text);
+}
+.header-back::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+.header-back[hidden],
+.header-back:not([hidden]) + .store-brand > .store-mark {
+  display: none;
+}
+@media (hover: hover) {
+  .store-header .header-back:hover {
+    color: var(--store-accent);
+  }
 }
 .toolbar-button {
   position: relative;

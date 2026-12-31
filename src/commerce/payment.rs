@@ -146,10 +146,11 @@ pub async fn apply_shared(
     }
     if unclaimed.is_none() {
         let order: Option<String> = sqlx::query_scalar(
-            "SELECT id FROM orders o WHERE store_id=? AND reference=? AND asset=? AND expected_amount=?
-               AND shared=1 AND status<>'failed' AND created_at<=?
+            "SELECT o.id FROM order_quotes q CROSS JOIN orders o ON o.store_id=q.store_id AND o.id=q.order_id
+             WHERE q.store_id=? AND q.reference=? AND q.asset=? AND q.amount=?
+               AND o.shared=1 AND o.status<>'failed' AND o.created_at<=?
                AND NOT EXISTS(SELECT 1 FROM payments p WHERE p.store_id=o.store_id AND p.order_id=o.id)
-             ORDER BY created_at DESC LIMIT 1",
+             ORDER BY o.created_at DESC LIMIT 1",
         )
         .bind(&store.0)
         .bind(at.reference)
@@ -195,7 +196,8 @@ pub async fn apply_shared(
 /// its new block's time.
 ///
 /// - The transfer must be to the address the order has on its chain.
-/// - One of the order's own token and network counts. Another token or network is a
+/// - One of the order's own token and network counts. So does the first in a token the buyer
+///   had picked before (`order_quotes`): the order goes back to it. Any other is a
 ///   stray: recorded apart, counting toward nothing. Once it confirms the seller is told,
 ///   to refund it (an Orders row and an `order.stray_payment` event, queued by the
 ///   database).
@@ -227,7 +229,8 @@ pub async fn apply(
     if !address.is_some_and(|a| a.eq_ignore_ascii_case(&t.address)) {
         return Ok(Applied::Elsewhere);
     }
-    let own = r.get::<String, _>("chain") == t.chain && r.get::<String, _>("asset") == t.asset;
+    let own = r.get::<String, _>("chain") == t.chain && r.get::<String, _>("asset") == t.asset
+        || t.state != State::Orphaned && return_to(tx, store, order, t).await?;
     if t.state == State::Orphaned {
         let confirmed: Option<bool> = sqlx::query_scalar(if own {
             "SELECT confirmed FROM payments WHERE store_id=? AND order_id=? AND transfer=?"
@@ -301,6 +304,33 @@ pub async fn apply(
     let transaction = (own && t.state == State::Confirmed).then_some(t.transaction.as_str());
     settle(app, tx, store, order, transaction).await?;
     Ok(Applied::Done)
+}
+
+/// Makes a token the buyer had picked before the order's own again, when nothing is paid yet
+/// and `t` is in it. Whether it is.
+async fn return_to(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    store: &StoreId,
+    order: &str,
+    t: &Transfer,
+) -> sqlx::Result<bool> {
+    let changed = sqlx::query(
+        "UPDATE orders SET chain=q.chain,asset=q.asset,expected_amount=q.amount
+         FROM order_quotes q
+         WHERE q.store_id=?1 AND q.order_id=?2 AND q.asset=?3 AND q.chain=?4
+           AND orders.store_id=?1 AND orders.id=?2
+           AND NOT EXISTS(SELECT 1 FROM payments WHERE store_id=?1 AND order_id=?2)
+           AND NOT EXISTS(SELECT 1 FROM stray_payments WHERE store_id=?1 AND order_id=?2 AND transfer=?5)",
+    )
+    .bind(&store.0)
+    .bind(order)
+    .bind(&t.asset)
+    .bind(&t.chain)
+    .bind(&t.transfer)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    Ok(changed == 1)
 }
 
 /// Brings the order in line with the rules: its status, its stock, codes and access, and

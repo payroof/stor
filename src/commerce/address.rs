@@ -46,44 +46,52 @@ fn amounts(price: &BigUint, decimals: u32) -> Vec<String> {
         .collect()
 }
 
-/// The first of `amounts` free at an address: one no order there ever asked for, else the
-/// one asked for longest ago, once no payment for that order can be under way any more.
-async fn free(
+/// The first of the [`amounts`] for `price` free at an address: one no order there ever asked
+/// for, else the one asked for longest ago, once no payment for that order can be under way
+/// any more.
+pub async fn free(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    app: &App,
     store: &StoreId,
     reference: &str,
     asset: &str,
-    amounts: &str,
-    over: i64,
-) -> sqlx::Result<Option<String>> {
+    (price, decimals): (&str, u32),
+) -> Result<Option<String>> {
+    let amounts = serde_json::to_string(&amounts(&amount::atomic(price)?, decimals))?;
     let fresh: Option<String> = sqlx::query_scalar(
         "SELECT value FROM json_each(?4) WHERE NOT EXISTS(
-           SELECT 1 FROM orders WHERE store_id=?1 AND reference=?2 AND asset=?3 AND expected_amount=value)
+           SELECT 1 FROM order_quotes WHERE store_id=?1 AND reference=?2 AND asset=?3 AND amount=value)
          LIMIT 1",
     )
     .bind(&store.0)
     .bind(reference)
     .bind(asset)
-    .bind(amounts)
+    .bind(&amounts)
     .fetch_optional(&mut **tx)
     .await?;
     if fresh.is_some() {
         return Ok(fresh);
     }
-    sqlx::query_scalar(
+    // A payment in time can still be heard of until the hold ends.
+    let config = &app.config;
+    let over = crate::time::now()
+        - config.inclusion_grace_minutes * 60
+        - config.seen_hold_hours.max(24) * 3600;
+    Ok(sqlx::query_scalar(
         "SELECT value FROM (
-           SELECT value,(SELECT MAX(expires_at) FROM orders
-             WHERE store_id=?1 AND reference=?2 AND asset=?3 AND expected_amount=value) AS last
+           SELECT value,(SELECT MAX(o.expires_at) FROM order_quotes q
+             JOIN orders o ON o.store_id=q.store_id AND o.id=q.order_id
+             WHERE q.store_id=?1 AND q.reference=?2 AND q.asset=?3 AND q.amount=value) AS last
            FROM json_each(?4))
          WHERE last<?5 ORDER BY last LIMIT 1",
     )
     .bind(&store.0)
     .bind(reference)
     .bind(asset)
-    .bind(amounts)
+    .bind(&amounts)
     .bind(over)
     .fetch_optional(&mut **tx)
-    .await
+    .await?)
 }
 
 /// Where the order `id` for these lines is paid, `price` (and the token's decimals) being
@@ -125,12 +133,6 @@ pub async fn choose(
         Some(product) if products.len() == 1 => format!("{slug}.{product}"),
         _ => slug.clone(),
     };
-    let amounts = serde_json::to_string(&amounts(&amount::atomic(price)?, decimals))?;
-    // A payment in time can still be heard of until the hold ends.
-    let config = &app.config;
-    let over = crate::time::now()
-        - config.inclusion_grace_minutes * 60
-        - config.seen_hold_hours.max(24) * 3600;
     for n in 1..=ADDRESSES {
         let reference = if n == 1 {
             first.clone()
@@ -138,7 +140,7 @@ pub async fn choose(
             // Neither a store's name nor what follows it holds a `~` there.
             format!("{slug}~{n}{}", &first[slug.len()..])
         };
-        if let Some(amount) = free(tx, store, &reference, asset, &amounts, over).await? {
+        if let Some(amount) = free(tx, app, store, &reference, asset, (price, decimals)).await? {
             return Ok(Payto {
                 reference,
                 shared: true,

@@ -29,9 +29,11 @@ lives at a subdomain of yours, such as `your-name.example.com`.
 | Sell access | Software, subscriptions and places your app checks with `GET /v1/access`; revoke or extend in the sheet |
 | Sell anything | Goods, software, downloads, subscriptions, services, bookings, tickets, ad places, donations, campaigns: each has a page of its own kind |
 | Lay it out as it should be | Fourteen views, from cards, a gallery and plans to a media library and a course. Each is a section with its own address, switched in the header. A new store shows all of them, filled with samples |
-| Take bookings | Write the opening hours once. Buyers pick a day and a time in a calendar |
+| Take bookings | Write the opening hours once. Buyers pick a day and a time in a calendar, or the nights of their stay |
 | Deliver files | Any Google Drive file, downloaded by its buyers only, always in its latest version |
-| Sell by the place | Draw a hall, a page or a week in a tab, cell by cell. Buyers choose on it. One map serves any number of events |
+| Sell by the place | Draw a hall, a plane or a page in a tab, cell by cell. Buyers choose on it. One map serves any number of events |
+| Fill a stadium | One cell is a whole block of seats, and rings of blocks are shown as the bowl they are. Buyers open a block and pick their seats, or let the page find the best ones together |
+| Let buyers change their mind | An unpaid order switches to another token or network in place. A payment already on its way is not lost |
 | Sell for cents | A product's orders share one address and are told apart by their exact amount: a hundred small payments are collected for one fee |
 | Publish | Posts mixing text, images, video, audio and files, as a feed, a library, a player or a course: free, for subscribers, or sold one by one |
 | Keep buyers without accounts | A buyer's access key brings their purchases back on another device |

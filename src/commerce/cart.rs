@@ -477,6 +477,7 @@ async fn put(
     quantity: u32,
     answers: Option<&[String]>,
 ) -> Result<()> {
+    super::seats::open(tx, store, sku).await?;
     let product = sqlx::query(
         "SELECT p.kind,p.choice,o.questions_json,o.sale_from,
                 COALESCE(p.sale_until,o.sale_until) AS sale_until FROM products p

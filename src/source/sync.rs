@@ -9,8 +9,9 @@ use super::{
 use crate::{
     App,
     commerce::{
-        catalog::{self, Choice, Kind, Metadata, Price, Product, Tier, Token},
+        catalog::{self, Choice, Kind, Metadata, Price, Product, Tier, Timed, Token},
         posts::{MEMBERS, ORDER_PREFIX, Post, Summary, make_id},
+        seats,
         sections::{self, Section},
     },
     media::{self, Reference},
@@ -198,8 +199,9 @@ struct Sold {
     tiers: Vec<Tier>,
     quantity: Option<i64>,
     choices: Vec<Choice>,
+    blocks: Vec<seats::Block>,
     grid: Option<String>,
-    timed: bool,
+    timed: Option<Timed>,
 }
 /// What a sync found wrong, the most important first, and what it says on each row.
 #[derive(Default)]
@@ -683,7 +685,6 @@ impl Sheet<'_> {
             let times = hours.times(now())?;
             return Ok(Sold {
                 tiers: from(&[(tier(&name, &offer.prices)?, offer.prices[0].clone())]),
-                quantity: None,
                 choices: times
                     .into_iter()
                     .map(|time| Choice {
@@ -697,9 +698,16 @@ impl Sheet<'_> {
                     })
                     .collect(),
                 grid: Some(
-                    json!({"minutes": hours.minutes, "zone": hours.zone.name()}).to_string(),
+                    json!({"minutes": hours.minutes, "zone": hours.zone.name(),
+                           "nights": hours.nights().map(|(from, to)| json!({"from": from, "to": to}))})
+                    .to_string(),
                 ),
-                timed: true,
+                timed: Some(if hours.nights().is_some() {
+                    Timed::Nights
+                } else {
+                    Timed::Hours
+                }),
+                ..Default::default()
             });
         }
         let Some(title) = &row.map else {
@@ -740,8 +748,9 @@ impl Sheet<'_> {
             .map_err(|e| anyhow::anyhow!("Map {title}: {e}"))?;
         // A tier for every price a place has, in the order of Price, then of the map.
         let mut priced: Vec<(Tier, Price)> = Vec::new();
+        let spots = || map.places.iter().chain(map.stands.iter().map(|s| &s.spot));
         for (at, offer) in row.offers.iter().enumerate() {
-            if map.places.iter().any(|p| p.deal == Deal::Offer(at)) {
+            if spots().any(|p| p.deal == Deal::Offer(at)) {
                 let name = if offer.name.is_empty() {
                     offer.prices[0].label()
                 } else {
@@ -750,9 +759,8 @@ impl Sheet<'_> {
                 priced.push((tier(&name, &offer.prices)?, offer.prices[0].clone()));
             }
         }
-        let mut choices = Vec::with_capacity(map.places.len());
-        for place in &map.places {
-            let (tier_name, access) = match &place.deal {
+        let mut sold_at = |place: &sheet::Spot| {
+            Ok::<_, anyhow::Error>(match &place.deal {
                 Deal::Offer(at) => {
                     let offer = &row.offers[*at];
                     let name = if offer.name.is_empty() {
@@ -773,7 +781,11 @@ impl Sheet<'_> {
                     }
                     (name, row.access)
                 }
-            };
+            })
+        };
+        let mut choices = Vec::with_capacity(map.places.len());
+        for place in &map.places {
+            let (tier_name, access) = sold_at(place)?;
             choices.push(Choice {
                 sku: catalog::choice_sku(&row.sku, &place.name),
                 name: place.name.clone(),
@@ -782,6 +794,19 @@ impl Sheet<'_> {
                 quantity: Some(1),
                 access,
                 until: None,
+            });
+        }
+        let mut blocks = Vec::with_capacity(map.stands.len());
+        for stand in &map.stands {
+            let (tier, access) = sold_at(&stand.spot)?;
+            blocks.push(seats::Block {
+                code: seats::code(&stand.spot.name),
+                name: stand.spot.name.clone(),
+                note: stand.spot.note.clone(),
+                tier,
+                access,
+                rows: stand.rows,
+                groups: stand.groups.clone(),
             });
         }
         let cell = |area: &sheet::Area| json!({"r": area.row, "c": area.column, "h": area.height, "w": area.width});
@@ -798,15 +823,21 @@ impl Sheet<'_> {
                 cell["sku"] = json!(choice.sku);
                 cell
             }))
+            .chain(map.stands.iter().zip(&blocks).map(|(stand, block)| {
+                let mut cell = cell(&stand.spot.area);
+                cell["block"] = json!(block.code);
+                cell
+            }))
             .collect();
         Ok(Sold {
             tiers: from(&priced),
-            quantity: None,
             choices,
+            blocks,
             grid: Some(
-                json!({"rows": map.height, "columns": map.width, "cells": cells}).to_string(),
+                json!({"rows": map.height, "columns": map.width, "oval": map.oval, "cells": cells})
+                    .to_string(),
             ),
-            timed: false,
+            ..Default::default()
         })
     }
 
@@ -841,8 +872,11 @@ impl Sheet<'_> {
                 access: sold
                     .choices
                     .first()
-                    .map_or(row.access, |first| first.access),
+                    .map(|first| first.access)
+                    .or_else(|| sold.blocks.first().map(|first| first.access))
+                    .unwrap_or(row.access),
                 choices: sold.choices,
+                blocks: sold.blocks,
                 grid: sold.grid,
                 held_at: row.held_at,
                 details: row.details.clone(),
@@ -1085,8 +1119,8 @@ impl Sheet<'_> {
                     CASE WHEN p.choice='' THEN s.taken ELSE COALESCE(c.taken,0) END AS taken,
                     CASE WHEN p.choice='' THEN s.available ELSE c.available END AS available
              FROM products p JOIN stock s ON s.store_id=p.store_id AND s.sku=p.sku
-             LEFT JOIN choice_stock c ON c.store_id=p.store_id AND c.sku=p.sku
-             WHERE p.store_id=? AND p.parent IS NULL AND p.kind<>'post'",
+             LEFT JOIN choice_stock c ON c.store_id=?1 AND c.sku=p.sku
+             WHERE p.store_id=?1 AND p.parent IS NULL AND p.kind<>'post'",
         )
         .bind(&self.store.0)
         .fetch_all(&self.app.db)

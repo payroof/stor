@@ -61,7 +61,7 @@ CREATE TABLE products (
   -- tab, sold by itself: its SKU is the post's ID.
   kind TEXT NOT NULL CHECK(kind IN ('goods','software','download','subscription','service','booking','ticket','slot','donation','campaign','post')),
   -- A product sold in several ways (`choice`) has a row of its own for each: an option
-  -- (`options`), a place on a map (`map`), or a time (`hours`). Such a row names its product in `parent`, is
+  -- (`options`), a place on a map (`map`), a time (`hours`) or a night (`nights`). Such a row names its product in `parent`, is
   -- called `name` there, and is what the bag, stock, access and orders hold. The product
   -- itself is then only shown. What a product says of itself (its description, images,
   -- questions, sale window, delivery) is kept on the product's own row alone.
@@ -69,7 +69,13 @@ CREATE TABLE products (
   name TEXT NOT NULL DEFAULT '',
   -- What the merchant wrote beside a place: `by the window`.
   note TEXT NOT NULL DEFAULT '',
-  choice TEXT NOT NULL DEFAULT '' CHECK(choice IN ('','options','map','hours')),
+  choice TEXT NOT NULL DEFAULT '' CHECK(choice IN ('','options','map','hours','nights')),
+  -- A seat of a block (`blocks`), by the block's code, its row and its number there. Such a
+  -- row is made when a buyer first takes the seat, and forgotten when nobody has it: a
+  -- stadium costs what is sold of it.
+  block TEXT NOT NULL DEFAULT '',
+  seat_row INTEGER,
+  seat INTEGER,
   -- Which of the product's prices it is sold at (see `prices`).
   tier TEXT NOT NULL DEFAULT '',
   -- Its place in the tab, which is the order the storefront lists products in.
@@ -119,12 +125,15 @@ CREATE TABLE products (
   digest BLOB,
   PRIMARY KEY(store_id,sku),
   CHECK(parent IS NULL OR choice=''),
+  CHECK((block='')=(seat IS NULL) AND (block='')=(seat_row IS NULL) AND (block='' OR parent IS NOT NULL)),
   CHECK(capacity>=reserved+CASE WHEN access IS NULL OR access='lifetime' THEN sold ELSE 0 END),
   CHECK(sale_until IS NULL OR sale_from IS NULL OR sale_until>sale_from)
 );
 
 CREATE INDEX product_address ON products(store_id,section,slug) WHERE section<>'';
-CREATE INDEX product_choices ON products(store_id,parent,position) WHERE parent IS NOT NULL;
+CREATE INDEX product_choices ON products(store_id,parent,block,position) WHERE parent IS NOT NULL;
+-- Seats that may be nobody's.
+CREATE INDEX product_seats ON products(store_id,sku) WHERE block<>'' AND sold=0 AND reserved=0;
 -- Times that have come, to be forgotten when nobody bought them.
 CREATE INDEX product_past ON products(sale_until) WHERE parent IS NOT NULL AND active=0 AND sale_until IS NOT NULL;
 -- What a product costs, by tier: `''` for the product itself (for one with choices, the
@@ -141,6 +150,26 @@ CREATE TABLE prices (
   amount TEXT NOT NULL,
   payments_json TEXT NOT NULL,
   PRIMARY KEY(store_id,sku,tier),
+  FOREIGN KEY(store_id,sku) REFERENCES products(store_id,sku)
+);
+-- The blocks of seats on a product's map: rows of seats drawn as one cell, for a hall too
+-- large to draw seat by seat.
+CREATE TABLE blocks (
+  store_id TEXT NOT NULL,
+  sku TEXT NOT NULL,
+  -- What the SKUs of its seats begin with, after the product's: `match~101.5.12`.
+  code TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  -- Which of the product's prices its seats are sold at, and what each grants.
+  tier TEXT NOT NULL,
+  access TEXT,
+  rows INTEGER NOT NULL CHECK(rows>0),
+  -- The seats of a row, and how the aisles divide them: `[3,3]`.
+  seats INTEGER NOT NULL CHECK(seats>0),
+  groups_json TEXT NOT NULL,
+  PRIMARY KEY(store_id,sku,code),
   FOREIGN KEY(store_id,sku) REFERENCES products(store_id,sku)
 );
 -- How the places of a product with a map are laid out: the grid as last read. For one sold
@@ -226,9 +255,13 @@ CREATE TABLE orders (
   reference TEXT NOT NULL,
   shared INTEGER NOT NULL DEFAULT 0 CHECK(shared IN (0,1)),
   status TEXT NOT NULL CHECK(status IN ('creating','awaiting_payment','partial','seen','delivered','expired','late_payment','manual_review','failed')),
+  -- What it is to be paid with, and how much exactly. The buyer may change it until something
+  -- is paid (see `order_quotes`).
   chain TEXT NOT NULL,
   asset TEXT NOT NULL,
   expected_amount TEXT NOT NULL,
+  -- What was bought, each line with its price in every token it takes (`amounts`): those
+  -- prices hold for the order's window, whatever the rates or the sheet do meanwhile.
   items_json TEXT NOT NULL,
   delivery_ciphertext TEXT NOT NULL,
   created_at INTEGER NOT NULL,
@@ -254,18 +287,60 @@ CREATE TABLE orders (
 CREATE INDEX order_deadline ON orders(due_at) WHERE due_at IS NOT NULL;
 CREATE INDEX order_mapping ON orders(created_at) WHERE status='creating';
 CREATE INDEX order_dead ON orders(expires_at) WHERE status IN ('expired','failed');
--- Which order a payment is for, and which amounts a shared address has seen used.
-CREATE INDEX order_reference ON orders(store_id,reference,asset,expected_amount,created_at);
--- Two open orders never wait for the same amount at the same address.
-CREATE UNIQUE INDEX order_open_amount ON orders(store_id,reference,asset,expected_amount)
-WHERE status IN ('creating','awaiting_payment','partial','seen');
+-- Which order an address of its own is for.
+CREATE INDEX order_reference ON orders(store_id,reference) WHERE shared=0;
 CREATE INDEX order_customer ON orders(store_id,customer_hash);
 CREATE INDEX order_access ON orders(store_id,access_hash) WHERE access_hash IS NOT NULL;
-CREATE TRIGGER immutable_order BEFORE UPDATE OF store_id,id,customer_hash,connection_id,reference,shared,chain,asset,expected_amount,items_json,delivery_ciphertext,access_hash,access_ciphertext,answers_ciphertext ON orders
+CREATE TRIGGER immutable_order BEFORE UPDATE OF store_id,id,customer_hash,connection_id,reference,shared,items_json,delivery_ciphertext,access_hash,access_ciphertext,answers_ciphertext ON orders
 BEGIN SELECT RAISE(ABORT,'immutable_order'); END;
 CREATE TRIGGER immutable_codes BEFORE UPDATE OF codes_ciphertext ON orders
 WHEN OLD.codes_ciphertext IS NOT NULL
 BEGIN SELECT RAISE(ABORT,'immutable_codes'); END;
+
+-- What is paid is paid: from the first payment on, an order stays with its token.
+CREATE TRIGGER immutable_payment_method BEFORE UPDATE OF chain,asset,expected_amount ON orders
+WHEN EXISTS(SELECT 1 FROM payments WHERE store_id=OLD.store_id AND order_id=OLD.id)
+BEGIN SELECT RAISE(ABORT,'immutable_payment_method'); END;
+
+-- Every amount an order has asked for, one for each token its buyer picked. All of them stay
+-- payable: a payment sent just before the buyer changed their mind still pays the order,
+-- which then goes back to that token. Written by the triggers below alone.
+CREATE TABLE order_quotes (
+  store_id TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  chain TEXT NOT NULL,
+  -- The order's own reference.
+  reference TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  -- Whether the order can still be paid.
+  open INTEGER NOT NULL CHECK(open IN (0,1)),
+  PRIMARY KEY(store_id,order_id,asset),
+  FOREIGN KEY(store_id,order_id) REFERENCES orders(store_id,id)
+);
+-- Which order a payment is for, and which amounts a shared address has seen used.
+CREATE INDEX quote_amount ON order_quotes(store_id,reference,asset,amount);
+-- Two open orders never wait for the same amount at the same address.
+CREATE UNIQUE INDEX quote_open_amount ON order_quotes(store_id,reference,asset,amount) WHERE open=1;
+CREATE TRIGGER quote_first AFTER INSERT ON orders
+BEGIN
+  INSERT INTO order_quotes(store_id,order_id,asset,chain,reference,amount,open)
+  VALUES(NEW.store_id,NEW.id,NEW.asset,NEW.chain,NEW.reference,NEW.expected_amount,
+         NEW.status IN ('creating','awaiting_payment','partial','seen'));
+END;
+CREATE TRIGGER quote_next AFTER UPDATE OF asset ON orders WHEN NEW.asset<>OLD.asset
+BEGIN
+  INSERT INTO order_quotes(store_id,order_id,asset,chain,reference,amount,open)
+  VALUES(NEW.store_id,NEW.id,NEW.asset,NEW.chain,NEW.reference,NEW.expected_amount,
+         NEW.status IN ('creating','awaiting_payment','partial','seen'))
+  ON CONFLICT(store_id,order_id,asset) DO NOTHING;
+END;
+CREATE TRIGGER quote_status AFTER UPDATE OF status ON orders
+WHEN (NEW.status IN ('creating','awaiting_payment','partial','seen'))<>(OLD.status IN ('creating','awaiting_payment','partial','seen'))
+BEGIN
+  UPDATE order_quotes SET open=NEW.status IN ('creating','awaiting_payment','partial','seen')
+  WHERE store_id=NEW.store_id AND order_id=NEW.id;
+END;
 
 -- What each delivered order gave to a campaign, in the unit of its goal: the listed price of
 -- what was bought, so a sum in many tokens needs no rate. Counted once, as the order is
@@ -343,7 +418,7 @@ CREATE TABLE unclaimed_payments (
 CREATE INDEX unclaimed_due ON unclaimed_payments(store_id,next_attempt) WHERE confirmed=1 AND written_at IS NULL;
 
 -- What reached an order's addresses in another token or on another network than the order
--- asked for. It counts toward nothing and never blocks the order: a correct payment still
+-- ever asked for, or in a second one. It counts toward nothing and never blocks the order: a correct payment still
 -- pays it. Once one is confirmed the seller is told (Orders row and `order.stray_payment`
 -- event, see the triggers below) to refund it. Kept apart from `payments` so no total can add it up.
 CREATE TABLE stray_payments (
@@ -596,14 +671,26 @@ FROM stock_left l LEFT JOIN code_pool c ON c.store_id=l.store_id AND c.sku=l.sku
 -- What the choices of a product have together: how many there are and how many can still be
 -- bought, what is taken, and what is left (NULL when one of them has no limit). Codes are
 -- the product's, so no more is left than it has free.
+-- A block counts all its seats, less the ones somebody has.
 CREATE VIEW choice_stock AS
-SELECT c.store_id,c.parent AS sku,COUNT(*) AS total,
-       SUM(s.available IS NULL OR s.available>0) AS open,SUM(s.taken) AS taken,
-       CASE WHEN SUM(s.available IS NULL)>0 THEN NULL
-            ELSE MIN(SUM(s.available),COALESCE(MAX(s.pooled),SUM(s.available))) END AS available
-FROM products c JOIN stock s ON s.store_id=c.store_id AND s.sku=c.sku
-WHERE c.parent IS NOT NULL AND c.active=1
-GROUP BY c.store_id,c.parent;
+SELECT store_id,sku,SUM(total) AS total,
+       CASE WHEN MAX(pooled)=0 THEN 0 ELSE SUM(open) END AS open,SUM(taken) AS taken,
+       CASE WHEN SUM(available IS NULL)>0 THEN NULL
+            ELSE MIN(SUM(available),COALESCE(MAX(pooled),SUM(available))) END AS available
+FROM (
+  SELECT c.store_id,c.parent AS sku,1 AS total,s.available IS NULL OR s.available>0 AS open,
+         s.taken,s.available,s.pooled
+  FROM products c JOIN stock s ON s.store_id=c.store_id AND s.sku=c.sku
+  WHERE c.parent IS NOT NULL AND c.block='' AND c.active=1
+  UNION ALL
+  SELECT b.store_id,b.sku,b.rows*b.seats,b.rows*b.seats,0,b.rows*b.seats,p.free
+  FROM blocks b LEFT JOIN code_pool p ON p.store_id=b.store_id AND p.sku=b.sku
+  UNION ALL
+  SELECT c.store_id,c.parent,0,-(l.available<=0),l.taken,-(l.available<=0),NULL
+  FROM products c JOIN stock_left l ON l.store_id=c.store_id AND l.sku=c.sku
+  WHERE c.parent IS NOT NULL AND c.block<>'' AND c.active=1
+)
+GROUP BY store_id,sku;
 
 -- The Drive files the source's Products and Posts tabs name, as last read: what each is,
 -- learnt once from Drive when a row first named it. Stor keeps no file. A media link is

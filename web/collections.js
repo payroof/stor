@@ -11,8 +11,8 @@ const reads = (post) => {
   link.dataset.nav = "";
   return link;
 };
-const coverFrame = (post, className, symbol) =>
-  post.locked ? veiled(coverOf(post), className, symbol) : framed(coverOf(post), className, { symbol });
+const coverFrame = (post, className, symbol, href = "") =>
+  (post.locked ? veiled : framed)(coverOf(post), className, { symbol, href });
 
 /** A file or a link to take, in a row: what it is, and the button that gives it. */
 export function libraryRow(post, { unlock }) {
@@ -36,7 +36,7 @@ export function libraryRow(post, { unlock }) {
       side.append(more);
     }
   }
-  row.append(coverFrame(post, "library-cover", "file"), body, side);
+  row.append(coverFrame(post, "library-cover", "file", post.path), body, side);
   return row;
 }
 /** The button that saves a file, or opens a page elsewhere. */
@@ -73,9 +73,9 @@ export function mediaCard(post, { unlock }) {
   if (video && media) card.append(play());
   else if (media) {
     // What can be heard is not locked: its cover is seen.
-    card.append(framed(coverOf(post), "media-cover", { symbol: "music" }));
+    card.append(framed(coverOf(post), "media-cover", { symbol: "music", href: post.path }));
     body.append(play());
-  } else card.append(coverFrame(post, "media-cover", video ? "play" : "music"));
+  } else card.append(coverFrame(post, "media-cover", video ? "play" : "music", post.path));
   if (post.locked) body.append(offers(post, unlock));
   card.append(body);
   return card;
